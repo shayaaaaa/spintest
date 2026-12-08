@@ -81,6 +81,29 @@ check('model card shows it closed the app last time', /closed the app last time/
 check('Load asks before trying again', /closed the app last time/.test(dialog) && /Try anyway/.test(dialog), dialog.slice(0, 160));
 check('Cancel does not load', afterCancel !== 'loading', afterCancel);
 
+// 5. "Load anyway" really loads (it used to act like Cancel). The broken file then fails with its clear error.
+await card.getByRole('button', { name: 'Load' }).click();
+await page.waitForTimeout(600);
+await page.getByRole('button', { name: 'Load anyway' }).click();
+let tried = null;
+for (let i = 0; i < 60 && !tried; i++) {
+  await page.waitForTimeout(500);
+  tried = await page.evaluate(() => [...document.querySelectorAll('.toast')].map(t => t.textContent).find(t => /could not be loaded/.test(t)) || null);
+}
+check('"Load anyway" starts loading', !!tried, tried);
+
+// 6. The other dialogs return what was picked: OK → true, typed text → the text.
+const dlg = await page.evaluate(async () => {
+  const kit = await import('./src/ui/kit.js');
+  const click = (label, ms = 300) => setTimeout(() => [...document.querySelectorAll('.sheet button')].find(b => b.textContent.trim() === label)?.click(), ms);
+  click('Yes'); const yes = await kit.confirmDialog({ title: 'Q', ok: 'Yes' });
+  click('No'); const no = await kit.confirmDialog({ title: 'Q', cancel: 'No' });
+  setTimeout(() => { const i = document.querySelector('.sheet input'); i.value = 'hello'; i.dispatchEvent(new Event('input', { bubbles: true })); }, 300);
+  click('Save', 700); const typed = await kit.promptDialog({ title: 'Name', ok: 'Save' });
+  return { yes, no, typed };
+});
+check('confirm and prompt dialogs return the choice', dlg.yes === true && dlg.no === false && dlg.typed === 'hello', JSON.stringify(dlg));
+
 const errs = logs.filter(l => /pageerror/.test(l));
 if (errs.length) console.log(errs.slice(0, 5).join('\n'));
 console.log(fails ? `${fails} failed` : 'all passed');

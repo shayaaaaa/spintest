@@ -24,6 +24,7 @@ export function Overlays() {
   return html`${list.map(o => html`<${OverlayItem} key=${o.id} o=${o} />`)}`;
 }
 function OverlayItem({ o }) {
+  // close() runs onClose (the dismiss path) first, so dialogs must resolve their result before calling it.
   const close = () => { o.onClose?.(); closeOverlay(o.id); };
   return o.render(close);
 }
@@ -49,7 +50,7 @@ export function Sheet({ title, onClose, children, footer, wide, actions, bodyCla
     <div class=${'sheet' + (wide ? ' wide' : '')} ref=${ref} role="dialog" aria-modal="true" aria-label=${title}>
       <div class="sheet-grip" onTouchStart=${onTouchStart} onTouchMove=${onTouchMove} onTouchEnd=${onTouchEnd}></div>
       ${title != null && html`<div class="sheet-head" onTouchStart=${onTouchStart} onTouchMove=${onTouchMove} onTouchEnd=${onTouchEnd}>
-        <div class="sheet-title ellipsis">${title}</div>${actions}
+        <div class="sheet-title">${title}</div>${actions}
         <button class="ibtn sm" onClick=${onClose} aria-label="Close"><${Icon} name="x" /></button>
       </div>`}
       <div class=${'sheet-body ' + bodyClass} style=${noPad ? 'padding:0' : ''}>${children}</div>
@@ -114,9 +115,9 @@ export function Toasts() {
 // ---------- Dialogs (promise-based) ----------
 export function confirmDialog({ title = 'Are you sure?', message = '', ok = 'OK', cancel = 'Cancel', danger = false }) {
   return new Promise((resolve) => {
-    openOverlay((close) => html`<${Sheet} title=${title} onClose=${() => { close(); resolve(false); }}
-      footer=${html`<button class="btn" onClick=${() => { close(); resolve(false); }}>${cancel}</button>
-        <button class=${'btn ' + (danger ? 'danger solid' : 'primary')} onClick=${() => { close(); resolve(true); }}>${ok}</button>`}>
+    openOverlay((close) => html`<${Sheet} title=${title} onClose=${() => { resolve(false); close(); }}
+      footer=${html`<button class="btn" onClick=${() => { resolve(false); close(); }}>${cancel}</button>
+        <button class=${'btn ' + (danger ? 'danger solid' : 'primary')} onClick=${() => { resolve(true); close(); }}>${ok}</button>`}>
       <div style="white-space:pre-wrap">${message}</div><//>`, { onClose: () => resolve(false) });
   });
 }
@@ -124,7 +125,7 @@ export function confirmDialog({ title = 'Are you sure?', message = '', ok = 'OK'
 export function promptDialog({ title = 'Enter a value', label = '', value = '', placeholder = '', ok = 'OK', multiline = false, mono = false }) {
   return new Promise((resolve) => {
     openOverlay((close) => html`<${PromptBody} title=${title} label=${label} value=${value} placeholder=${placeholder} ok=${ok} multiline=${multiline} mono=${mono}
-      done=${(v) => { close(); resolve(v); }} />`, { onClose: () => resolve(null) });
+      done=${(v) => { resolve(v); close(); }} />`, { onClose: () => resolve(null) });
   });
 }
 function PromptBody({ title, label, value, placeholder, ok, multiline, mono, done }) {
@@ -144,7 +145,7 @@ function PromptBody({ title, label, value, placeholder, ok, multiline, mono, don
 // Multiple-choice question (used by the AskUser tool). Resolves to {answers:{question:label|labels}} or null.
 export function choiceDialog({ title = 'Question', questions }) {
   return new Promise((resolve) => {
-    openOverlay((close) => html`<${ChoiceBody} title=${title} questions=${questions} done=${(v) => { close(); resolve(v); }} />`, { onClose: () => resolve(null) });
+    openOverlay((close) => html`<${ChoiceBody} title=${title} questions=${questions} done=${(v) => { resolve(v); close(); }} />`, { onClose: () => resolve(null) });
   });
 }
 function ChoiceBody({ title, questions, done }) {
