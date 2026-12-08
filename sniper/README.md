@@ -17,30 +17,45 @@ Progress (cash, rifles, upgrades, stars) is saved on the device.
 | Action | Touch | Keyboard / mouse |
 | --- | --- | --- |
 | Aim | Drag anywhere (or drag from the fire button) | Mouse drag, WASD / arrows |
-| Fire | Red button (hold for semi-autos) | Space or F |
-| Scope | Crosshair button | E, Q, Shift or right-click |
-| Zoom | Slider on the left while scoped | Mouse wheel |
+| Fire | Red button (hold for automatics and semi-autos) | Space or F |
+| Scope / aim down sights | Crosshair button | E, Q, Shift or right-click |
+| Zoom (snipers) | Slider on the left while scoped | Mouse wheel |
 | Reload | Circular arrow | R |
-| Focus / Mortar / Repair | Item buttons, top right | 1 / 2 / 3 |
+| Switch weapon | Weapon bar under the item buttons | 1 / 2 / 3 / 4 |
+| Focus / Mortar / Repair | Item buttons, top right | Z / X / C |
+| Horde: pick zombie / abilities | Cards along the bottom / buttons bottom right | 1 to 6 / Z X C |
 
 ## What's in it
 
 - 24 campaign missions across three maps (farmland at noon, a town at dusk, a harbor at night): defend, rescue and boss missions, rated with up to three stars.
 - Survival mode with endless waves and a boss every 10th wave.
-- Six rifles (bolt-action and semi-auto), each with damage, magazine, reload and stability upgrades. Magnum rounds pierce several targets.
+- Four weapon classes, and you carry one of each into every mission:
+  - **Snipers** (6): long range, scope zoom, headshots; magnum rounds pierce several targets.
+  - **Automatics** (3): hold to fire, red-dot sight, damage falls off past 35 to 50 m, spread grows during long bursts (the crosshair shows it).
+  - **Pistols** (3): always carried, swap in a quarter of a second, never run out.
+  - **Rockets** (2): unlimited rockets with a long reload and a splash blast. A rocket that lands next to your own wall damages it.
+- Reloads keep running in the background after you switch weapons, so you can fire a rocket and go back to sniping while it reloads.
+- Every weapon has damage, magazine, reload and a class-specific fourth upgrade (stability, control or blast radius).
 - Five infected types: walkers, runners, brutes, helmeted soldiers (aim for the face) and bloaters that explode.
+- **Horde mode** (opens after the 8 Hollow Creek campaign missions): play as the infected against an outpost held by AI defenders.
+  - Spend **brains** (earned every second) to send zombies: drag a card onto the green zone, or pick a card and tap the field. Drag to pan, pinch or use +/- to zoom.
+  - Defenders only shoot what they can see, so tall cover hides your horde. The sniper shows a red laser before it fires and its status turns green while it reloads; the rocket launcher marks its target with a red ring; the machine gunner covers the last stretch before the wall.
+  - Abilities: Fog (defenders aim slower and miss more), Roar (the horde runs faster), Burrow (your next zombies dig up at the wall).
+  - Earn **DNA** from sieges and spend it in the **Lab** to unlock zombie types and abilities, mutate zombies (health, speed, wall damage) and raise brain income. DNA is separate from the campaign's cash.
+  - 12 sieges across the three maps, plus an endless siege where each rebuilt outpost is stronger.
 - Headshot dismemberment, slow-motion bullet kill cam on the final and boss kills, radar, wall damage, and field items.
 
 ## Files
 
 - `index.html`: layout, styles and HUD
 - `js/game.js`: gameplay, enemies, survivors, shooting and kill cam
+- `js/horde.js`: Horde mode (AI defenders, sending zombies, abilities, sieges)
 - `js/world.js`: procedural maps
-- `js/models.js`: characters and rifles
+- `js/models.js`: characters, weapons and the rocket
 - `js/fx.js`: blood, dust, explosions and debris
 - `js/ui.js`: menus, armory, HUD, scope and radar
 - `js/audio.js`: synthesized sound
-- `js/data.js`: rifles, enemies and missions (tweak balance here)
+- `js/data.js`: weapons, enemies, missions, and Horde sieges, zombie costs and Lab prices (tweak balance here)
 - `sw.js`: offline cache. Bump `CACHE` when you change any file so phones pick up the update.
 
 Fonts: Saira Condensed and Saira Stencil One (SIL Open Font License, see `fonts/OFL.txt`). 3D: three.js r160 (MIT).
