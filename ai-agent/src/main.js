@@ -80,6 +80,12 @@ async function boot() {
   // Python, ffmpeg and the search model). Chat models are the user's choice (Studio → Models).
   // Only missing pieces run on later launches.
   import('./runtimes/linux.js').then(L => L.isPrepared()).catch(() => {});
+  // If iOS closed the app while a model was loading (usually: not enough memory), say so instead of failing silently.
+  import('./models/registry.js').then(r => r.checkLoadCrash()).then(async (c) => {
+    if (!c) return;
+    const { toast } = await import('./ui/kit.js');
+    toast(`The app was closed while loading ${c.name}, most likely because it needs more memory than iOS gives a web app. Try a smaller version of this model (a 4B model, or a 3-bit file).`, 'warn', 12000);
+  }).catch(() => {});
   setTimeout(async () => {
     try {
       const { runSetup } = await import('./core/setup.js');

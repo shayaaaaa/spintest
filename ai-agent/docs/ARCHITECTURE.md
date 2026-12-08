@@ -85,6 +85,18 @@ All engines implement `src/models/llm.js` `chat({messages, tools, signal, onToke
 `{text, toolCalls, usage, stop}`. Local tool calling uses Hermes/Qwen `<tool_call>{json}</tool_call>` prompting with a
 tolerant parser; cloud uses native tool APIs.
 
+### Loading large GGUF models (wllama)
+
+- **Reading the file:** wllama resolves `loadModel()` even when llama.cpp fails (for example "unable to allocate CPU
+  buffer"). `WllamaEngine.load` therefore captures llama.cpp's log, turns failures into plain messages, and tracks
+  progress through the model file's `Blob.slice` reads. Files are streamed in chunks (async file reads), never copied
+  whole into WebAssembly memory.
+- **Where the weights go:** on the GPU they live in WebGPU buffers. Without a usable GPU device they all go on the
+  CPU side, which WebAssembly caps at 4 GB, so files over ~3.2 GB never retry on the CPU.
+- **Crash detection:** `registry.getEngine` writes a localStorage marker while loading. A marker found at startup
+  means iOS closed the app (usually out of memory): the model is flagged `loadCrashed`, the user is told, and
+  `ui/load-guard.js` asks before loading it (or any "Probably too big" model) again.
+
 ## Forge engine (training)
 
 Files in `src/forge/`:

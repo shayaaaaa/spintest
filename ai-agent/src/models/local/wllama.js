@@ -3,19 +3,41 @@
 import * as vfs from '../../core/vfs.js';
 import { StreamSplitter } from './toolcall.js';
 import { blocks, toolResultText, base64ToBytes } from '../content.js';
+import { fmtBytes } from '../../core/util.js';
 
 let mod = null, compatCode = null;
 const load = async () => (mod ||= await import('../../../vendor/wllama.mjs'));
 const vendorUrl = (p) => new URL('../../../vendor/' + p, import.meta.url).href;
 
-export async function createWllama() {
+// logSink(level, line) receives llama.cpp's own log lines (errors included), so failed loads can be detected:
+// wllama resolves loadModel() even when llama.cpp reports "failed to load model".
+export async function createWllama(logSink) {
   const { Wllama } = await load();
-  const w = new Wllama({ default: vendorUrl('wllama/wllama.wasm') }, { suppressNativeLog: true, allowOffline: true });
+  const fwd = (lvl) => (...a) => logSink(lvl, a.map(x => typeof x === 'string' ? x : x?.message || String(x)).join(' '));
+  const logger = logSink ? { debug: () => {}, log: fwd('info'), info: fwd('info'), warn: fwd('warn'), error: fwd('error') } : undefined;
+  const w = new Wllama({ default: vendorUrl('wllama/wllama.wasm') }, { suppressNativeLog: !logSink, allowOffline: true, ...(logger ? { logger } : {}) });
   try {
     compatCode ||= await (await fetch(vendorUrl('wllama/compat/wllama.js'))).text();
     w.setCompat({ wasm: vendorUrl('wllama/compat/wllama.wasm'), worker: { code: compatCode } });
   } catch (e) { console.warn('wllama compat assets unavailable', e); }
   return w;
+}
+
+// The CPU path of llama.cpp in the browser keeps the whole model in WebAssembly memory, which is capped at 4 GB.
+// Models bigger than this can only run on the GPU.
+export const CPU_MODEL_LIMIT = 3.2e9;
+const gb = (n) => fmtBytes(n);
+
+// Turns llama.cpp's log lines into a message a person can act on.
+function explainLoadFailure(lines, { name, bytes, gpu }) {
+  const text = lines.join('\n');
+  const onCpu = /assigned to device CPU|unable to allocate CPU buffer|CPU buffer/i.test(text);
+  if (/insufficient memory|unable to allocate|failed to allocate|out of memory|OOM/i.test(text)) {
+    if (onCpu && bytes > CPU_MODEL_LIMIT) return `${name} (${gb(bytes)}) is too big to run here: ${gpu ? "the GPU couldn't be used for it, and" : ''} the browser's CPU memory for models is limited to about 4 GB. Pick a smaller version (a 4B model, or a 3-bit file of this one).`;
+    return `Not enough memory to load ${name} (${gb(bytes)}). Pick a smaller version (a 4B model, or a 3-bit file of this one), or close other apps and try again.`;
+  }
+  if (/unknown model architecture|unsupported/i.test(text)) return `${name} uses a model type this version of llama.cpp doesn't support.`;
+  return `${name} could not be loaded: the file looks incomplete or damaged, or isn't a model llama.cpp can read. Delete it and download it again, or pick another file.`;
 }
 
 function toOAI(system, messages, vision) {
@@ -44,21 +66,54 @@ export class WllamaEngine {
   constructor(manifest) { this.m = manifest; this.w = null; }
 
   async load(onProgress, { embeddings = false, nCtx } = {}) {
-    this.w = await createWllama();
     const dir = `/models/${this.m.kind}/${this.m.id}`;
     const files = [];
     for (const f of this.m.gguf.files) files.push(await vfs.getFile(`${dir}/${f}`));
     if (this.m.gguf.mmproj) files.push(await vfs.getFile(`${dir}/${this.m.gguf.mmproj}`));
-    onProgress?.({ text: 'Loading model into memory…', progress: 0.1 });
-    const gpu = !!navigator.gpu && this.m.gpu !== false;
-    const params = { n_ctx: nCtx || this.m.context || 4096, jinja: true, embeddings, n_gpu_layers: gpu ? (this.m.gpuLayers ?? 99999) : 0, warmup: false };
-    if (this.m.adapter) params.lora_adapters = [{ path: this.m.adapter, scale: 1 }];
-    try { await this.w.loadModel(files, params); }
-    catch (e) {
-      // Retry on CPU if the GPU path fails (e.g. not enough GPU memory).
-      if (params.n_gpu_layers) { try { await this.w.exit(); } catch {} this.w = await createWllama(); onProgress?.({ text: 'GPU load failed, using CPU…', progress: 0.2 }); await this.w.loadModel(files, { ...params, n_gpu_layers: 0 }); this.cpuFallback = true; }
-      else throw e;
+    const name = this.m.name || this.m.id;
+    const bytes = files.reduce((a, f) => a + f.size, 0);
+    // Real progress: llama.cpp reads the model through Blob.slice, so track how far into the files it has got.
+    let read = 0, lastReport = 0;
+    const report = (force) => {
+      const now = performance.now();
+      if (!force && now - lastReport < 250) return;
+      lastReport = now;
+      const frac = Math.min(1, read / bytes);
+      onProgress?.({ text: `Loading model into memory… ${Math.round(frac * 100)}% (${gb(read)} of ${gb(bytes)})`, progress: 0.05 + 0.9 * frac });
+    };
+    for (const f of files) {
+      let maxEnd = 0;
+      f.slice = (a, b, c) => { if (b > maxEnd) { read += Math.min(b, f.size) - maxEnd; maxEnd = Math.min(b, f.size); report(); } return Blob.prototype.slice.call(f, a, b, c); };
     }
+    const lines = [];
+    const sink = (lvl, line) => { if (lvl !== 'info' || /device|offload|buffer|memory|failed|error/i.test(line)) { lines.push(line); if (lines.length > 200) lines.shift(); } };
+    const attempt = async (gpuLayers) => {
+      lines.length = 0; read = 0;
+      this.w = await createWllama(sink);
+      const params = { n_ctx: nCtx || this.m.context || 4096, jinja: true, embeddings, n_gpu_layers: gpuLayers, warmup: false, log_level: 2 };
+      if (this.m.adapter) params.lora_adapters = [{ path: this.m.adapter, scale: 1 }];
+      try { await this.w.loadModel(files, params); }
+      catch (e) { lines.push(String(e.message || e)); }
+      if (lines.some(l => /failed to load model|error loading model|unable to allocate|insufficient memory|failed to allocate/i.test(l)) || !this.w.isModelLoaded?.()) {
+        try { await this.w.exit(); } catch {}
+        this.w = null;
+        const err = new Error(explainLoadFailure(lines, { name, bytes, gpu: gpuLayers > 0 }));
+        err.log = lines.slice(-30);
+        throw err;
+      }
+    };
+    onProgress?.({ text: 'Loading model into memory…', progress: 0.05 });
+    const gpu = !!navigator.gpu && this.m.gpu !== false;
+    if (!gpu && bytes > CPU_MODEL_LIMIT) throw new Error(`${name} (${gb(bytes)}) needs the GPU, which isn't available here, and is too big for the browser's CPU memory (about 4 GB). Pick a smaller version.`);
+    try { await attempt(gpu ? (this.m.gpuLayers ?? 99999) : 0); }
+    catch (e) {
+      // Retry on the CPU only when the model can actually fit there.
+      if (!gpu || bytes > CPU_MODEL_LIMIT) throw e;
+      onProgress?.({ text: 'GPU load failed, using CPU…', progress: 0.05 });
+      await attempt(0);
+      this.cpuFallback = true;
+    }
+    report(true);
     this.vision = !!this.m.gguf.mmproj && this.w.supportInputModality?.('image');
     onProgress?.({ text: 'Ready', progress: 1 });
   }

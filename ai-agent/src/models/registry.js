@@ -106,6 +106,32 @@ export async function unloadLocal() {
   await e?.unload?.();
 }
 
+const LOADING_KEY = 'aia.loadingModel';
+
+// Called once at startup: if the previous session ended while a model was loading, iOS most likely closed the app
+// for using too much memory. Marks the model and returns {name, bytes} so the UI can explain it.
+export async function checkLoadCrash() {
+  let v = null;
+  try { v = JSON.parse(localStorage.getItem(LOADING_KEY) || 'null'); localStorage.removeItem(LOADING_KEY); } catch { return null; }
+  if (!v || Date.now() - v.t > 60 * 60 * 1000) return null;
+  if (!modelsStore.get().local.length) await refreshModels();
+  const m = manifestFor(v.ref);
+  if (m) { await vfs.writeJSON(`${m.dir}/manifest.json`, { ...(await vfs.readJSON(`${m.dir}/manifest.json`, {})), loadCrashed: Date.now() }).catch(() => {}); await refreshModels(); }
+  return v;
+}
+
+// Memory estimate for a local model against what iOS lets a web app use. tooBig/crashed → ask before loading.
+export async function loadRisk(ref) {
+  const m = manifestFor(ref);
+  if (!m || !m.bytes || m.kind !== 'llm') return null;
+  const { memNeedGB, fitRating } = await import('./catalog.js');
+  const { memoryBudgetGB } = await import('../core/platform.js');
+  const need = memNeedGB(m.bytes / 1e9, m.context || 4096, m.params);
+  const budget = memoryBudgetGB();
+  const fit = fitRating(need, budget);
+  return { name: m.name || m.id, needGB: need, usableGB: budget * 0.5, tooBig: fit.cls === 'err', crashed: !!m.loadCrashed, fit };
+}
+
 export async function getEngine(ref) {
   if (active.ref === ref && active.engine) return active.engine;
   if (active.ref === ref && active.loading) return active.loading;
@@ -122,7 +148,14 @@ export async function getEngine(ref) {
     else if (m.engine === 'onnx') { const { ONNXEngine } = await import('./local/tjs.js'); engine = new ONNXEngine(m); }
     else if (m.engine === 'forge') { const { ForgeChatEngine } = await import('../forge/client.js'); engine = new ForgeChatEngine(m); }
     else throw new Error('Unknown engine: ' + m.engine);
-    await engine.load(onProgress);
+    // If iOS closes the app for using too much memory while this runs, the next launch reports it (checkLoadCrash).
+    // A normal reload or close fires pagehide and isn't a crash; an out-of-memory kill doesn't fire it.
+    const clearMarker = () => { try { localStorage.removeItem(LOADING_KEY); } catch {} };
+    try { localStorage.setItem(LOADING_KEY, JSON.stringify({ ref, name: m.name || m.id, bytes: m.bytes || 0, t: Date.now() })); } catch {}
+    addEventListener('pagehide', clearMarker);
+    try { await engine.load(onProgress); }
+    finally { removeEventListener('pagehide', clearMarker); clearMarker(); }
+    if (m.loadCrashed) { const { loadCrashed, ...rest } = await vfs.readJSON(`${m.dir}/manifest.json`, {}); await vfs.writeJSON(`${m.dir}/manifest.json`, rest).catch(() => {}); refreshModels(); }
     return engine;
   })();
   active = { ref, engine: null, loading };

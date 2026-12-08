@@ -40,6 +40,13 @@ panes and a single pane.
 5. Keep the app in the foreground while downloading or training: iOS pauses web apps in the background. Downloads and
    training runs resume from where they stopped.
 
+**Model size on iPhone.** iOS lets one web app use roughly half the phone's memory. Studio rates each model
+(*Runs great* … *Probably too big*) and asks before loading one that's likely too big. GGUF models up to about 3 GB
+run anywhere. Bigger ones need the GPU (the browser's CPU side tops out at 4 GB), and a 9B model at 4 bits is
+right at the limit: prefer a 4B model or a 3-bit file. While a model loads, the bar shows how much of it has been
+read. If loading fails you get a plain explanation. If iOS closes the app mid-load, the next launch tells you and
+marks that model.
+
 Everything is stored on the phone in the app's private storage (OPFS) under the **Hub** folder. Back it up from
 Settings → Storage & offline → Export Hub (a .zip without API keys) and restore it with Import.
 

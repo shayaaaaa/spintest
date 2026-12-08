@@ -1,5 +1,6 @@
 // Shared sheets: model picker, project picker, saved sessions, model loading status.
 import { html, useState, useEffect } from '../../vendor/preact.mjs';
+import { confirmBigModel } from './load-guard.js';
 import { useStore } from '../core/store.js';
 import { Icon } from './icons.js';
 import { openSheet, promptDialog, confirmDialog, Progress, toast, Empty } from './kit.js';
@@ -12,7 +13,7 @@ import { showTab } from './layout.js';
 import { bus } from '../core/bus.js';
 
 export function openModelPicker({ current, onPick, title = 'Choose a model', allowDefault = false }) {
-  openSheet({ title }, (close) => html`<${ModelList} current=${current} allowDefault=${allowDefault} onPick=${(ref) => { close(); onPick(ref); }} close=${close} />`);
+  openSheet({ title }, (close) => html`<${ModelList} current=${current} allowDefault=${allowDefault} onPick=${async (ref) => { close(); if (ref && !(await confirmBigModel(ref))) return; onPick(ref); }} close=${close} />`);
 }
 
 function ModelList({ current, onPick, allowDefault, close }) {
