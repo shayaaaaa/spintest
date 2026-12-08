@@ -132,6 +132,27 @@ export async function loadRisk(ref) {
   return { name: m.name || m.id, needGB: need, usableGB: budget * 0.5, tooBig: fit.cls === 'err', crashed: !!m.loadCrashed, fit };
 }
 
+// The engine being loaded right now, so the Cancel button can stop it.
+let loadingEngine = null;
+export function cancelLoad() { loadingEngine?.cancel?.(); }
+
+// A report for "Copy details": the model, what the browser offers, and the engine's log from the last load.
+export async function loadReport(ref) {
+  const m = manifestFor(ref);
+  const st = modelsStore.get().status;
+  let env = '';
+  try { env = await (await import('./local/wllama.js')).engineReport(); } catch (e) { env = 'Environment: ' + e.message; }
+  let version = '';
+  try { version = (await (await fetch(new URL('../../asset-manifest.json', import.meta.url))).json()).version || ''; } catch {}
+  return [
+    `Ai Agent model load report${version ? ' (app ' + version + ')' : ''} — ${new Date().toISOString()}`,
+    `Model: ${m?.name || m?.id || ref} · ${m?.bytes ? (m.bytes / 1e9).toFixed(2) + ' GB' : '?'} · ${m?.engine || ''}`,
+    env,
+    st?.ref === ref && st.state === 'error' ? `Result: ${st.text}` : `Status: ${st?.state || 'idle'}`,
+    '', 'Engine log:', ...(st?.ref === ref && st.log?.length ? st.log : ['(no log)']),
+  ].join('\n');
+}
+
 export async function getEngine(ref) {
   if (active.ref === ref && active.engine) return active.engine;
   if (active.ref === ref && active.loading) return active.loading;
@@ -148,13 +169,14 @@ export async function getEngine(ref) {
     else if (m.engine === 'onnx') { const { ONNXEngine } = await import('./local/tjs.js'); engine = new ONNXEngine(m); }
     else if (m.engine === 'forge') { const { ForgeChatEngine } = await import('../forge/client.js'); engine = new ForgeChatEngine(m); }
     else throw new Error('Unknown engine: ' + m.engine);
+    loadingEngine = engine;
     // If iOS closes the app for using too much memory while this runs, the next launch reports it (checkLoadCrash).
     // A normal reload or close fires pagehide and isn't a crash; an out-of-memory kill doesn't fire it.
     const clearMarker = () => { try { localStorage.removeItem(LOADING_KEY); } catch {} };
     try { localStorage.setItem(LOADING_KEY, JSON.stringify({ ref, name: m.name || m.id, bytes: m.bytes || 0, t: Date.now() })); } catch {}
     addEventListener('pagehide', clearMarker);
     try { await engine.load(onProgress); }
-    finally { removeEventListener('pagehide', clearMarker); clearMarker(); }
+    finally { removeEventListener('pagehide', clearMarker); clearMarker(); if (loadingEngine === engine) loadingEngine = null; }
     if (m.loadCrashed) { const { loadCrashed, ...rest } = await vfs.readJSON(`${m.dir}/manifest.json`, {}); await vfs.writeJSON(`${m.dir}/manifest.json`, rest).catch(() => {}); refreshModels(); }
     return engine;
   })();
@@ -165,7 +187,7 @@ export async function getEngine(ref) {
     return engine;
   } catch (e) {
     if (active.loading === loading) active = { ref: null, engine: null, loading: null };
-    setStatus({ state: 'error', ref, text: String(e.message || e) });
+    setStatus({ state: 'error', ref, text: String(e.message || e), log: e.log || null, cancelled: !!e.cancelled });
     throw e;
   }
 }

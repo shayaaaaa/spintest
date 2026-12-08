@@ -9,19 +9,69 @@ let mod = null, compatCode = null;
 const load = async () => (mod ||= await import('../../../vendor/wllama.mjs'));
 const vendorUrl = (p) => new URL('../../../vendor/' + p, import.meta.url).href;
 
-// logSink(level, line) receives llama.cpp's own log lines (errors included), so failed loads can be detected:
-// wllama resolves loadModel() even when llama.cpp reports "failed to load model".
-export async function createWllama(logSink) {
+// logSink(level, line) receives llama.cpp's and wllama's log lines (errors included), so failed loads can be detected:
+// wllama resolves loadModel() even when llama.cpp reports "failed to load model". onCrash(message) fires when the
+// engine's worker itself fails (wllama only logs that, and the load would otherwise wait forever).
+export async function createWllama(logSink, { onCrash } = {}) {
   const { Wllama } = await load();
-  const fwd = (lvl) => (...a) => logSink(lvl, a.map(x => typeof x === 'string' ? x : x?.message || String(x)).join(' '));
-  const logger = logSink ? { debug: () => {}, log: fwd('info'), info: fwd('info'), warn: fwd('warn'), error: fwd('error') } : undefined;
+  const text = (x) => typeof x === 'string' ? x
+    : x && typeof x === 'object' && 'message' in x ? `${x.message || 'worker error'}${x.filename ? ` (${String(x.filename).split('/').pop()}:${x.lineno})` : ''}`
+    : String(x);
+  const fwd = (lvl) => (...a) => logSink(lvl, a.map(text).join(' '));
+  const isCrash = (a) => a.some(x => x && typeof x === 'object' && ('filename' in x || x instanceof Error));
+  const logger = logSink ? {
+    debug: fwd('debug'), log: fwd('info'), info: fwd('info'), warn: fwd('warn'),
+    error: (...a) => { fwd('error')(...a); if (isCrash(a)) onCrash?.(a.map(text).join(' ')); },
+  } : undefined;
   const w = new Wllama({ default: vendorUrl('wllama/wllama.wasm') }, { suppressNativeLog: !logSink, allowOffline: true, ...(logger ? { logger } : {}) });
   try {
-    compatCode ||= await (await fetch(vendorUrl('wllama/compat/wllama.js'))).text();
+    compatCode ||= patchCompat(await (await fetch(vendorUrl('wllama/compat/wllama.js'))).text());
     w.setCompat({ wasm: vendorUrl('wllama/compat/wllama.wasm'), worker: { code: compatCode } });
   } catch (e) { console.warn('wllama compat assets unavailable', e); }
   return w;
 }
+
+// The compat build (used by Safari) reserves shared WebAssembly memory with a 4 GB maximum. If a phone can't
+// reserve that much, try 2 GB, then 1 GB, instead of failing (the model's weights live on the GPU anyway).
+const MEM_FROM = 'wasmMemory=new WebAssembly.Memory({initial:INITIAL_MEMORY/65536,maximum:65536,shared:true})';
+const MEM_TO = 'wasmMemory=(()=>{for(const mx of [65536,32768,16384]){try{return new WebAssembly.Memory({initial:INITIAL_MEMORY/65536,maximum:mx,shared:true})}catch(e){if(mx===16384)throw e;(typeof err=="function"?err:console.warn)("wasm memory: a "+mx/16+" MB maximum failed ("+e.message+"), trying smaller")}}})()';
+export function patchCompat(code) { return code.includes(MEM_FROM) ? code.replace(MEM_FROM, MEM_TO) : code; }
+
+// What this browser offers the engine; included in the "Copy details" report.
+export async function engineReport() {
+  const out = [`Browser: ${navigator.userAgent}`];
+  out.push(`Cross-origin isolated: ${!!self.crossOriginIsolated} · CPU threads: ${navigator.hardwareConcurrency || '?'} · JSPI: ${!!WebAssembly.Suspending} · build: ${WebAssembly.Suspending ? 'main' : 'compat'}`);
+  for (const mx of [65536, 32768, 16384]) {
+    try { new WebAssembly.Memory({ initial: 16, maximum: mx, shared: true }); out.push(`Shared memory with a ${mx / 16} MB maximum: ok`); break; }
+    catch (e) { out.push(`Shared memory with a ${mx / 16} MB maximum: ${e.message}`); }
+  }
+  try {
+    const a = await navigator.gpu?.requestAdapter();
+    if (!a) out.push(navigator.gpu ? 'WebGPU: no adapter' : 'WebGPU: not available');
+    else {
+      const i = a.info || {};
+      out.push(`WebGPU: ${[i.vendor, i.architecture, i.description].filter(Boolean).join(' ') || 'adapter found'} · max buffer ${fmtBytes(a.limits.maxBufferSize)} · max storage binding ${fmtBytes(a.limits.maxStorageBufferBindingSize)} · shader-f16 ${a.features.has('shader-f16')}`);
+    }
+  } catch (e) { out.push('WebGPU: ' + e.message); }
+  return out.join('\n');
+}
+
+const HINTS_KEY = 'aia.wllama.hints';
+const hints = () => { try { return JSON.parse(localStorage.getItem(HINTS_KEY) || '{}'); } catch { return {}; } };
+const setHint = (k, v) => { try { localStorage.setItem(HINTS_KEY, JSON.stringify({ ...hints(), [k]: v })); } catch {} };
+
+// Load stages, recognised from the engine's log, so a slow phone shows where it is instead of a frozen 0%.
+const STAGES = [
+  [/Loading "wllama\.wasm"/, 'Starting the model engine…', 'engine'],
+  [/Calling wllamaStart/, 'Starting llama.cpp…', 'engine'],
+  [/Loading model\.\.\./, 'Opening the model…', 'open'],
+  [/webgpu/i, 'Setting up the GPU…', 'open'],
+  [/loaded meta data/, 'Reading the model…', 'open'],
+  [/load_tensors:/, 'Loading model into memory…', 'tensors'],
+  [/llama_context|llama_kv_cache|graph_reserve|warming up/i, 'Preparing the model…', 'context'],
+];
+const ENGINE_START_LIMIT = 45e3;   // the engine itself (WebAssembly + threads) starts in a few seconds when it works
+const OPEN_LIMIT = 120e3;          // from "Loading model" to reading the weights (includes setting up the GPU)
 
 // The CPU path of llama.cpp in the browser keeps the whole model in WebAssembly memory, which is capped at 4 GB.
 // Models bigger than this can only run on the GPU.
@@ -65,6 +115,9 @@ function toOAI(system, messages, vision) {
 export class WllamaEngine {
   constructor(manifest) { this.m = manifest; this.w = null; }
 
+  // Stops a load in progress (the Cancel button). The engine's worker is terminated.
+  cancel() { this.cancelled = true; this.kick?.(); }
+
   async load(onProgress, { embeddings = false, nCtx } = {}) {
     const dir = `/models/${this.m.kind}/${this.m.id}`;
     const files = [];
@@ -73,47 +126,111 @@ export class WllamaEngine {
     const name = this.m.name || this.m.id;
     const bytes = files.reduce((a, f) => a + f.size, 0);
     // Real progress: llama.cpp reads the model through Blob.slice, so track how far into the files it has got.
-    let read = 0, lastReport = 0;
-    const report = (force) => {
-      const now = performance.now();
-      if (!force && now - lastReport < 250) return;
-      lastReport = now;
-      const frac = Math.min(1, read / bytes);
-      onProgress?.({ text: `Loading model into memory… ${Math.round(frac * 100)}% (${gb(read)} of ${gb(bytes)})`, progress: 0.05 + 0.9 * frac });
-    };
-    for (const f of files) {
-      let maxEnd = 0;
-      f.slice = (a, b, c) => { if (b > maxEnd) { read += Math.min(b, f.size) - maxEnd; maxEnd = Math.min(b, f.size); report(); } return Blob.prototype.slice.call(f, a, b, c); };
-    }
-    const lines = [];
-    const sink = (lvl, line) => { if (lvl !== 'info' || /device|offload|buffer|memory|failed|error/i.test(line)) { lines.push(line); if (lines.length > 200) lines.shift(); } };
-    const attempt = async (gpuLayers) => {
-      lines.length = 0; read = 0;
-      this.w = await createWllama(sink);
-      const params = { n_ctx: nCtx || this.m.context || 4096, jinja: true, embeddings, n_gpu_layers: gpuLayers, warmup: false, log_level: 2 };
-      if (this.m.adapter) params.lora_adapters = [{ path: this.m.adapter, scale: 1 }];
-      try { await this.w.loadModel(files, params); }
-      catch (e) { lines.push(String(e.message || e)); }
-      if (lines.some(l => /failed to load model|error loading model|unable to allocate|insufficient memory|failed to allocate/i.test(l)) || !this.w.isModelLoaded?.()) {
-        try { await this.w.exit(); } catch {}
-        this.w = null;
-        const err = new Error(explainLoadFailure(lines, { name, bytes, gpu: gpuLayers > 0 }));
-        err.log = lines.slice(-30);
-        throw err;
+    // (wllama first peeks at the first 128 KB itself; that isn't counted.)
+    let read = 0, ends = new Map(), activity = Date.now(), stage = null, stageAt = Date.now(), t0 = Date.now();
+    let finished = false;
+    const show = (force) => {
+      const now = Date.now();
+      if (finished || (!force && now - (show.last || 0) < 250)) return;
+      show.last = now;
+      const secs = Math.round((now - stageAt) / 1000);
+      if (read > 4e6 && stage?.[2] !== 'context') {
+        const frac = Math.min(1, read / bytes), after = Math.round((now - activity) / 1000);
+        onProgress?.({ text: `Loading model into memory… ${Math.round(frac * 100)}% (${gb(read)} of ${gb(bytes)})${frac >= 1 && after >= 3 ? ` · ${after} s` : ''}`, progress: 0.05 + 0.9 * frac });
+      } else {
+        onProgress?.({ text: `${stage?.[1] || 'Starting the model engine…'}${secs >= 3 ? ` ${secs} s` : ''}`, progress: read >= bytes ? 0.96 : 0.05 });
       }
     };
-    onProgress?.({ text: 'Loading model into memory…', progress: 0.05 });
+    for (const f of files) {
+      f.slice = (a, b, c) => {
+        const end = Math.min(b ?? f.size, f.size), prev = ends.get(f) || 0;
+        if (!(a === 0 && b === 131072 && !stage)) { activity = Date.now(); if (end > prev) { read += end - prev; ends.set(f, end); show(read >= bytes); } }
+        return Blob.prototype.slice.call(f, a, b, c);
+      };
+    }
+    const log = [];        // whole load, every attempt: goes into the "Copy details" report
+    let cur = [];          // this attempt only: used to detect and explain a failure
+    const devices = new Set();
+    const sink = (lvl, line) => {
+      activity = Date.now();
+      const dev = /assigned to device (\S+)/.exec(line);
+      if (dev) { if (devices.has(dev[1])) return; devices.add(dev[1]); line = `load_tensors: layers assigned to device ${dev[1]}`; }
+      else if (/llama_model_loader: - kv|control token|load:\s+-|is not marked as EOG/.test(line)) return;
+      const entry = `${((Date.now() - t0) / 1000).toFixed(1)}s [${lvl}] ${line.slice(0, 300)}`;
+      log.push(entry); cur.push(entry);
+      if (log.length > 400) log.splice(0, 100);
+      const st = STAGES.find(([re]) => re.test(line));
+      if (st && st !== stage && STAGES.indexOf(st) >= STAGES.indexOf(stage)) { stage = st; stageAt = Date.now(); show(true); }
+    };
+
+    const attempt = async (gpuLayers, threads) => {
+      read = 0; ends = new Map(); stage = null; cur = []; devices.clear();
+      const t1 = Date.now(); stageAt = activity = t1;
+      let crashed = null, fail;
+      const failed = new Promise((_, rej) => { fail = rej; });
+      const stop = (message, extra) => fail(Object.assign(new Error(message), extra));
+      this.w = await createWllama(sink, { onCrash: (msg) => { crashed = msg; stop(msg, { stage: 'engine' }); } });
+      this.kick = () => stop('Loading stopped.', { cancelled: true });
+      // Watchdog: the engine must start, then reach the weights, within a reasonable time; after that the load can
+      // take as long as the phone needs (with visible progress and a Cancel button).
+      const tick = setInterval(() => {
+        const now = Date.now();
+        show();
+        if (this.cancelled) return stop('Loading stopped.', { cancelled: true });
+        const engineUp = read > 0 || (stage && STAGES.indexOf(stage) >= 1);
+        if (!engineUp && now - t1 > (globalThis.__aiaEngineStartLimit || ENGINE_START_LIMIT)) stop('The model engine did not start.', { stage: 'engine' });
+        else if (stage?.[2] === 'open' && read <= 4e6 && now - stageAt > OPEN_LIMIT && now - activity > 30e3) stop(gpuLayers ? 'Setting up the GPU did not finish.' : 'Opening the model did not finish.', { stage: 'open' });
+      }, 1000);
+      const params = { n_ctx: nCtx || this.m.context || 4096, jinja: true, embeddings, n_gpu_layers: gpuLayers, warmup: false, log_level: 1 };
+      if (threads) params.n_threads = threads;
+      if (this.m.adapter) params.lora_adapters = [{ path: this.m.adapter, scale: 1 }];
+      log.push(`--- attempt: ${gpuLayers ? 'GPU' : 'CPU'}, ${threads === 1 ? 'one thread' : 'default threads'}, ${gb(bytes)} ---`);
+      let err = null;
+      try { await Promise.race([this.w.loadModel(files, params), failed]); }
+      catch (e) { err = e; }
+      finally { clearInterval(tick); this.kick = null; }
+      if (!err && this.cancelled) err = Object.assign(new Error('Loading stopped.'), { cancelled: true });
+      if (!err && (/failed to load model|error loading model|unable to allocate|insufficient memory|failed to allocate/i.test(cur.join('\n')) || !this.w.isModelLoaded?.())) err = Object.assign(new Error(''), { stage: 'load' });
+      if (!err) return;
+      const w = this.w; this.w = null;
+      await Promise.race([w?.exit?.().catch(() => {}), new Promise(r => setTimeout(r, 3000))]);
+      if (!err.cancelled) {
+        if (err.stage === 'load') err.message = explainLoadFailure(cur, { name, bytes, gpu: gpuLayers > 0 });
+        else if (err.stage === 'engine') err.message = `${name}: the model engine stopped while starting${crashed ? ` (${crashed})` : ' (no response)'}. Tap "Copy details" for a report you can share.`;
+        else if (err.stage === 'open') err.message = `${name}: ${err.message} This phone's GPU may not work with llama.cpp in the browser.${bytes > CPU_MODEL_LIMIT ? ' This model is too big to run without the GPU; a smaller one (about 2.5 GB, like Qwen3 4B) can run on the CPU.' : ''}`;
+        log.push(`--- failed: ${err.message} ---`);
+      }
+      err.log = log.slice(-120);
+      throw err;
+    };
+
+    onProgress?.({ text: 'Starting the model engine…', progress: 0.05 });
     const gpu = !!navigator.gpu && this.m.gpu !== false;
     if (!gpu && bytes > CPU_MODEL_LIMIT) throw new Error(`${name} (${gb(bytes)}) needs the GPU, which isn't available here, and is too big for the browser's CPU memory (about 4 GB). Pick a smaller version.`);
-    try { await attempt(gpu ? (this.m.gpuLayers ?? 99999) : 0); }
-    catch (e) {
-      // Retry on the CPU only when the model can actually fit there.
-      if (!gpu || bytes > CPU_MODEL_LIMIT) throw e;
-      onProgress?.({ text: 'GPU load failed, using CPU…', progress: 0.05 });
-      await attempt(0);
-      this.cpuFallback = true;
+    let layers = gpu ? (this.m.gpuLayers ?? 99999) : 0;
+    let threads = hints().singleThread ? 1 : undefined;
+    for (;;) {
+      try { await attempt(layers, threads); break; }
+      catch (e) {
+        if (e.cancelled) throw e;
+        // The multi-threaded engine needs extra workers; if it didn't start, try without them (and remember that).
+        if (e.stage === 'engine' && threads !== 1) {
+          threads = 1;
+          onProgress?.({ text: 'The engine didn\'t start; trying a simpler setup…', progress: 0.05 });
+          continue;
+        }
+        // Retry on the CPU only when the model can actually fit there.
+        if (layers > 0 && bytes <= CPU_MODEL_LIMIT) {
+          layers = 0; this.cpuFallback = true;
+          onProgress?.({ text: 'GPU load failed, using the CPU…', progress: 0.05 });
+          continue;
+        }
+        throw e;
+      }
     }
-    report(true);
+    if (threads === 1 && !hints().singleThread) setHint('singleThread', true);
+    show(true);
+    finished = true;
     this.vision = !!this.m.gguf.mmproj && this.w.supportInputModality?.('image');
     onProgress?.({ text: 'Ready', progress: 1 });
   }

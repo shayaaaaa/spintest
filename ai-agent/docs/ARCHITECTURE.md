@@ -93,6 +93,18 @@ tolerant parser; cloud uses native tool APIs.
   whole into WebAssembly memory.
 - **Where the weights go:** on the GPU they live in WebGPU buffers. Without a usable GPU device they all go on the
   CPU side, which WebAssembly caps at 4 GB, so files over ~3.2 GB never retry on the CPU.
+- **Engine start-up watchdog:** wllama only logs a crash of its worker (for example a failed shared-memory
+  reservation or a pthread worker that never starts), so a load could wait forever at 0%. `WllamaEngine.load`
+  follows the stages in wllama's and llama.cpp's log ("Starting the model engine…", "Opening the model…",
+  "Setting up the GPU…", then real % while weights are read) and shows elapsed seconds. A worker error fails the load at
+  once. No engine start within 45 s, or no progress past opening the model within 2 min, also fails it. Fallbacks:
+  one thread, with no pthread workers (remembered in `aia.wllama.hints` once it works), then the CPU if the model fits.
+  Cancel terminates the worker.
+- **Safari's compat build** reserves shared WebAssembly memory with a 4 GB maximum. `patchCompat` rewrites the glue to
+  fall back to 2 GB, then 1 GB, if that reservation fails.
+- **Copy details** (model card, after a failed or stopped load): `registry.loadReport` combines the model, what the
+  browser offers (isolation, threads, JSPI, shared-memory limits, WebGPU adapter and limits) and the engine log. It is
+  copied to the clipboard and saved to `/logs/model-load.txt`.
 - **Crash detection:** `registry.getEngine` writes a localStorage marker while loading. A marker found at startup
   means iOS closed the app (usually out of memory): the model is flagged `loadCrashed`, the user is told, and
   `ui/load-guard.js` asks before loading it (or any "Probably too big" model) again.

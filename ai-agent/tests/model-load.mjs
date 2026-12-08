@@ -104,6 +104,86 @@ const dlg = await page.evaluate(async () => {
 });
 check('confirm and prompt dialogs return the choice', dlg.yes === true && dlg.no === false && dlg.typed === 'hello', JSON.stringify(dlg));
 
+// 7. An engine that never starts or crashes while starting (what an iPhone did) must not hang at 0% forever.
+// A fake Worker stands in for the engine's worker: 'hang' never answers, 'crash' fails like an out-of-memory error.
+const engineCase = (mode, limit = 2500) => page.evaluate(async ({ mode, limit }) => {
+  const RealWorker = window.__RealWorker ||= Worker;
+  let made = 0;
+  window.Worker = class extends EventTarget {
+    constructor(url, opts) {
+      if (mode === 'hang-once' && made++ > 0) return new RealWorker(url, opts);
+      super();
+      if (mode === 'crash') setTimeout(() => this.onerror?.(new ErrorEvent('error', { message: 'RangeError: Out of memory', filename: 'blob:engine', lineno: 1 })), 50);
+    }
+    postMessage() {} terminate() {}
+  };
+  globalThis.__aiaEngineStartLimit = limit;
+  localStorage.removeItem('aia.wllama.hints');
+  const reg = await import('./src/models/registry.js');
+  const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B');
+  m.gpu = false;
+  const texts = [];
+  const off = reg.modelsStore.subscribe(s => { const t = s.status?.text; if (t && texts.at(-1) !== t) texts.push(t); });
+  const t0 = performance.now();
+  let err = null;
+  try { await reg.getEngine(m.ref); } catch (e) { err = e.message; }
+  off();
+  const ms = Math.round(performance.now() - t0);
+  const st = reg.modelsStore.get().status;
+  const hints = localStorage.getItem('aia.wllama.hints');
+  window.Worker = RealWorker; delete globalThis.__aiaEngineStartLimit;
+  if (!err) await reg.unloadLocal();
+  return { err, ms, texts, log: st.log?.length || 0, state: st.state, hints };
+}, { mode, limit });
+const hang = await engineCase('hang');
+check('an engine that never starts is stopped with a message', /engine stopped while starting \(no response\)/.test(hang.err || '') && hang.state === 'error', hang.err);
+check('…after retrying with a simpler setup', hang.texts.some(t => /simpler setup/.test(t)) && hang.ms < 15000, `${hang.ms} ms`);
+check('…and shows how long it has been waiting', hang.texts.some(t => /Starting the model engine… \d+ s/.test(t)), JSON.stringify(hang.texts.slice(0, 4)));
+const crash2 = await engineCase('crash', 60000);
+check('an engine crash fails at once with the real error', /Out of memory/.test(crash2.err || '') && crash2.ms < 10000, `${crash2.ms} ms: ${crash2.err}`);
+const once = await engineCase('hang-once');
+check('if only the multi-threaded engine fails, one thread works and is remembered', !once.err && /singleThread/.test(once.hints || ''), once.err || once.hints);
+await page.evaluate(() => localStorage.removeItem('aia.wllama.hints'));
+
+// 8. "Copy details" on the failed model writes a report with the browser's capabilities and the engine log.
+await page.evaluate(async () => {
+  const reg = await import('./src/models/registry.js');
+  window.Worker = class extends EventTarget { postMessage() {} terminate() {} constructor() { super(); setTimeout(() => this.onerror?.(new ErrorEvent('error', { message: 'RangeError: Out of memory' })), 50); } };
+  const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B'); m.gpu = false;
+  await reg.getEngine(m.ref).catch(() => {});
+  window.Worker = window.__RealWorker;
+});
+const qcard = page.locator('.mcard').filter({ hasText: 'Qwen3 0.6B' });
+await qcard.getByRole('button', { name: 'Copy details' }).click();
+let report = '';
+for (let i = 0; i < 20 && !report; i++) {
+  await page.waitForTimeout(300);
+  report = await page.evaluate(async () => { try { return await (await (await import('./src/core/vfs.js')).getFile('/logs/model-load.txt')).text(); } catch { return ''; } });
+}
+check('Copy details saves a report with capabilities and the engine log', /Shared memory with a 4096 MB maximum/.test(report) && /WebGPU:/.test(report) && /Engine log:/.test(report) && /Out of memory/.test(report), report.slice(0, 200));
+
+// 9. Cancel stops a load that is taking too long, without an error message.
+await page.evaluate(() => { window.Worker = class extends EventTarget { postMessage() {} terminate() {} }; globalThis.__aiaEngineStartLimit = 600000; });
+await qcard.getByRole('button', { name: 'Load' }).click();
+await page.getByRole('button', { name: 'Cancel' }).first().waitFor({ timeout: 10000 });
+await page.waitForTimeout(1500);
+await qcard.getByRole('button', { name: 'Cancel' }).click();
+await page.waitForTimeout(2000);
+const cancelled = await page.evaluate(async () => {
+  window.Worker = window.__RealWorker; delete globalThis.__aiaEngineStartLimit;
+  const st = (await import('./src/models/registry.js')).modelsStore.get().status;
+  return { state: st.state, text: st.text, cancelled: st.cancelled, toasts: [...document.querySelectorAll('.toast')].map(t => t.textContent) };
+});
+check('Cancel stops loading quietly', cancelled.cancelled && /Loading stopped/.test(cancelled.text) && !cancelled.toasts.some(t => /stopped/.test(t)), JSON.stringify(cancelled));
+
+// 10. The memory patch for Safari's engine build still applies to the bundled file.
+const patched = await page.evaluate(async () => {
+  const { patchCompat } = await import('./src/models/local/wllama.js');
+  const code = await (await fetch('./vendor/wllama/compat/wllama.js')).text();
+  return patchCompat(code).includes('for(const mx of [65536,32768,16384])');
+});
+check('Safari engine retries with a smaller memory reservation', patched);
+
 const errs = logs.filter(l => /pageerror/.test(l));
 if (errs.length) console.log(errs.slice(0, 5).join('\n'));
 console.log(fails ? `${fails} failed` : 'all passed');

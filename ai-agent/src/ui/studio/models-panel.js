@@ -6,7 +6,7 @@ import { confirmBigModel } from '../load-guard.js';
 import { bus } from '../../core/bus.js';
 import { Seg, Progress, toast, confirmDialog, openMenu, Banner, openSheet, Empty } from '../kit.js';
 import { downloads, pause, resume, cancel, restorePending } from '../../models/downloader.js';
-import { modelsStore, refreshModels, installGGUF, installMLC, installONNX, installSafetensors, deleteModel, engineLabel, unloadLocal, getEngine } from '../../models/registry.js';
+import { modelsStore, refreshModels, installGGUF, installMLC, installONNX, installSafetensors, deleteModel, engineLabel, unloadLocal, getEngine, cancelLoad, loadReport } from '../../models/registry.js';
 import { GGUF_CATALOG, ONNX_CATALOG, TRAIN_CATALOG, memNeedGB, fitRating } from '../../models/catalog.js';
 import { searchModels, listFiles } from '../../models/hf.js';
 import { fmtBytes, fmtDuration } from '../../core/util.js';
@@ -46,15 +46,27 @@ function LocalModels() {
       <div class="grow" style="min-width:0"><div class="mt">${m.name || m.id}<span class="tag">${engineLabel(m.engine)}</span>${m.status !== 'ready' ? html`<span class="tag warn">${m.status}</span>` : ''}${loaded === m.ref ? html`<span class="tag ok">loaded</span>` : ''}${usedAs.map(u => html`<span class="tag accent">${u}</span>`)}${m.trainable ? html`<span class="tag">trainable</span>` : ''}${m.loadCrashed ? html`<span class="tag err">closed the app last time</span>` : ''}</div>
         <div class="ms">${m.kind}${m.params ? ' · ' + m.params : ''}${m.bytes ? ' · ' + fmtBytes(m.bytes) : ''}${m.source?.repo ? ' · ' + m.source.repo : ''}</div>
         ${status?.ref === m.ref && status.state === 'loading' && html`<div style="margin-top:8px"><${Progress} value=${status.progress || 0} indet=${!status.progress} /><div class="small dim" style="margin-top:4px">${status.text}</div></div>`}
-        ${status?.ref === m.ref && status.state === 'error' && html`<div class="small err" style="margin-top:6px">${status.text}</div>`}
+        ${status?.ref === m.ref && status.state === 'error' && html`<div class="small ${status.cancelled ? 'dim' : 'err'}" style="margin-top:6px">${status.text}</div>`}
         <div class="acts">
           ${isLLM && html`<button class="btn sm" onClick=${(e) => openMenu(e.currentTarget, Object.entries(ROLE_LABELS).map(([k, l]) => ({ text: `Use for ${l}`, selected: roles[k] === m.ref, onClick: () => setSetting('models.' + k, roles[k] === m.ref ? '' : m.ref) })))}><${Icon} name="check" />Use for…</button>`}
-          ${isLLM && (loaded === m.ref ? html`<button class="btn sm" onClick=${() => unloadLocal()}>Unload</button>` : html`<button class="btn sm" onClick=${async () => { if (!(await confirmBigModel(m.ref))) return; getEngine(m.ref).then(() => toast(`${m.name} is loaded`, 'ok')).catch(e => toast(e.message, 'err', 9000)); }}><${Icon} name="play" />Load</button>`)}
+          ${isLLM && (loaded === m.ref ? html`<button class="btn sm" onClick=${() => unloadLocal()}>Unload</button>`
+            : status?.ref === m.ref && status.state === 'loading' ? html`<button class="btn sm" onClick=${() => cancelLoad()}><${Icon} name="x" />Cancel</button>`
+            : html`<button class="btn sm" onClick=${async () => { if (!(await confirmBigModel(m.ref))) return; getEngine(m.ref).then(() => toast(`${m.name} is loaded`, 'ok')).catch(e => e.cancelled || toast(e.message, 'err', 9000)); }}><${Icon} name="play" />Load</button>`)}
+          ${isLLM && status?.ref === m.ref && status.state === 'error' && status.log && html`<button class="btn sm" onClick=${() => copyLoadReport(m)}><${Icon} name="copy" />Copy details</button>`}
           ${m.kind === 'embeddings' && html`<button class="btn sm" onClick=${() => setSetting('models.embed', 'onnx:' + m.source.repo)}>${settings.get().models?.embed === 'onnx:' + m.source?.repo ? 'Default for search' : 'Use for search'}</button>`}
           ${m.kind === 'speech' && html`<button class="btn sm" onClick=${() => setSetting('models.stt', 'onnx:' + m.source.repo)}>Use for dictation</button>`}
           <button class="btn sm danger" onClick=${async () => { if (await confirmDialog({ title: `Delete ${m.name || m.id}?`, message: `Frees ${fmtBytes(m.bytes || 0)}. You can download it again later.`, ok: 'Delete', danger: true })) { await deleteModel(m.ref); toast('Deleted'); } }}><${Icon} name="trash" /></button>
         </div></div></div>`;
   })}`;
+}
+
+// Copies the load report (and saves it to the Hub, so it can also be shared as a file from there).
+async function copyLoadReport(m) {
+  const text = await loadReport(m.ref);
+  let copied = false;
+  try { await navigator.clipboard.writeText(text); copied = true; } catch {}
+  try { const vfs = await import('../../core/vfs.js'); await vfs.write('/logs/model-load.txt', new TextEncoder().encode(text)); } catch {}
+  toast(copied ? 'Details copied. Paste them into a message to the developer. Also saved in Hub → logs.' : 'Saved to Hub → logs → model-load.txt.', 'ok', 7000);
 }
 
 function FitTag({ sizeGB, context, params }) {
