@@ -230,6 +230,34 @@ const patched = await page.evaluate(async () => {
 });
 check('Safari engine retries with a smaller memory reservation', patched);
 
+// 11. Engine updates reach phones that already cached the engine. A phone had the old (unpatched) vendor/wllama.mjs
+// in its engine cache, which was never refreshed. After an update, stale engine files are dropped and fetched anew.
+const cache = await page.evaluate(async () => {
+  const base = new URL('./', location.href).href;
+  const url = base + 'vendor/wllama.mjs';
+  const old = await caches.open('ai-agent-engines-v1');            // the old cache name
+  await old.put(url, new Response('// stale engine v1', { headers: { 'Content-Type': 'text/javascript' } }));
+  const cur = await caches.open('ai-agent-engines-v2');
+  await cur.put(url, new Response('// stale engine', { headers: { 'Content-Type': 'text/javascript', 'X-Aia-Hash': '0000000000000000' } }));
+  const good = base + 'vendor/wllama/compat/wllama.js';            // an up-to-date entry must be kept
+  await (await fetch(good)).text();
+  const goodBefore = (await cur.match(good))?.headers.get('X-Aia-Hash');
+  const reg = await navigator.serviceWorker.ready;
+  await new Promise((res) => { navigator.serviceWorker.addEventListener('message', function on(e) { if (e.data?.type === 'engines-pruned') { navigator.serviceWorker.removeEventListener('message', on); res(); } }); reg.active.postMessage({ type: 'prune-engines' }); });
+  const out = {
+    v1Gone: !(await caches.keys()).includes('ai-agent-engines-v1'),
+    staleGone: !(await cur.match(url)),
+    goodKept: !!goodBefore && (await cur.match(good))?.headers.get('X-Aia-Hash') === goodBefore,
+  };
+  const text = await (await fetch(url)).text();
+  const m = await (await fetch(base + 'asset-manifest.json', { cache: 'no-store' })).json();
+  out.fresh = text.includes('__wllamaNoMemory64');
+  out.recachedWithHash = (await cur.match(url))?.headers.get('X-Aia-Hash') === m.hashes['vendor/wllama.mjs'];
+  return out;
+});
+check('a stale cached engine is replaced after an update', cache.v1Gone && cache.staleGone && cache.fresh && cache.recachedWithHash, JSON.stringify(cache));
+check('up-to-date cached engine files are kept', cache.goodKept, JSON.stringify(cache));
+
 const errs = logs.filter(l => /pageerror/.test(l));
 if (errs.length) console.log(errs.slice(0, 5).join('\n'));
 console.log(fails ? `${fails} failed` : 'all passed');

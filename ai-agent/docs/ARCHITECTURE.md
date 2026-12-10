@@ -85,6 +85,16 @@ All engines implement `src/models/llm.js` `chat({messages, tools, signal, onToke
 `{text, toolCalls, usage, stop}`. Local tool calling uses Hermes/Qwen `<tool_call>{json}</tool_call>` prompting with a
 tolerant parser; cloud uses native tool APIs.
 
+### Updating cached engine files
+
+`asset-manifest.json` lists the "engines" (vendor files cached on first use or by the offline setup step) with a
+content hash per file (`hashes`, written by `build/release.mjs`). The service worker keeps them in
+`ai-agent-engines-v2` across versions. It stores each one with an `X-Aia-Hash` header: the hash of the bytes actually
+received. When a new version activates, `pruneEngines` drops entries whose hash differs from the manifest, and drops
+the old `-v1` cache, whose entries had no hash. Previously engine files were never refreshed: a phone kept running an
+old `vendor/wllama.mjs` after the app itself updated. The offline setup step counts as done only while every engine is
+cached at the current hash, so after an update it re-fetches just the changed files.
+
 ### Loading large GGUF models (wllama)
 
 - **Reading the file:** wllama resolves `loadModel()` even when llama.cpp fails (for example "unable to allocate CPU

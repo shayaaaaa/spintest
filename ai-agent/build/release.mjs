@@ -29,13 +29,19 @@ core.sort(); engines.sort();
 
 const h = crypto.createHash('sha256');
 for (const f of [...core, ...engines, 'index.html']) h.update(f).update(fs.readFileSync(path.join(app, f)));
+h.update(fs.readFileSync(path.join(app, 'sw.js'), 'utf8').replace(/const VERSION = '[^']*';/, '')); // the service worker's own code
 const version = h.digest('hex').slice(0, 12);
 
 let bytesCore = 0, bytesEngines = 0;
 for (const f of core) bytesCore += fs.statSync(path.join(app, f)).size;
 for (const f of engines) bytesEngines += fs.statSync(path.join(app, f)).size;
 
-fs.writeFileSync(path.join(app, 'asset-manifest.json'), JSON.stringify({ version, built: new Date().toISOString(), bytes: { core: bytesCore, engines: bytesEngines }, core, engines }, null, 1));
+// Per-file content hashes for engines: they live in a long-lived cache, and the service worker drops any cached
+// engine file whose hash no longer matches, so engine updates reach phones that already have them.
+const hashes = {};
+for (const f of engines) hashes[f] = crypto.createHash('sha256').update(fs.readFileSync(path.join(app, f))).digest('hex').slice(0, 16);
+
+fs.writeFileSync(path.join(app, 'asset-manifest.json'), JSON.stringify({ version, built: new Date().toISOString(), bytes: { core: bytesCore, engines: bytesEngines }, core, engines, hashes }, null, 1));
 const swPath = path.join(app, 'sw.js');
 const sw = fs.readFileSync(swPath, 'utf8').replace(/const VERSION = '[^']*';/, `const VERSION = '${version}';`);
 fs.writeFileSync(swPath, sw);

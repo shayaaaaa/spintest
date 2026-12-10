@@ -4,9 +4,9 @@
 // 2. Cross-origin isolation: adds COOP/COEP headers so SharedArrayBuffer works (multithreaded llama.cpp, ONNX, Python).
 // 3. Hub files: serves ./hub/<path> straight from the Origin Private File System with Range support, so model engines
 //    load weights from the Hub without a second copy in Cache Storage.
-const VERSION = '1966836fc154';
+const VERSION = '1a17e33ecf45';
 const CORE = 'ai-agent-core-' + VERSION;
-const ENGINES = 'ai-agent-engines-v1';
+const ENGINES = 'ai-agent-engines-v2'; // entries carry X-Aia-Hash; v1 entries couldn't be checked, so v1 is dropped
 const SCOPE = new URL(self.registration.scope);
 const BASE = SCOPE.pathname; // e.g. /spintest/ai-agent/
 
@@ -42,9 +42,40 @@ self.addEventListener('install', (e) => {
 self.addEventListener('activate', (e) => {
   e.waitUntil((async () => {
     for (const k of await caches.keys()) if (k.startsWith('ai-agent-core-') && k !== CORE) await caches.delete(k);
+    await pruneEngines();
     await self.clients.claim();
   })());
 });
+
+// Engine files are cached across versions. Drop any whose content hash differs from this version's manifest, so the
+// next use fetches the new file (otherwise an engine fix never reaches a phone that already cached the engine).
+async function pruneEngines() {
+  for (const k of await caches.keys()) if (k.startsWith('ai-agent-engines-') && k !== ENGINES) await caches.delete(k);
+  const m = await getManifest();
+  if (!m.hashes) return;
+  const c = await caches.open(ENGINES);
+  for (const req of await c.keys()) {
+    const rel = new URL(req.url).pathname.slice(BASE.length);
+    const hit = await c.match(req);
+    if (!m.hashes[rel] || hit?.headers.get('X-Aia-Hash') !== m.hashes[rel]) await c.delete(req);
+  }
+}
+
+async function sha16(buf) {
+  const d = new Uint8Array(await crypto.subtle.digest('SHA-256', buf));
+  return [...d.slice(0, 8)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+// Fetches an engine file (revalidating the HTTP cache) and stores it with the hash of what was actually received.
+async function fetchEngine(url) {
+  const r = await fetch(new Request(url, { cache: 'no-cache' }));
+  if (!r.ok) return r;
+  const buf = await r.arrayBuffer();
+  const h = new Headers(r.headers);
+  h.set('X-Aia-Hash', await sha16(buf));
+  await (await caches.open(ENGINES)).put(url, new Response(buf, { status: r.status, statusText: r.statusText, headers: h }));
+  return new Response(buf, { status: r.status, statusText: r.statusText, headers: h });
+}
 
 function isolate(resp) {
   if (!resp || resp.status === 0 || resp.type === 'opaque') return resp;
@@ -139,9 +170,8 @@ async function fromNetworkFirst(req, timeoutMs = 3000) {
 async function fromCacheFirst(req) {
   const hit = await caches.match(req, { ignoreSearch: true });
   if (hit) return hit;
-  const r = await fetch(req);
-  if (r.ok && req.method === 'GET') (await caches.open(ENGINES)).put(req, r.clone());
-  return r;
+  const u = new URL(req.url);
+  return fetchEngine(u.origin + u.pathname);
 }
 
 self.addEventListener('fetch', (e) => {
@@ -160,6 +190,7 @@ self.addEventListener('message', (e) => {
   const { type } = e.data || {};
   if (type === 'skip-waiting') self.skipWaiting();
   if (type === 'cache-engines') e.waitUntil(cacheEngines(e.source));
+  if (type === 'prune-engines') e.waitUntil(pruneEngines().then(() => e.source?.postMessage({ type: 'engines-pruned' })));
   if (type === 'version') e.source?.postMessage({ type: 'version', version: VERSION });
 });
 
@@ -170,7 +201,7 @@ async function cacheEngines(client) {
   const total = m.engines.length;
   for (const u of m.engines) {
     const url = BASE + u;
-    try { if (!(await c.match(url))) { const r = await fetch(url, { cache: 'reload' }); if (r.ok) await c.put(url, r); } } catch {}
+    try { const hit = await c.match(url); if (!hit || (m.hashes && hit.headers.get('X-Aia-Hash') !== m.hashes[u])) await fetchEngine(url); } catch {}
     done++;
     client?.postMessage({ type: 'cache-engines-progress', done, total });
   }

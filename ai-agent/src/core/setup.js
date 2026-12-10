@@ -17,7 +17,9 @@ const timeout = (p, ms, what) => Promise.race([p, new Promise((_, rej) => setTim
 const STEPS = {
   offline: {
     label: 'App files for offline use', size: '65 MB',
-    async isDone(force) { return !force && stepDone('offline'); },
+    // Done only while every engine file is cached at this version: an update drops changed engine files from the
+    // cache (sw.js pruneEngines), and this step then fetches just those again.
+    async isDone(force) { return !force && stepDone('offline') && await enginesCached(); },
     async run(update) {
       const reg = await timeout(navigator.serviceWorker?.ready || Promise.resolve(null), 15000, 'Service worker').catch(() => null);
       if (!reg?.active) return 'skipped';
@@ -66,6 +68,21 @@ const STEPS = {
   },
 };
 const ORDER = ['offline', 'linux', 'python', 'ffmpeg', 'search'];
+
+// Same cache name as ENGINES in sw.js.
+async function enginesCached() {
+  try {
+    const app = new URL('../../', import.meta.url);
+    const m = await (await fetch(new URL('asset-manifest.json', app), { cache: 'no-store' })).json();
+    if (!m.hashes || !self.caches) return true;
+    const c = await caches.open('ai-agent-engines-v2');
+    for (const f of m.engines) {
+      const hit = await c.match(new URL(f, app).href);
+      if (hit?.headers.get('X-Aia-Hash') !== m.hashes[f]) return false;
+    }
+    return true;
+  } catch { return true; }
+}
 
 async function runStep(id) {
   const def = STEPS[id];
