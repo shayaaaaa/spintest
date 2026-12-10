@@ -29,7 +29,7 @@ function Downloads() {
       <${Progress} value=${pct} indet=${j.status === 'downloading' && !j.total} />
       <div class="small dim" style="margin-top:6px">${j.status === 'done' ? html`<span class="ok">Done · ${fmtBytes(j.total)}</span>` : j.status === 'error' ? html`<span class="err">${j.error}</span>` : `${fmtBytes(j.loaded)} of ${fmtBytes(j.total)} · ${j.status}${j.speed ? ` · ${fmtBytes(j.speed)}/s` : ''}${eta ? ` · ${fmtDuration(eta)} left` : ''}`}</div></div>`;
   })}
-  <div class="help" style="margin:-2px 4px 8px">Keep the app open while downloading; iOS pauses web apps in the background. Paused downloads resume where they stopped.</div>`;
+  <div class="help" style="margin:-2px 4px 8px">Keep the app open while downloading: iOS pauses web apps in the background. If the app is closed, the download continues where it stopped when you open it again.</div>`;
 }
 
 function useRoles() { return useStore(settings, s => s.models || {}); }

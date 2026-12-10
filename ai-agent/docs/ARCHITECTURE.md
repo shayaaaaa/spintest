@@ -142,10 +142,22 @@ cached at the current hash, so after an update it re-fetches just the changed fi
   llama.cpp allocates the buffers for all the weights at once, then real % while weights are read). The reserve
   stage lasts until the first read after the "… model buffer size" lines: llama.cpp lists the CPU buffer before the
   GPU's. The Safari engine's code is prefixed with `GPU_TRACE`, which wraps `GPUDevice.createBuffer` and
-  `GPUQueue.writeBuffer` and logs "[aia] GPU buffer …" / "[aia] GPU upload …" through wllama's worker messages. and shows elapsed seconds. A worker error fails the load at
-  once. No engine start within 45 s, or no progress past opening the model within 2 min, also fails it. Fallbacks:
-  one thread, with no pthread workers (remembered in `aia.wllama.hints` once it works), then the CPU if the model fits.
-  Cancel terminates the worker.
+  `GPUQueue.writeBuffer` and logs "[aia] GPU buffer …" / "[aia] GPU upload …" through wllama's worker messages, and
+  watches each device (`GPUAdapter.requestDevice`): "[aia] GPU device lost: …" and the first "[aia] GPU error: …"
+  lines. Each stage shows elapsed seconds. A worker error fails the load at once. No engine start within 45 s, or no
+  progress past opening the model within 2 min, also fails it. Fallbacks: one thread, with no pthread workers
+  (remembered in `aia.wllama.hints` once it works), then the CPU if the model fits. Cancel terminates the worker.
+- **A load that stops moving** (seen on the iPhone: 72% for minutes while a download ran): wllama reads the model on
+  the page with `File.slice().arrayBuffer()` and hands the bytes to the engine, so a read that never answers, or an
+  engine waiting on a GPU that is gone, freezes the load without an error. Now:
+  - while the weights are read, after 10 s without new data the line says "· waiting N s";
+  - each read is tracked; one that takes over 20 s (+1 s per 50 MB) is started again from a fresh `File` (up to
+    3 times), logged as "[aia] reading … took over N s; reading it again";
+  - a lost GPU device stops the load with "the phone's GPU stopped while loading it (…)" and no CPU retry (the CPU
+    copy would need as much memory);
+  - the report (Copy details, and the crash marker) ends with where the load was and whether a read was waiting for
+    storage or the engine had all it asked for ("--- stopped at 72% (…). No read waiting for storage. The last one
+    (…) finished N s ago …").
 - **Choosing the build:** wllama uses its main build (64-bit memory, JSPI) when it thinks both are supported, and its
   compat build otherwise. Its Memory64 check only creates a `Memory({address:'i64'})`. Safari 27 accepts that, yet
   can't compile Memory64 code, so iPhones got the main build and failed with "Memory64 is not enabled".

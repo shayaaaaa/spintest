@@ -296,6 +296,7 @@ const gpuTrace = await page.evaluate(async () => {
     for (let i = 0; i < 5; i++) dev.queue.writeBuffer(i < 2 ? big : big2, 0, data);
     await dev.queue.onSubmittedWorkDone();
     small.destroy(); big.destroy(); big2.destroy(); dev.destroy();
+    await new Promise(r => setTimeout(r, 200)); // the device's lost promise
   } finally { console.log = orig; }
   // Inside a worker laid out like wllama's (engine code inside wModuleInit, msg posts to the page).
   const code = `const msg = (data, transfer) => postMessage(data, transfer);
@@ -307,7 +308,8 @@ wModuleInit();
   worker.terminate();
   return { lines, prefixed: patchCompat('x').startsWith(GPU_TRACE), fromWorker };
 });
-check('the Safari engine logs the GPU memory it reserves and uploads', gpuTrace.prefixed && JSON.stringify(gpuTrace.lines) === JSON.stringify(['[aia] GPU buffer 67 MB, 67 MB so far', '[aia] GPU buffer 101 MB, 168 MB so far', '[aia] GPU upload 134 MB of 168 MB']), JSON.stringify(gpuTrace.lines));
+check('the Safari engine logs the GPU memory it reserves and uploads', gpuTrace.prefixed && JSON.stringify(gpuTrace.lines.slice(0, 3)) === JSON.stringify(['[aia] GPU buffer 67 MB, 67 MB so far', '[aia] GPU buffer 101 MB, 168 MB so far', '[aia] GPU upload 134 MB of 168 MB']), JSON.stringify(gpuTrace.lines));
+check('…and a GPU that goes away', gpuTrace.lines.length === 4 && /^\[aia\] GPU device lost: destroyed/.test(gpuTrace.lines[3]), JSON.stringify(gpuTrace.lines));
 check('…and in the engine worker those lines reach the app the way the engine log does', JSON.stringify(gpuTrace.fromWorker) === JSON.stringify([{ verb: 'console.log', args: ['[aia] GPU buffer 34 MB, 34 MB so far'] }]), JSON.stringify(gpuTrace.fromWorker));
 
 // 11. Engine updates reach phones that already cached the engine. A phone had the old (unpatched) vendor/wllama.mjs
@@ -376,6 +378,59 @@ check('a big GGUF is split once into parts for the 32-bit engine', s1.split && s
 check('…and the split model loads in that engine and answers', s1.compat && /paris/i.test(s1.reply || ''), s1.reply || s1.err);
 const s2 = await splitCase(0);
 check('…later loads use the parts without splitting again', !s2.split && /paris/i.test(s2.reply || ''), JSON.stringify({ split: s2.split, reply: s2.reply, err: s2.err }));
+
+// 13. A load that stops moving: a read storage never answers is started again from a fresh file, and meanwhile the
+// progress says how long it has waited (limits scaled down: show after 1 s, read again after 3 s).
+const slow = await page.evaluate(async () => {
+  const reg = await import('./src/models/registry.js');
+  await reg.refreshModels();
+  const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B'); m.gpu = false;
+  globalThis.__aiaStallShow = 1000; globalThis.__aiaReadRetry = 3000;
+  const ab = Blob.prototype.arrayBuffer;
+  let n = 0, hung = 0;
+  // The second big read while the weights are being read never answers.
+  Blob.prototype.arrayBuffer = function () { if (!hung && this.size > 1e6 && /^Loading model into memory/.test(reg.modelsStore.get().status?.text || '') && ++n === 2) { hung = this.size; return new Promise(() => {}); } return ab.call(this); };
+  const texts = [];
+  const off = reg.modelsStore.subscribe(s => { const t = s.status?.text; if (t && texts.at(-1) !== t) texts.push(t); });
+  const out = {};
+  try {
+    const eng = await reg.getEngine(m.ref);
+    out.retried = eng.loadLog.filter(l => /\[aia\] reading .* took over \d+ s; reading it again/.test(l));
+    const c = await reg.chat(m.ref, { messages: [{ role: 'user', content: 'Say hi' }], maxTokens: 8, temperature: 0, thinking: 'off' });
+    out.reply = c.content.map(b => b.text || '').join('');
+    await reg.unloadLocal();
+  } catch (e) { out.err = e.message; }
+  off(); Blob.prototype.arrayBuffer = ab; delete globalThis.__aiaStallShow; delete globalThis.__aiaReadRetry;
+  out.hung = hung; out.waiting = texts.filter(t => /^Loading model into memory… \d+% \(.*\) · waiting \d+ s$/.test(t));
+  return out;
+});
+check('a read that storage never answers is started again from a fresh file, and the load finishes', !slow.err && slow.hung > 0 && slow.retried?.length === 1 && slow.reply?.length > 0, JSON.stringify(slow));
+check('…and while it waits, the progress says for how long', slow.waiting?.length >= 1, JSON.stringify(slow.waiting));
+
+// 14. The GPU going away mid-load (iOS taking its memory back) stops the load with a message instead of leaving the
+// engine waiting forever, and doesn't retry on the CPU. The line is the one GPU_TRACE writes when the device is lost
+// (checked above with a real device); this test browser's Safari engine doesn't use WebGPU, so it is sent on cue.
+const lost = await page.evaluate(async () => {
+  const validate = WebAssembly.validate;
+  WebAssembly.validate = (b) => (b && b.length === 13 && b[11] === 4) ? false : validate(b);
+  globalThis.__aiaCompatPrelude = 'setTimeout(()=>{if(typeof msg=="function")msg({verb:"console.log",args:["[aia] GPU device lost: destroyed (Device was destroyed.)"]})},1000);';
+  const reg = await import('./src/models/registry.js');
+  const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B'); m.gpu = true;
+  const t0 = performance.now();
+  const out = {};
+  try { await reg.getEngine(m.ref); out.loaded = true; await reg.unloadLocal(); }
+  catch (e) { out.err = e.message; }
+  out.ms = Math.round(performance.now() - t0);
+  const st = reg.modelsStore.get().status;
+  out.attempts = (st?.log || []).filter(l => /^--- attempt/.test(l));
+  out.lostLine = (st?.log || []).find(l => /\[aia\] GPU device lost/.test(l)) || null;
+  out.endLine = (st?.log || []).find(l => /^--- (stopped|ended) at/.test(l)) || null;
+  WebAssembly.validate = validate; delete globalThis.__aiaCompatPrelude;
+  return out;
+});
+check('the GPU going away mid-load stops it with a clear message', /GPU stopped while loading it \(destroyed/.test(lost.err || '') && !!lost.lostLine, JSON.stringify(lost));
+check('…without retrying on the CPU', lost.attempts?.length === 1 && lost.attempts.every(l => /attempt: GPU/.test(l)), JSON.stringify(lost.attempts));
+check('…and the report says where it was and whether storage was answering', /^--- ended at \d+% \(.*\)\. (No read waiting for storage|Reads waiting for storage)/.test(lost.endLine || ''), lost.endLine);
 
 const errs = logs.filter(l => /pageerror/.test(l));
 if (errs.length) console.log(errs.slice(0, 5).join('\n'));

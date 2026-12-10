@@ -27,7 +27,7 @@ export async function createWllama(logSink, { onCrash } = {}) {
   const w = new Wllama({ default: vendorUrl('wllama/wllama.wasm') }, { suppressNativeLog: !logSink, allowOffline: true, ...(logger ? { logger } : {}) });
   try {
     compatCode ||= patchCompat(await (await fetch(vendorUrl('wllama/compat/wllama.js'))).text());
-    w.setCompat({ wasm: vendorUrl('wllama/compat/wllama.wasm'), worker: { code: compatCode } });
+    w.setCompat({ wasm: vendorUrl('wllama/compat/wllama.wasm'), worker: { code: (globalThis.__aiaCompatPrelude || '') + compatCode } }); // prelude: tests only
   } catch (e) { console.warn('wllama compat assets unavailable', e); }
   return w;
 }
@@ -37,13 +37,16 @@ export async function createWllama(logSink, { onCrash } = {}) {
 const MEM_FROM = 'wasmMemory=new WebAssembly.Memory({initial:INITIAL_MEMORY/65536,maximum:65536,shared:true})';
 const MEM_TO = 'wasmMemory=(()=>{for(const mx of [65536,32768,16384]){try{return new WebAssembly.Memory({initial:INITIAL_MEMORY/65536,maximum:mx,shared:true})}catch(e){if(mx===16384)throw e;(typeof err=="function"?err:console.warn)("wasm memory: a "+mx/16+" MB maximum failed ("+e.message+"), trying smaller")}}})()';
 // Logs every big GPU buffer the engine creates and how much it has uploaded, so a load that gets the app closed
-// shows how much GPU memory it had reserved and filled ("[aia] GPU buffer …", "[aia] GPU upload …"). In the engine's
-// worker, lines go out like the engine's own output (wllama's msg → 'console.log' → the app's log).
+// shows how much GPU memory it had reserved and filled ("[aia] GPU buffer …", "[aia] GPU upload …"), and a GPU that
+// is lost or reports an error ("[aia] GPU device lost: …", "[aia] GPU error: …"), which would otherwise leave the
+// engine waiting forever. In the engine's worker, lines go out like the engine's own output (wllama's msg →
+// 'console.log' → the app's log).
 export const GPU_TRACE = `(()=>{try{if(typeof GPUDevice=="undefined"||GPUDevice.prototype.__aia)return;GPUDevice.prototype.__aia=1;
 const say=t=>{try{if(typeof msg=="function")return msg({verb:"console.log",args:[t]})}catch(e){}console.log(t)};
 const MB=x=>Math.round(x/1e6)+" MB";let tot=0,up=0,said=0;
 const cb=GPUDevice.prototype.createBuffer;GPUDevice.prototype.createBuffer=function(d){if(d&&d.size>=16777216){tot+=d.size;say("[aia] GPU buffer "+MB(d.size)+", "+MB(tot)+" so far")}return cb.call(this,d)};
-const wb=GPUQueue.prototype.writeBuffer;GPUQueue.prototype.writeBuffer=function(b,o,data,dOff,size){const n=size!=null?size*(data.BYTES_PER_ELEMENT||1):(data.byteLength||0)-(dOff||0)*(data.BYTES_PER_ELEMENT||1);up+=n;if(up-said>=134217728){said=up;say("[aia] GPU upload "+MB(up)+" of "+MB(tot))}return wb.apply(this,arguments)}
+const wb=GPUQueue.prototype.writeBuffer;GPUQueue.prototype.writeBuffer=function(b,o,data,dOff,size){const n=size!=null?size*(data.BYTES_PER_ELEMENT||1):(data.byteLength||0)-(dOff||0)*(data.BYTES_PER_ELEMENT||1);up+=n;if(up-said>=134217728){said=up;say("[aia] GPU upload "+MB(up)+" of "+MB(tot))}return wb.apply(this,arguments)};
+const rd=GPUAdapter.prototype.requestDevice;GPUAdapter.prototype.requestDevice=function(){return rd.apply(this,arguments).then(d=>{try{d.lost.then(i=>say("[aia] GPU device lost: "+((i&&i.reason)||"unknown")+(i&&i.message?" ("+i.message+")":"")));let n=0;d.addEventListener("uncapturederror",e=>{if(n++<5)say("[aia] GPU error: "+((e.error&&e.error.message)||e))})}catch(e){}return d})}
 }catch(e){}})();
 `;
 export function patchCompat(code) { return GPU_TRACE + (code.includes(MEM_FROM) ? code.replace(MEM_FROM, MEM_TO) : code); }
@@ -92,7 +95,9 @@ const STAGES = [
   [/load_all_data/, 'Loading model into memory…', 'tensors'],
   [/llama_context|llama_kv_cache|graph_reserve|warming up/i, 'Preparing the model…', 'context'],
 ];
-const ENGINE_START_LIMIT = 45e3;   // the engine itself (WebAssembly + threads) starts in a few seconds when it works
+const ENGINE_START_LIMIT = 45e3;
+const STALL_SHOW = 10e3;           // no new data for this long while reading the weights: show how long it has waited
+const READ_RETRY = 20e3;           // a read from storage this slow is started again from a fresh file handle   // the engine itself (WebAssembly + threads) starts in a few seconds when it works
 const OPEN_LIMIT = 120e3;          // from "Loading model" to reading the weights (includes setting up the GPU)
 
 // The CPU path of llama.cpp in the browser keeps the whole model in WebAssembly memory, which is capped at 4 GB.
@@ -183,6 +188,18 @@ export class WllamaEngine {
     // (wllama first peeks at the first 128 KB itself; that isn't counted.)
     let read = 0, ends = new Map(), activity = Date.now(), stage = null, stageAt = Date.now(), t0 = Date.now();
     let finished = false, gpuReserved = 0, buffersListed = false, readAtReserve = 0;
+    // Reads the engine asked for and hasn't got yet, and when data last arrived: a load that stops moving shows
+    // whether it waits for storage or for the engine itself (the report says which).
+    const pending = new Map();
+    let readSeq = 0, lastData = Date.now(), lastAsk = Date.now(), lastWhat = '';
+    const paths = [...this.m.gguf.files, ...(this.m.gguf.mmproj ? [this.m.gguf.mmproj] : [])].map(f => `${dir}/${f}`);
+    const ago = (t) => `${Math.round((Date.now() - t) / 1000)} s`;
+    const readState = () => {
+      const p = [...pending.values()];
+      if (p.length) return `Reads waiting for storage: ${p.map(x => `${x.what} for ${ago(x.since)}`).join('; ')}.`;
+      return `No read waiting for storage. ${lastWhat ? `The last one (${lastWhat}) finished ${ago(lastData)} ago, so the engine itself was busy or waiting since then.` : ''}`;
+    };
+    this.readState = readState;
     const TENSORS = STAGES.find(st => st[2] === 'tensors');
     // Every read and log line also goes to onTrace (registry keeps the crash marker current with it).
     const trace = () => { try { this.onTrace?.(); } catch {} };
@@ -197,7 +214,9 @@ export class WllamaEngine {
         onProgress?.({ text: `${what}${secs >= 3 ? ` · ${secs} s` : ''}`, progress: 0.05 });
       } else if (k === 'tensors' || (read > 4e6 && k !== 'context' && k !== 'open')) {
         const frac = Math.min(1, read / bytes), after = Math.round((now - activity) / 1000);
-        onProgress?.({ text: `Loading model into memory… ${Math.round(frac * 100)}% (${gb(read)} of ${gb(bytes)})${frac >= 1 && after >= 3 ? ` · ${after} s` : ''}`, progress: 0.05 + 0.9 * frac });
+        const quiet = now - Math.max(lastData, lastAsk);
+        const still = frac < 1 && quiet >= (globalThis.__aiaStallShow || STALL_SHOW) ? ` · waiting ${Math.round(quiet / 1000)} s` : '';
+        onProgress?.({ text: `Loading model into memory… ${Math.round(frac * 100)}% (${gb(read)} of ${gb(bytes)})${frac >= 1 && after >= 3 ? ` · ${after} s` : still}`, progress: 0.05 + 0.9 * frac });
       } else {
         onProgress?.({ text: `${stage?.[1] || 'Starting the model engine…'}${secs >= 3 ? ` ${secs} s` : ''}`, progress: read >= bytes ? 0.96 : 0.05 });
       }
@@ -213,17 +232,38 @@ export class WllamaEngine {
           if (stage?.[2] === 'reserve' && (buffersListed || read - readAtReserve > 64e6)) { stage = TENSORS; stageAt = Date.now(); show(true); }
           else if (end > prev) show(read >= bytes);
           trace();
+          lastAsk = Date.now();
+          const what = this.lastRead, blob = Blob.prototype.slice.call(f, a, b, c), first = blob.arrayBuffer.bind(blob);
+          blob.arrayBuffer = () => readSlice(idx, a, end, what, first);
+          return blob;
         }
         return Blob.prototype.slice.call(f, a, b, c);
       };
     });
+    // One read of the engine's, started again from a fresh file handle if storage doesn't answer (up to 3 times).
+    const SLOW = Symbol('slow');
+    const readSlice = async (idx, a, end, what, first) => {
+      const id = ++readSeq;
+      pending.set(id, { what, since: Date.now() });
+      try {
+        for (let i = 0; ; i++) {
+          const p = i === 0 ? first() : vfs.getFile(paths[idx]).then(x => Blob.prototype.slice.call(x, a, end).arrayBuffer());
+          if (i >= 3) return await p;
+          const r = await Promise.race([p, new Promise(res => setTimeout(() => res(SLOW), (globalThis.__aiaReadRetry || READ_RETRY) + (end - a) / 50e3))]);
+          if (r !== SLOW) return r;
+          sink('warn', `[aia] reading ${what} took over ${Math.round(((globalThis.__aiaReadRetry || READ_RETRY) + (end - a) / 50e3) / 1000)} s; reading it again`);
+        }
+      } finally { pending.delete(id); lastData = Date.now(); lastWhat = what; activity = Date.now(); }
+    };
     const log = this.loadLog = [];   // whole load, every attempt: goes into the "Copy details" report
     let cur = [];          // this attempt only: used to detect and explain a failure
     const devices = new Set();
     let onFatal = null;    // set per attempt: the engine aborted (e.g. its WebAssembly didn't compile)
+    let onGpuLost = null;  // set per attempt: the GPU went away (the engine would wait for it forever)
     const sink = (lvl, line) => {
       activity = Date.now();
       if (/^Aborted\(|failed to asynchronously prepare wasm/.test(line)) onFatal?.(line.replace(/^Aborted\((.*)\)$/, '$1'));
+      if (/^\[aia\] GPU device lost/.test(line)) onGpuLost?.(line.replace(/^\[aia\] GPU device lost: /, ''));
       const dev = /assigned to device (\S+)/.exec(line);
       if (dev) { if (devices.has(dev[1])) return; devices.add(dev[1]); line = `load_tensors: layers assigned to device ${dev[1]}`; }
       else if (/llama_model_loader: - kv|control token|load:\s+-|is not marked as EOG/.test(line)) return;
@@ -243,11 +283,13 @@ export class WllamaEngine {
 
     const attempt = async (gpuLayers, threads) => {
       read = 0; ends = new Map(); stage = null; cur = []; devices.clear(); gpuReserved = 0; buffersListed = false; readAtReserve = 0;
+      lastData = lastAsk = Date.now(); lastWhat = '';
       const t1 = Date.now(); stageAt = activity = t1;
       let crashed = null, fail;
       const failed = new Promise((_, rej) => { fail = rej; });
       const stop = (message, extra) => fail(Object.assign(new Error(message), extra));
       onFatal = (msg) => { crashed ||= msg.replace(/^failed to asynchronously prepare wasm: /, ''); stop(crashed, { stage: 'engine' }); };
+      onGpuLost = (why) => stop(`${name}: the phone's GPU stopped while loading it (${why}). iOS most likely needed its memory back. Close other apps and try again, or pick a smaller file.`, { stage: 'gpu', gpuLost: true });
       this.w = await createWllama(sink, { onCrash: (msg) => onFatal(msg) });
       this.kick = () => stop('Loading stopped.', { cancelled: true });
       // Watchdog: the engine must start, then reach the weights, within a reasonable time; after that the load can
@@ -267,7 +309,7 @@ export class WllamaEngine {
       let err = null;
       try { await Promise.race([this.w.loadModel(files, params), failed]); }
       catch (e) { err = e; }
-      finally { clearInterval(tick); this.kick = null; onFatal = null; }
+      finally { clearInterval(tick); this.kick = null; onFatal = null; onGpuLost = null; }
       if (!err && this.cancelled) err = Object.assign(new Error('Loading stopped.'), { cancelled: true });
       if (!err && (/failed to load model|error loading model|unable to allocate|insufficient memory|failed to allocate/i.test(cur.join('\n')) || !this.w.isModelLoaded?.())) err = Object.assign(new Error(''), { stage: 'load' });
       if (!err) return;
@@ -279,6 +321,7 @@ export class WllamaEngine {
         else if (err.stage === 'open') err.message = `${name}: ${err.message} This phone's GPU may not work with llama.cpp in the browser.${bytes > CPU_MODEL_LIMIT ? ' This model is too big to run without the GPU; a smaller one (about 2.5 GB, like Qwen3 4B) can run on the CPU.' : ''}`;
         log.push(`--- failed: ${err.message} ---`);
       }
+      if (stage?.[2] === 'tensors' || stage?.[2] === 'reserve') log.push(`--- ${err.cancelled ? 'stopped' : 'ended'} at ${Math.round(Math.min(1, read / bytes) * 100)}% (${gb(read)} of ${gb(bytes)}). ${readState()} ---`);
       err.log = log.slice(-120);
       throw err;
     };
@@ -304,8 +347,9 @@ export class WllamaEngine {
           onProgress?.({ text: 'The engine didn\'t start; trying a simpler setup…', progress: 0.05 });
           continue;
         }
-        // Retry on the CPU only when the model can actually fit there.
-        if (layers > 0 && bytes <= CPU_MODEL_LIMIT) {
+        // Retry on the CPU only when the model can actually fit there (not when iOS took the GPU's memory back:
+        // the CPU copy would need as much).
+        if (layers > 0 && bytes <= CPU_MODEL_LIMIT && !e.gpuLost) {
           layers = 0; this.cpuFallback = true;
           onProgress?.({ text: 'GPU load failed, using the CPU…', progress: 0.05 });
           continue;
