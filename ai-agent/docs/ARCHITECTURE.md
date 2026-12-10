@@ -85,6 +85,30 @@ All engines implement `src/models/llm.js` `chat({messages, tools, signal, onToke
 `{text, toolCalls, usage, stop}`. Local tool calling uses Hermes/Qwen `<tool_call>{json}</tool_call>` prompting with a
 tolerant parser; cloud uses native tool APIs.
 
+### Downloads (`src/models/downloader.js`)
+
+- Models download one after another (the first one is usable sooner, and they share the same link). Inside a model,
+  small files (MLC shards) go three at a time.
+- Files of 150 MB or more download in 64 MB pieces over 4 connections at once. Hugging Face serves one request at
+  roughly 55-80 MB/s; four at once reach 150-230 MB/s (measured in Chromium and with curl from a data center), so a
+  fast link is no longer capped by one request. A link slower than one request's cap gains nothing, and Safari may
+  carry the four requests over one HTTP/2 connection, so the gain on the phone depends on the network.
+- Pieces are written in place through a sync access handle in `opfs-writer.worker.js` (`vfs.openRandomWriter`, ops
+  `openAt`/`writeAt`/`flush`/`close`). `createWritable` can't be used: it writes to a swap file that only becomes the
+  file on close (lost if iOS closes the app), and a file can't have several writers. The file gets its full length
+  up front, so a full disk shows at once ("Not enough free space…").
+- The manifest records a piece map (`pieces`: `'1'` = done) and how far each unfinished piece got (`partial`:
+  `{piece: position}`), saved every 3 s. The map is saved before the file is given its full length, so a file's size
+  never says how much of it is there; the map does. A batch (4 MiB) is written before the position moves past it.
+- At launch (`restorePending({resumeInterrupted: true})` in `main.js`), a download the app was closed under (manifest
+  status `downloading`) continues by itself from those positions; a paused or failed one (`partial`) waits as paused,
+  showing what is on disk.
+- A server that ignores Range (200 instead of 206) gets the file over one connection (`fetchFile`), as before. A file
+  that an older version started on one connection keeps its bytes: they become whole pieces plus one partial piece.
+- Cancel waits for the download to stop and close its file before removing the folder.
+- `tests/downloads.mjs` checks all of this against Hugging Face, with the network throttled to 25 MB/s and the page
+  crashed (`Page.crash`) mid-download, and compares SHA-256 with Hugging Face's.
+
 ### Updating cached engine files
 
 `asset-manifest.json` lists the "engines" (vendor files cached on first use or by the offline setup step) with a

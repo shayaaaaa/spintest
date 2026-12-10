@@ -37,8 +37,9 @@ panes and a single pane.
 
    Optional: **Settings → Keys** for cloud models (Anthropic, OpenAI-compatible), a Hugging Face token (private repos,
    uploads, HF Jobs) and a GitHub token (git push).
-5. Keep the app in the foreground while downloading or training: iOS pauses web apps in the background. Downloads and
-   training runs resume from where they stopped.
+5. Keep the app in the foreground while downloading or training: iOS pauses web apps in the background. Big model
+   files download as 4 parts at once (up to about three times faster on a fast connection), and a download the app was closed
+   under continues by itself, from where it stopped, the next time the app opens. Training runs resume too.
 
 **Picking a file.** Each card in Studio → Models shows its quantization, for example *Q4_K_M (4-bit)*. **Other
 sizes** lists every file in that model's repository (3-bit to 16-bit) with its size and how well it fits the phone.
@@ -135,6 +136,7 @@ suites; `--all` adds the slow ones that download real models (about an hour on a
 | --- | --- |
 | `smoke.mjs` | service worker, cross-origin isolation, OPFS, tabs, panes |
 | `models.mjs` | Hugging Face GGUF download (pause/resume), llama.cpp tool calling, embeddings |
+| `downloads.mjs` | big files over 4 connections, resume after the app is killed, servers without Range, cancel |
 | `agent.mjs` | agent loop with a real local model, permission prompts |
 | `forge-kernels.mjs` | every WebGPU kernel against a JS reference |
 | `forge-model.mjs` | Llama/Qwen2/Qwen3 forward, KV cache and gradients (finite differences), LoRA, QLoRA |

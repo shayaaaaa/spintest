@@ -186,7 +186,7 @@ const writerWaits = new Map();
 function writerCall(msg, transfer = []) {
   if (!writer) {
     writer = new Worker(new URL('../workers/opfs-writer.worker.js', import.meta.url), { type: 'module' });
-    writer.onmessage = (e) => { const w = writerWaits.get(e.data.id); if (!w) return; writerWaits.delete(e.data.id); e.data.error ? w.reject(new Error(e.data.error)) : w.resolve(e.data.result); };
+    writer.onmessage = (e) => { const w = writerWaits.get(e.data.id); if (!w) return; writerWaits.delete(e.data.id); e.data.error ? w.reject(Object.assign(new Error(e.data.error), { name: e.data.name || 'Error' })) : w.resolve(e.data.result); };
   }
   const id = ++writerSeq;
   return new Promise((resolve, reject) => { writerWaits.set(id, { resolve, reject }); writer.postMessage({ id, root: ROOT_NAME, ...msg }, transfer); });
@@ -264,6 +264,25 @@ export async function createWriteStream(path, { offset = 0 } = {}) {
     async close() { await writerCall({ op: 'close', sid }); changed(path, 'write'); },
     async abort() { try { await writerCall({ op: 'close', sid }); } catch {} },
     get position() { return pos; },
+  };
+}
+
+// Writes at any position of one file, through the writer worker's sync access handle. Bytes land in the file as
+// they are written (nothing is lost if the app is closed), and one writer can take parts from several downloads.
+// size: the file's final length, set up front. Returns {write(pos, bytes), flush(), close()}.
+export async function openRandomWriter(path, { size } = {}) {
+  path = normalize(path);
+  await dirHandle(dirname(path), true);
+  const sid = await writerCall({ op: 'openAt', path, size });
+  let closed = false;
+  return {
+    async write(pos, chunk) {
+      const c = toBytes(chunk);
+      const buf = c.byteOffset === 0 && c.byteLength === c.buffer.byteLength ? c.buffer : c.slice().buffer;
+      await writerCall({ op: 'writeAt', sid, pos, data: buf }, [buf]);
+    },
+    flush: () => writerCall({ op: 'flush', sid }),
+    async close() { if (closed) return; closed = true; await writerCall({ op: 'close', sid }); changed(path, 'write'); },
   };
 }
 
