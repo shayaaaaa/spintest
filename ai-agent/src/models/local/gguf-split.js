@@ -1,12 +1,17 @@
-// Splits one GGUF file into llama.cpp "gguf-split" parts (name-00001-of-0000N.gguf), on the device.
-// Why: Safari's build of llama.cpp is 32-bit, and its GGUF reader adds up the sizes of all tensors in one file in a
-// 32-bit number, so any single file whose tensor data passes 4 GB fails ("size overflow, cannot accumulate size").
-// Split parts are read one by one, and llama.cpp loads them as one model.
-// The original stays until every part is written and checked, so an interrupted split loses nothing.
+// Presents one GGUF file as llama.cpp "gguf-split" parts (name-00001-of-0000N.gguf) for Safari's engine.
+// Why: Safari's build of llama.cpp is 32-bit, and it can't read far into one file:
+// - file positions are 32-bit signed numbers there, so a read past 2,147,483,647 bytes (2 GiB) gets position -1 and
+//   fails with "unexpectedly reached end of file" (a 2.9 GB file failed at 2.0 GB on an iPhone);
+// - its GGUF reader adds up the sizes of all tensors in one file in a 32-bit number, so one file with more than 4 GB
+//   of tensor data fails ("size overflow, cannot accumulate size").
+// llama.cpp loads split parts one by one, as one model, so every read stays within a ~1 GB part.
+// The parts are normally built on the fly (virtualParts): each is a small new header followed by a slice of the
+// original file, so nothing is copied or written. splitGGUF, which writes the parts out, is the fallback for a browser
+// that can't read such combined files correctly.
 import * as vfs from '../../core/vfs.js';
 
-export const SPLIT_OVER = 4.0e9;        // split single files bigger than this (the limit is 4,294,967,295 bytes of data)
-export const PART_BYTES = 1024 ** 3;    // about 1 GB per part
+export const SPLIT_OVER = 2.0e9;        // split single files bigger than this (reads past 2,147,483,647 bytes fail)
+export const PART_BYTES = 1024 ** 3;    // about 1 GB per part (a part is bigger only if one tensor is)
 const CHUNK = 16 * 1024 * 1024;
 
 const T = { U8: 0, I8: 1, U16: 2, I16: 3, U32: 4, I32: 5, F32: 6, BOOL: 7, STR: 8, ARR: 9, U64: 10, I64: 11, F64: 12 };
@@ -126,7 +131,30 @@ function partHeader({ h, bytes }, g, i, n) {
   return out;
 }
 
-// Splits dir/file into parts in the same folder. Returns the part file names, or null if it isn't needed.
+// The parts as Files made from the original without copying it: header bytes plus a slice of the original's tensor
+// data (a Blob slice is read from storage only when the engine asks for those bytes). Returns null when the file needs
+// no split. Each part has of(src): the same part made from another handle of the original (for reading it again).
+export async function virtualParts(file, name, { partBytes = PART_BYTES } = {}) {
+  const plan = await planSplit(file, { partBytes });
+  if (!plan || plan.groups.length < 2) return null;
+  const n = plan.groups.length;
+  const stem = name.replace(/\.gguf$/i, '');
+  const parts = plan.groups.map((g, i) => {
+    const header = partHeader(plan, g, i, n), from = plan.h.dataStart + g.base, pname = partName(stem, i, n);
+    const of = (src) => new File([header, src.slice(from, from + g.bytes)], pname);
+    return { name: pname, size: header.length + g.bytes, of, file: of(file), header, from };
+  });
+  // Where the second part's header meets the original's bytes, it must read as exactly those bytes.
+  const p = parts[1], h = p.header.length, want = new Uint8Array(64);
+  want.set(p.header.subarray(h - 16));
+  want.set(new Uint8Array(await file.slice(p.from, p.from + 48).arrayBuffer()), 16);
+  const got = new Uint8Array(await p.file.slice(h - 16, h + 48).arrayBuffer());
+  if (p.file.size !== p.size || got.length !== 64 || got.some((x, i) => x !== want[i])) throw new Error('This browser read a combined file wrongly.');
+  return parts;
+}
+
+// Splits dir/file into parts written in the same folder (the fallback). Returns the part file names, or null if it
+// isn't needed.
 // onProgress(fraction); shouldStop() → true aborts (parts are removed, the original is kept).
 export async function splitGGUF(dir, name, { onProgress, shouldStop, partBytes = PART_BYTES } = {}) {
   const file = await vfs.getFile(`${dir}/${name}`);
