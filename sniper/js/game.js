@@ -653,6 +653,7 @@ export class Game {
     this.hpMult = 1; this.speedMult = W.speedMult; this.maxAlive = W.maxAlive;
     this.queue = q;
     this.waveBonus = W.bonus;
+    this.extra = [];                 // waves sent early, each spawning in parallel with this one
     this.pendingBonus = W.bonus;     // clear bonuses owed once the field is empty
     this.wavesInClear = 1;           // waves fought since the last clear (more if some were sent early)
     this.waveEarnStart = this.stats.earned;
@@ -676,6 +677,7 @@ export class Game {
     this.focusT = 0; this.audio.setFocus(false); this.ui.focus(false);
     this.stats = { kills: 0, heads: 0, shots: 0, hits: 0, earned: 0, saved: 0, lost: 0, friendly: 0 };
     this.banked = { cash: 0, kills: 0, heads: 0, shots: 0, hits: 0 };
+    this.extra = [];
     this.committed = false; this.pendingResult = null;
     this.streak = 0;
     this.spawnT = 2.5; this.waveBreak = 0; this.waveNum = 1;
@@ -707,7 +709,10 @@ export class Game {
   }
 
   aliveCount() { let n = 0; for (const z of this.zombies) if (z.alive) n++; return n; }
-  remainingCount() { return this.queue.filter(q => q.type || q.boss).length + this.aliveCount(); }
+  remainingCount() {
+    const extra = (this.extra || []).reduce((a, st) => a + st.q.length, 0);
+    return this.queue.filter(q => q.type || q.boss).length + extra + this.aliveCount();
+  }
 
   spawnZombie(type, o = {}) {
     let x = 0, z = -80, tries = 0;
@@ -765,8 +770,19 @@ export class Game {
       if (this.survivorT <= 0) { this.survivorQueue--; this.survivorT = rand(9, 13); this.spawnSurvivor(); }
     }
     if (this.waveBreak > 0) { this.waveBreak -= dt; return; }
+    if (this.mode === 'survival' && this.extra && this.extra.length) {
+      for (const st of this.extra) {
+        st.spawnT -= dt;
+        if (st.spawnT > 0 || !st.q.length || this.aliveCount() >= this.maxAlive) continue;
+        const e = st.q.shift();
+        if (e.boss) this.spawnBoss(e);
+        else this.spawnZombie(e.type, { waveHp: e.hm, waveSp: e.sm });
+        st.spawnT = rand(0.7, 2.4);
+      }
+      this.extra = this.extra.filter(st => st.q.length);
+    }
     if (!this.queue.length) {
-      if (this.mode === 'survival' && this.aliveCount() === 0) {
+      if (this.mode === 'survival' && this.aliveCount() === 0 && !(this.extra && this.extra.length)) {
         this.stats.earned += this.pendingBonus;
         this.ui.feed(this.wavesInClear > 1 ? `WAVES ${this.wave - this.wavesInClear + 1}-${this.wave} CLEARED  +$${this.pendingBonus}`
           : `WAVE ${this.wave} CLEARED  +$${this.pendingBonus}`, 'gold');
@@ -796,13 +812,7 @@ export class Game {
     if (head.boss) {
       if (this.aliveCount() > 2) return;
       this.queue.shift();
-      const bname = head.name || this.level.boss?.name || 'Butcher';
-      const b = this.spawnZombie('boss', { hpMult: head.hpMult || this.level.boss?.hpMult || 1, name: bname });
-      b.isBoss = true;
-      this.boss = b;
-      this.ui.banner(`THE ${bname.toUpperCase()}`, 'Aim for the head');
-      this.audio.horn();
-      this.later(0.4, () => this.audio.groan(this.panOf(b.pos), 0.6, 0.75));
+      this.spawnBoss(head);
       return;
     }
     this.spawnT -= dt;
@@ -810,6 +820,17 @@ export class Game {
     this.queue.shift();
     this.spawnZombie(head.type, { waveHp: head.hm, waveSp: head.sm });
     this.spawnT = rand(0.7, 2.4) * (this.level?.type === 'rescue' ? 1.3 : 1);
+  }
+
+  spawnBoss(e) {
+    const bname = e.name || this.level.boss?.name || 'Butcher';
+    const b = this.spawnZombie('boss', { hpMult: e.hpMult || this.level.boss?.hpMult || 1, name: bname });
+    b.isBoss = true;
+    this.boss = b;
+    this.ui.banner(`THE ${bname.toUpperCase()}`, 'Aim for the head');
+    this.audio.horn();
+    this.later(0.4, () => this.audio.groan(this.panOf(b.pos), 0.6, 0.75));
+    return b;
   }
 
   // Survival: what sending the next wave early pays right now (1/8 of the cash earned per wave last clear).
@@ -826,11 +847,11 @@ export class Game {
     this.earlyEarned += reward;
     this.wave++;
     const { W, q } = this.survivalQueue(this.wave);
-    this.queue.push(...q);
+    this.extra.push({ q, spawnT: 0, n: this.wave });
     this.pendingBonus += W.bonus;
     this.wavesInClear++;
     this.speedMult = W.speedMult;
-    this.maxAlive = Math.min(26, Math.max(this.maxAlive, W.maxAlive) + 3);
+    this.maxAlive = Math.min(30, this.maxAlive + Math.ceil(W.maxAlive * 0.8));
     this.waveBonus = W.bonus;
     this.waveBreak = 0;
     this.ui.banner(`WAVE ${this.wave} SENT EARLY`, `+$${reward}`);
