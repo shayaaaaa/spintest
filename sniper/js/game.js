@@ -634,16 +634,29 @@ export class Game {
     this.level = { type: 'survival', map: mapIndex, name: 'Survival' };
     this.begin(mapIndex);
     this.wave = 0;
+    this.clearedWave = 0;
+    this.lastWaveCash = 0;
     this.nextSurvivalWave();
+  }
+
+  // The infected of one survival wave, each tagged with that wave's toughness so waves sent early keep their own.
+  survivalQueue(n) {
+    const W = survivalWave(n);
+    const q = this.buildQueue(W.comp, 1).map(e => ({ ...e, hm: W.hpMult, sm: W.speedMult }));
+    if (W.boss) q.splice(3, 0, { boss: true, name: W.boss.name, hpMult: W.boss.hpMult * W.hpMult });
+    return { W, q };
   }
 
   nextSurvivalWave() {
     this.wave++;
-    const W = survivalWave(this.wave);
-    this.hpMult = W.hpMult; this.speedMult = W.speedMult; this.maxAlive = W.maxAlive;
-    this.queue = this.buildQueue(W.comp, 1);
-    if (W.boss) this.queue.splice(3, 0, { boss: true, name: W.boss.name, hpMult: W.boss.hpMult });
+    const { W, q } = this.survivalQueue(this.wave);
+    this.hpMult = 1; this.speedMult = W.speedMult; this.maxAlive = W.maxAlive;
+    this.queue = q;
     this.waveBonus = W.bonus;
+    this.pendingBonus = W.bonus;     // clear bonuses owed once the field is empty
+    this.wavesInClear = 1;           // waves fought since the last clear (more if some were sent early)
+    this.waveEarnStart = this.stats.earned;
+    this.earlyEarned = 0;
     this.waveBreak = 2.5;
     this.ui.banner(`WAVE ${this.wave}`, this.wave === 1 ? 'Hold out as long as you can' : `Wave bonus +$${this.waveBonus}`);
     this.audio.horn();
@@ -714,7 +727,7 @@ export class Game {
       tries++;
     } while (tries < 14 && this.world.obstacles.some(ob => Math.hypot(ob.x - x, ob.z - z) < ob.r + 1.2));
     const rise = !o.ambient && type !== 'boss' && Math.random() < 0.3;
-    const zb = new Zombie(this, type, x, z, { hpMult: (o.hpMult || 1) * (this.hpMult || 1), speedMult: this.speedMult || 1, rise, name: o.name, ambient: o.ambient });
+    const zb = new Zombie(this, type, x, z, { hpMult: (o.hpMult || 1) * (o.waveHp || this.hpMult || 1), speedMult: o.waveSp || this.speedMult || 1, rise, name: o.name, ambient: o.ambient });
     this.zombies.push(zb);
     this.rebuildHittables();
     return zb;
@@ -754,8 +767,13 @@ export class Game {
     if (this.waveBreak > 0) { this.waveBreak -= dt; return; }
     if (!this.queue.length) {
       if (this.mode === 'survival' && this.aliveCount() === 0) {
-        this.stats.earned += this.waveBonus;
-        this.ui.feed(`WAVE ${this.wave} CLEARED  +$${this.waveBonus}`, 'gold');
+        this.stats.earned += this.pendingBonus;
+        this.ui.feed(this.wavesInClear > 1 ? `WAVES ${this.wave - this.wavesInClear + 1}-${this.wave} CLEARED  +$${this.pendingBonus}`
+          : `WAVE ${this.wave} CLEARED  +$${this.pendingBonus}`, 'gold');
+        // cash per wave from this clear (kills and clear bonuses, not early-send rewards), for the next early-send reward
+        this.lastWaveCash = (this.stats.earned - this.waveEarnStart - this.earlyEarned) / this.wavesInClear;
+        this.clearedWave = this.wave;
+        this.bankProgress(true);
         this.nextSurvivalWave();
         return;
       }
@@ -790,8 +808,35 @@ export class Game {
     this.spawnT -= dt;
     if (this.spawnT > 0 || this.aliveCount() >= this.maxAlive) return;
     this.queue.shift();
-    this.spawnZombie(head.type);
+    this.spawnZombie(head.type, { waveHp: head.hm, waveSp: head.sm });
     this.spawnT = rand(0.7, 2.4) * (this.level?.type === 'rescue' ? 1.3 : 1);
+  }
+
+  // Survival: what sending the next wave early pays right now (1/8 of the cash earned per wave last clear).
+  earlyWaveReward() {
+    const base = this.lastWaveCash || survivalWave(this.wave).bonus;
+    return Math.max(10, Math.round(base / 8 / 5) * 5);
+  }
+
+  // Survival: start the next wave immediately, on top of whatever is still on the field.
+  sendNextWave() {
+    if (this.mode !== 'survival' || this.state !== 'playing' || this.ending) return;
+    const reward = this.earlyWaveReward();
+    this.stats.earned += reward;
+    this.earlyEarned += reward;
+    this.wave++;
+    const { W, q } = this.survivalQueue(this.wave);
+    this.queue.push(...q);
+    this.pendingBonus += W.bonus;
+    this.wavesInClear++;
+    this.speedMult = W.speedMult;
+    this.maxAlive = Math.min(26, Math.max(this.maxAlive, W.maxAlive) + 3);
+    this.waveBonus = W.bonus;
+    this.waveBreak = 0;
+    this.ui.banner(`WAVE ${this.wave} SENT EARLY`, `+$${reward}`);
+    this.ui.feed(`WAVE ${this.wave} SENT EARLY  +$${reward}`, 'gold');
+    this.audio.horn();
+    this.bankProgress(true);
   }
 
   // ------------------------------------------------------------ events
@@ -1277,7 +1322,7 @@ export class Game {
         if (d) { save.stats[k] += d; b[k] = st[k]; changed = true; }
       }
       if (this.mode === 'survival' && this.level) {
-        const id = MAPS[this.level.map].id, reached = Math.max(0, (this.wave || 1) - 1);
+        const id = MAPS[this.level.map].id, reached = this.clearedWave || 0;
         if (reached > (save.best[id] || 0)) { save.best[id] = reached; changed = true; }
       }
     } else if (this.mode === 'horde' && this.hstats && this.hbanked) {
@@ -1314,9 +1359,9 @@ export class Game {
     this.scoped = false; this.scopeShown = false; this.ui.setScoped(false);
     if (this.focusT > 0) { this.focusT = 0; this.audio.setFocus(false); this.ui.focus(false); }
     const st = this.stats, R = this.pendingResult;
-    const best = this.mode === 'survival' && this.wave - 1 > (this.bestAtStart || 0);
+    const best = this.mode === 'survival' && (this.clearedWave || 0) > (this.bestAtStart || 0);
     this.ui.showResult({ win: R.win, mode: this.mode, level: this.level, stats: st, stars: R.stars, bonus: R.bonus,
-      total: st.earned + R.bonus, reason: R.reason, first: R.first, wave: this.wave, best });
+      total: st.earned + R.bonus, reason: R.reason, first: R.first, wave: (this.clearedWave || 0) + 1, best });
   }
 
   quitToMenu() {

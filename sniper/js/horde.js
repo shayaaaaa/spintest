@@ -276,6 +276,7 @@ export const HordeMixin = {
     this.selCard = 'walker';
     this.hstats = { sent: 0, lost: 0, dmg: 0, dodged: 0 };
     this.hbanked = { dna: 0 };
+    this.rush = 0; this.roundDmgStart = 0; this.rushEarned = 0;
     this.committed = false; this.pendingResult = null;
     this.bestAtStart = save.horde.best || 0;
     this.stats = { kills: 0, heads: 0, shots: 0, hits: 0, earned: 0, saved: 0, lost: 0, friendly: 0 };
@@ -481,6 +482,16 @@ export const HordeMixin = {
     return true;
   },
 
+  // Endless siege: take 30 s off this outpost's clock for +10% DNA from it. Stacks while more than 30 s remain.
+  rushOutpost() {
+    if (this.mode !== 'horde' || !this.level.endless || this.state !== 'playing' || this.ending) return;
+    if (this.hTime <= 30) { this.hint('NOT ENOUGH TIME LEFT TO RUSH'); return; }
+    this.hTime -= 30;
+    this.rush = Math.round((this.rush + 0.1) * 10) / 10;
+    this.ui.feed(`RUSH: -30s, THIS OUTPOST PAYS +${Math.round(this.rush * 100)}% DNA`, 'gold');
+    this.audio.horn();
+  },
+
   // the same warning at most every 1.5 s, so rapid taps don't flood the feed
   hint(text) {
     if (this.lastHint === text && this.time - this.lastHintT < 1.5) return;
@@ -545,8 +556,12 @@ export const HordeMixin = {
     const endless = !!this.level.endless;
     this.ending = { win: true, t: 3.6, next: endless };
     if (endless) {
-      // each broken outpost pays out right away
-      save.horde.dna += 80;
+      // each broken outpost pays out right away, plus any rush bonus on everything it paid
+      const roundDna = 80 + Math.floor((this.hstats.dmg - this.roundDmgStart) / 15);
+      const extra = Math.round(roundDna * this.rush);
+      save.horde.dna += 80 + extra;
+      this.rushEarned += extra;
+      if (extra) this.ui.feed(`RUSH BONUS +${extra} DNA`, 'gold');
       if (this.round > (save.horde.best || 0)) save.horde.best = this.round;
       this.bankProgress(true);
     } else this.commitHorde(true);
@@ -574,6 +589,7 @@ export const HordeMixin = {
     this.setupRound(L);
     this.brains += 40 + this.round * 10;
     this.burrowN = 0; this.boss = null;
+    this.rush = 0; this.roundDmgStart = this.hstats.dmg;
     this.rig = { x: 0, z: -40, d: 95 };
     this.ui.banner(`ROUND ${this.round}`, `${L.defenders.length} defenders · wall ${L.wall.toLocaleString('en-US')}`);
     this.audio.horn();
@@ -608,7 +624,8 @@ export const HordeMixin = {
     const bonus = L.endless ? rounds * 80 : R.bonus;
     const best = !!L.endless && rounds > this.bestAtStart;
     for (const d of this.defenders) d.hideAim();
-    this.ui.showHordeResult({ win, level: L, stats: st, stars: R.stars, dna, bonus, total: dna + bonus, first: R.first, rounds, best, timeLeft: this.hTime });
+    const rush = L.endless ? this.rushEarned : 0;
+    this.ui.showHordeResult({ win, level: L, stats: st, stars: R.stars, dna, bonus, rush, total: dna + bonus + rush, first: R.first, rounds, best, timeLeft: this.hTime });
   },
 };
 
