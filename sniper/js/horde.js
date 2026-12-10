@@ -276,6 +276,7 @@ export const HordeMixin = {
     this.selCard = 'walker';
     this.hstats = { sent: 0, lost: 0, dmg: 0, dodged: 0 };
     this.hbanked = { dna: 0 };
+    this.rushes = 0;
     this.committed = false; this.pendingResult = null;
     this.bestAtStart = save.horde.best || 0;
     this.stats = { kills: 0, heads: 0, shots: 0, hits: 0, earned: 0, saved: 0, lost: 0, friendly: 0 };
@@ -479,6 +480,21 @@ export const HordeMixin = {
     mk.mesh.position.set(x, 0.12, z); mk.t = 0.7; mk.mesh.visible = true;
     mk.mesh.material.color.setHex(burrow ? 0xd8a640 : 0x9cf08a);
     return true;
+  },
+
+  // Endless siege: skip 30 s of this outpost's clock and get those 30 s of brain income now, plus 10%.
+  // Stacks while more than 30 s remain.
+  rushGain() { return Math.round(this.income * 30 * 1.1); },
+
+  rushOutpost() {
+    if (this.mode !== 'horde' || !this.level.endless || this.state !== 'playing' || this.ending) return;
+    if (this.hTime <= 30) { this.hint('NOT ENOUGH TIME LEFT TO RUSH'); return; }
+    const gain = this.rushGain();
+    this.hTime -= 30;
+    this.brains += gain;
+    this.rushes++;
+    this.ui.feed(`RUSH: -30s, +${gain} BRAINS`, 'gold');
+    this.audio.horn();
   },
 
   // the same warning at most every 1.5 s, so rapid taps don't flood the feed

@@ -207,6 +207,7 @@ export class UI {
     });
     $('btnReload').addEventListener('pointerdown', e => { e.preventDefault(); g.startReload(); });
     $('btnPause').addEventListener('click', () => this.pause());
+    $('btnNextWave').addEventListener('pointerdown', e => { e.preventDefault(); g.sendNextWave(); });
     for (const b of document.querySelectorAll('.item')) {
       b.addEventListener('pointerdown', e => { e.preventDefault(); g.useItem(b.dataset.item); });
     }
@@ -229,6 +230,7 @@ export class UI {
         else if (k === 'z') g.useAbility('fog');
         else if (k === 'x') g.useAbility('roar');
         else if (k === 'c') g.useAbility('burrow');
+        else if (k === 'n') g.rushOutpost();
         else if (k === 'escape' || k === 'p') this.pause();
         return;
       }
@@ -236,6 +238,7 @@ export class UI {
         if (k === ' ' || k === 'f') { g.fire(); e.preventDefault(); }
         else if (k === 'e' || k === 'q' || k === 'shift') g.toggleScope();
         else if (k === 'r') g.startReload();
+        else if (k === 'n') g.sendNextWave();
         else if (k >= '1' && k <= '4') g.switchWeapon(CLASSES[+k - 1].key);
         else if (k === 'z') g.useItem('focus');
         else if (k === 'x') g.useItem('strike');
@@ -709,6 +712,9 @@ export class UI {
       set('bossNum', Math.ceil(bf * 100) + '%');
     }
     set('objective', this.objectiveText());
+    const nw = g.mode === 'survival' && g.state === 'playing' && !g.ending;
+    if (c.nw !== nw) { c.nw = nw; $('btnNextWave').hidden = !nw; }
+    if (nw) set('nwLabel', `SEND WAVE ${g.wave + 1} · +$${g.earlyWaveReward()}`);
     const r = g.rifle;
     const ammoKey = r.id + ':' + g.ammo + '/' + r.mag;
     if (c.ammo !== ammoKey) {
@@ -777,6 +783,7 @@ export class UI {
     $('abils').addEventListener('pointerdown', e => { const b = e.target.closest('.abil'); if (!b) return; e.preventDefault(); g.useAbility(b.dataset.ab); });
     $('hzoom').addEventListener('pointerdown', e => { const b = e.target.closest('button'); if (!b) return; e.preventDefault(); g.hordeZoom(+b.dataset.z); });
     $('hPause').addEventListener('click', () => this.pause());
+    $('hRush').addEventListener('pointerdown', e => { e.preventDefault(); g.rushOutpost(); });
     $('hTabs').addEventListener('click', e => {
       const b = e.target.closest('button'); if (!b) return;
       this.audio.ui(); this.hordeTab = b.dataset.v; this.renderHorde();
@@ -908,6 +915,11 @@ export class UI {
     if (c.low !== low) { c.low = low; $('hTimer').classList.toggle('low', low); }
     const L = g.level;
     set('hObj', (L.endless ? `ROUND ${g.round}` : `SIEGE ${L.i + 1} · ${L.name.toUpperCase()}`) + (g.burrowN > 0 ? ` · BURROW ×${g.burrowN}` : ''));
+    const rv = !!L.endless && !g.ending;
+    if (c.rv !== rv) { c.rv = rv; $('hRush').hidden = !rv; }
+    const rok = g.hTime > 30;
+    if (c.rok !== rok) { c.rok = rok; $('hRush').classList.toggle('off', !rok); }
+    if (rv) set('rushLabel', `RUSH · −30s · +${g.rushGain()} BRAINS`);
     // cards
     const ukey = HORDE_UNITS.filter(u => H.units[u.key]).map(u => u.key).join();
     if (c.cards !== ukey) {

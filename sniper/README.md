@@ -28,7 +28,7 @@ Progress (cash, DNA, weapons, upgrades, stars) is saved on the device as you pla
 ## What's in it
 
 - 24 campaign missions across three maps (farmland at noon, a town at dusk, a harbor at night): defend, rescue and boss missions, rated with up to three stars.
-- Survival mode with endless waves and a boss every 10th wave.
+- Survival mode with endless waves and a boss every 10th wave. **Send next wave** (button under the objective, or N) starts the next wave right away, on top of whatever is left, and pays 1/8 of the cash you earned per wave in your last clear. Clear bonuses for every wave in play are paid once the field is empty, and your best counts only cleared waves.
 - Four weapon classes, and you carry one of each into every mission:
   - **Snipers** (6): long range, scope zoom, headshots; magnum rounds pierce several targets.
   - **Automatics** (3): hold to fire, red-dot sight, damage falls off past 35 to 50 m, spread grows during long bursts (the crosshair shows it).
@@ -42,7 +42,7 @@ Progress (cash, DNA, weapons, upgrades, stars) is saved on the device as you pla
   - Defenders only shoot what they can see, so tall cover hides your horde. The sniper shows a red laser before it fires and its status turns green while it reloads; the rocket launcher marks its target with a red ring; the machine gunner covers the last stretch before the wall.
   - Abilities: Fog (defenders aim slower and miss more), Roar (the horde runs faster), Burrow (your next zombies dig up at the wall).
   - Earn **DNA** from sieges and spend it in the **Lab** to unlock zombie types and abilities, mutate zombies up to 15 levels (health, speed, wall damage), upgrade abilities up to 10 levels and raise brain income over 12 levels. DNA is separate from the campaign's cash.
-  - 12 sieges across the three maps, plus an endless siege where each rebuilt outpost is stronger.
+  - 12 sieges across the three maps, plus an endless siege where each rebuilt outpost is stronger. In the endless siege, **Rush** (button under the round, or N) skips 30 seconds of the current outpost's clock and pays those 30 seconds of brain income at once, plus 10% (at 10 brains/s: 330 brains); it stacks while more than 30 seconds remain.
 - Headshot dismemberment, slow-motion bullet kill cam on the final and boss kills, radar, wall damage, and field items.
 
 ## Files
