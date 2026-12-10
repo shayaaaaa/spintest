@@ -4,11 +4,13 @@ A tone generator for finding resonances: in a room, a speaker cabinet, a car pan
 
 Everything runs in the browser with Web Audio. Nothing is uploaded, and a service worker caches every file, so after the first visit it works offline.
 
-## Use it on a phone
+## Use it on a phone, offline
 
 1. Host this `resonance/` folder anywhere that serves HTTPS (GitHub Pages works). The microphone only works over HTTPS.
-2. Open it in Safari or Chrome. To install it, use **Share > Add to Home Screen** (iPhone) or **Install app** (Android/Chrome).
-3. On iPhone the tone plays even with the ringer switch on silent.
+2. Open the page in **Safari**, tap **Share**, then **Add to Home Screen**. On Android or a computer, choose **Install app** in Chrome or Edge.
+3. Open it once while online. The **Use it offline** section at the bottom of the app turns green ("Ready offline") once every file is saved. After that it runs with no connection, microphone included.
+
+When you publish a new version, the app picks it up the next time it opens online and reloads into it, but never while a tone, sweep or listen is running. On iPhones that support it, the tone plays even with the ring/silent switch on silent.
 
 ## The three modes
 

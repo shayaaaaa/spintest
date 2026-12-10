@@ -953,7 +953,29 @@ showFreq(S.freq); $('freqIn').value = plain(S.freq);
 renderModes(); renderMarks(); renderPeaks(); renderListen();
 setMode(S.mode); syncPlay(); syncSweep(); syncListen();
 
-if ('serviceWorker' in navigator && !inFrame && (location.protocol === 'https:' || location.hostname === 'localhost')) {
-  addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+// ---------- offline ----------
+const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+function offState(kind, text, note) {
+  $('offState').className = 'pill ' + kind; $('offTx').textContent = text;
+  if (note) $('offNote').textContent = note;
+}
+if (installed) $('offHow').hidden = true;
+if (inFrame) {
+  offState('', 'Not in this preview', 'Claude’s viewer cannot keep apps offline. Open the hosted copy in Safari or Chrome and add it to your home screen.');
+} else if (!('serviceWorker' in navigator) || !(location.protocol === 'https:' || location.hostname === 'localhost')) {
+  offState('', 'Needs HTTPS', 'Offline use needs the page served over HTTPS, as on GitHub Pages.');
+} else {
+  const hadController = !!navigator.serviceWorker.controller;
+  offState(hadController ? 'ok' : 'wait', hadController ? 'Ready offline' : 'Saving for offline use…');
+  navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready)
+    .then(() => offState('ok', installed ? 'Installed and ready offline' : 'Ready offline'))
+    .catch(() => offState('', 'Could not save for offline use', 'Reload once while online to try again.'));
+  // When an update finishes installing, reload into it, but never while a tone, sweep or listen is running.
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloaded) return;
+    const tryReload = () => { if (!busy() && !sweepStarting) { reloaded = true; location.reload(); } else setTimeout(tryReload, 2000); };
+    tryReload();
+  });
 }
 }

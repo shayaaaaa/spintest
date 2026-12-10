@@ -30,13 +30,14 @@
 [hidden]{display:none!important}
 html{-webkit-text-size-adjust:100%;scroll-padding-top:72px}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 var(--sans);overflow-x:clip}
+body::before{content:"";position:fixed;left:0;right:0;top:0;height:env(safe-area-inset-top,0px);background:var(--lcd);z-index:25}
 button,input{font:inherit;color:inherit}
 button{cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
 :focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 .mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
 .vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-.app{max-width:1240px;margin:0 auto;padding:calc(env(safe-area-inset-top,0px) + 20px) max(16px,3vw,env(safe-area-inset-right,0px)) calc(env(safe-area-inset-bottom,0px) + 40px) max(16px,3vw,env(safe-area-inset-left,0px));display:grid;gap:14px;grid-template-columns:minmax(0,1fr);grid-template-areas:"top" "lcd" "scale" "ctl" "tabs" "work"}
-@media(min-width:760px){.app{gap:16px;grid-template-columns:minmax(0,1.6fr) minmax(290px,1fr);grid-template-areas:"top top" "lcd ctl" "scale scale" "tabs tabs" "work work"}}
+.app{max-width:1240px;margin:0 auto;padding:calc(env(safe-area-inset-top,0px) + 20px) max(16px,3vw,env(safe-area-inset-right,0px)) calc(env(safe-area-inset-bottom,0px) + 40px) max(16px,3vw,env(safe-area-inset-left,0px));display:grid;gap:14px;grid-template-columns:minmax(0,1fr);grid-template-areas:"top" "lcd" "scale" "ctl" "tabs" "work" "off"}
+@media(min-width:760px){.app{gap:16px;grid-template-columns:minmax(0,1.6fr) minmax(290px,1fr);grid-template-areas:"top top" "lcd ctl" "scale scale" "tabs tabs" "work work" "off off"}}
 .top{grid-area:top;display:flex;flex-wrap:wrap;align-items:center;gap:4px 20px}
 h1{margin:0 auto 0 0;font-size:32px;line-height:1.05;letter-spacing:-.02em;font-weight:600}
 .cl{display:flex;align-items:center;gap:8px;--claude-font-family:var(--sans);--claude-radius:10px;--claude-height:40px}
@@ -167,6 +168,16 @@ input[type=range]::-moz-range-thumb{width:22px;height:22px;border-radius:50%;bac
 .mini button[aria-pressed=true]{background:var(--lcdink)}
 .toast{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 16px);transform:translateX(-50%);z-index:30;display:flex;align-items:center;gap:12px;padding:6px 6px 6px 16px;border-radius:12px;background:var(--ink);color:var(--bg);max-width:calc(100vw - 32px);box-shadow:0 4px 14px rgba(0,0,0,.25)}
 .toast .btn{background:transparent;color:var(--bg);border-color:var(--muted)}
+.off{grid-area:off;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:8px 32px;align-items:start;margin-top:8px;padding-top:20px;border-top:1px solid var(--line)}
+.off h2{margin:0 0 6px;font-size:20px;line-height:1.2;font-weight:600}
+.off p,.off ol{margin:0 0 8px;font-size:15px}
+.off ol{padding-left:1.3em}
+.off li{margin-bottom:4px}
+.pill{display:inline-flex;align-items:center;gap:8px;min-height:32px;padding:4px 12px;border-radius:16px;background:var(--soft);font-size:15px;font-weight:600}
+.pill i{width:10px;height:10px;border-radius:50%;background:var(--muted);flex:none}
+.pill.ok i{background:#1f9d55}
+.pill.wait i{background:var(--acc)}
+@media(max-width:700px){.off{grid-template-columns:minmax(0,1fr)}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -306,6 +317,22 @@ input[type=range]::-moz-range-thumb{width:22px;height:22px;border-radius:50%;bac
       <p class="empty" id="mkEmpty">Nothing saved yet. Press Save or M when something rings, buzzes or rattles. Tap a saved frequency to play it again.</p>
     </aside>
   </div>
+
+  <section class="off" aria-labelledby="offH">
+    <div>
+      <h2 id="offH">Use it offline</h2>
+      <p><span class="pill" id="offState"><i></i><span id="offTx">Checking…</span></span></p>
+      <p class="hint" id="offNote">Everything runs on this device. Saved frequencies stay here too.</p>
+    </div>
+    <div id="offHow">
+      <ol>
+        <li><b>iPhone or iPad:</b> open this page in Safari, tap Share, then Add to Home Screen.</li>
+        <li><b>Android or a computer:</b> in Chrome or Edge, choose Install app from the menu or the address bar.</li>
+        <li>Open it once while you're online. After that it starts with no connection, microphone included.</li>
+      </ol>
+      <p class="hint">No sound on iPhone? Some iOS versions mute web audio while the ring/silent switch is on silent. Flip the switch and try again.</p>
+    </div>
+  </section>
 </div>
 
 <div class="mini" id="mini" hidden>

@@ -1,5 +1,5 @@
 // Offline cache: every file the app needs is stored on first visit, then served from the cache.
-const CACHE = 'resonance-finder-v1';
+const CACHE = 'resonance-finder-v2';
 const ASSETS = [
   './',
   './index.html',
