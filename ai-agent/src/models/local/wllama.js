@@ -74,7 +74,10 @@ const STAGES = [
   [/Loading model\.\.\./, 'Opening the model…', 'open'],
   [/webgpu/i, 'Setting up the GPU…', 'open'],
   [/loaded meta data/, 'Reading the model…', 'open'],
-  [/load_tensors:/, 'Loading model into memory…', 'tensors'],
+  // llama.cpp reserves memory (GPU buffers or WebAssembly memory) for all the weights at once, before reading them.
+  // On a phone this is where a model that is too big gets the app closed, so it has a stage of its own.
+  [/assigned to device|load_tensors: (loading model tensors|offload)/, 'Reserving memory for the model…', 'reserve'],
+  [/model buffer size|load_all_data/, 'Loading model into memory…', 'tensors'],
   [/llama_context|llama_kv_cache|graph_reserve|warming up/i, 'Preparing the model…', 'context'],
 ];
 const ENGINE_START_LIMIT = 45e3;   // the engine itself (WebAssembly + threads) starts in a few seconds when it works
@@ -173,7 +176,10 @@ export class WllamaEngine {
       if (finished || (!force && now - (show.last || 0) < 250)) return;
       show.last = now;
       const secs = Math.round((now - stageAt) / 1000);
-      if (read > 4e6 && stage?.[2] !== 'context') {
+      const k = stage?.[2];
+      if (k === 'reserve') {
+        onProgress?.({ text: `Reserving ${gb(bytes)} of memory for the model…${secs >= 3 ? ` ${secs} s` : ''}`, progress: 0.05 });
+      } else if (k === 'tensors' || (read > 4e6 && k !== 'context' && k !== 'open')) {
         const frac = Math.min(1, read / bytes), after = Math.round((now - activity) / 1000);
         onProgress?.({ text: `Loading model into memory… ${Math.round(frac * 100)}% (${gb(read)} of ${gb(bytes)})${frac >= 1 && after >= 3 ? ` · ${after} s` : ''}`, progress: 0.05 + 0.9 * frac });
       } else {
@@ -228,7 +234,7 @@ export class WllamaEngine {
       const params = { n_ctx: nCtx || this.m.context || 4096, jinja: true, embeddings, n_gpu_layers: gpuLayers, warmup: false, log_level: 2 };
       if (threads) params.n_threads = threads;
       if (this.m.adapter) params.lora_adapters = [{ path: this.m.adapter, scale: 1 }];
-      log.push(`--- attempt: ${gpuLayers ? 'GPU' : 'CPU'}, ${threads === 1 ? 'one thread' : 'default threads'}, ${gb(bytes)} ---`);
+      log.push(`--- attempt: ${gpuLayers ? 'GPU' : 'CPU'}, ${threads === 1 ? 'one thread' : 'default threads'}, ${gb(bytes)}${files.length > 1 ? ` in ${files.length} files` : ''} ---`);
       let err = null;
       try { await Promise.race([this.w.loadModel(files, params), failed]); }
       catch (e) { err = e; }

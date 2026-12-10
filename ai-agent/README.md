@@ -47,7 +47,8 @@ is more than iOS gives a web app: pick a 4B model such as **Qwen3.5 4B** (2.7 GB
 GGUF file over 4 GB is rewritten once, the first time you load it, into ~1 GB parts that Safari's version of
 llama.cpp can read. This takes a few minutes and briefly needs that much free space. While a model loads, the bar
 shows how much of it has been read. If loading fails you get a plain explanation. If iOS closes the app mid-load, the
-next launch says where the load had got to (for example "at 62% of reading it into memory") and marks the model with
+next launch says where the load had got to (for example "when it reserved 5.56 GB of memory for the model", which
+means the file is too big for the phone) and marks the model with
 how often it happened. Such a model is then only loaded when you tap Load and confirm, never by chat or code
 completion in the background, and **Copy details** on it includes the engine's last lines before the crash.
 

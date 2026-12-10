@@ -18,21 +18,24 @@ const good = await page.evaluate(async () => {
   const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B');
   m.gpu = false; // CPU path in this test browser
   const texts = [];
-  let seenMarker = null; // what the app would report if iOS closed it right now
+  let seenMarker = null, seenReserve = null; // what the app would report if iOS closed it right now
   const off = reg.modelsStore.subscribe(s => {
     const t = s.status?.text; if (t && texts.at(-1) !== t) texts.push(t);
     const mk = JSON.parse(localStorage.getItem('aia.loadingModel') || 'null');
     if (/Loading model into memory/.test(mk?.at || '')) seenMarker = mk;
+    if (/^Reserving/.test(mk?.at || '')) seenReserve = mk.at;
   });
   await reg.getEngine(m.ref);
   off();
   const r = await reg.chat(m.ref, { messages: [{ role: 'user', content: 'Say hi' }], maxTokens: 8, temperature: 0, thinking: 'off' });
   await reg.unloadLocal();
   const pcts = texts.map(t => +(/(\d+)%/.exec(t)?.[1] ?? -1)).filter(x => x >= 0);
-  return { pcts, state: reg.modelsStore.get().status?.state, reply: r.content.map(b => b.text || '').join(''), marker: localStorage.getItem('aia.loadingModel'), seenMarker };
+  return { pcts, state: reg.modelsStore.get().status?.state, reply: r.content.map(b => b.text || '').join(''), marker: localStorage.getItem('aia.loadingModel'), seenMarker, seenReserve, texts };
 });
 check('while loading, the app records how far it got (for the notice after a crash)', /^Loading model into memory… \d+% \(/.test(good.seenMarker?.at || '') && Array.isArray(good.seenMarker?.tail) && good.seenMarker.tail.length > 0, JSON.stringify(good.seenMarker)?.slice(0, 200));
 check('loading shows real progress through the file', good.pcts.length >= 3 && good.pcts.at(-1) >= 90 && good.pcts.every((p, i) => i === 0 || p >= good.pcts[i - 1]), JSON.stringify(good.pcts));
+const iRes = good.texts.findIndex(t => /^Reserving \d.* of memory for the model…/.test(t)), iLoad = good.texts.findIndex(t => /^Loading model into memory… \d+%/.test(t));
+check('the step that reserves memory for the weights is shown before reading them', iRes > 0 && iLoad > iRes && /^Reserving/.test(good.seenReserve || ''), JSON.stringify(good.texts.slice(0, 8)));
 check('small model loads and answers', good.reply.length > 0, good.reply);
 check('no crash marker left after a normal load', good.marker === null);
 
@@ -123,6 +126,21 @@ await page.getByRole('button', { name: 'Cancel' }).last().click();
 check('a second crash is counted, with where it happened', twice.c?.count === 2 && twice.c.preparing && twice.risk?.crashes === 2 && /^at 40% of preparing it for this phone$/.test(twice.risk.crashWhere), JSON.stringify(twice));
 check('parts left by a split that was cut off are removed', JSON.stringify(twice.files) === '["broken.gguf","manifest.json"]', JSON.stringify(twice.files));
 check('card and warning say how many times it closed the app', /closed the app 2 times/.test(tag2) && /closed the app 2 times/.test(dialog2) && /very likely close it again/.test(dialog2), tag2 + ' | ' + dialog2.slice(0, 200));
+
+// 5c. Closed while reserving memory for the weights: the file is too big for the phone, and the warning says so.
+const reserve = await page.evaluate(async (ref) => {
+  const reg = await import('./src/models/registry.js');
+  localStorage.setItem('aia.loadingModel', JSON.stringify({ ref, name: 'Broken model', bytes: 6e9, t: Date.now(), at: 'Reserving 5.56 GB of memory for the model…' }));
+  const c = await reg.checkLoadCrash();
+  return { c, risk: await reg.loadRisk(ref) };
+}, bad.ref);
+await page.waitForTimeout(500);
+await card.getByRole('button', { name: 'Load' }).click();
+await page.waitForTimeout(600);
+const dialog3 = await page.locator('.sheet').last().textContent().catch(() => '');
+await page.getByRole('button', { name: 'Cancel' }).last().click();
+check('a crash while reserving memory is recognised', reserve.c?.reserving && reserve.c.where === 'when it reserved 5.56 GB of memory for the model' && reserve.risk?.crashReserving && reserve.risk.crashes === 3, JSON.stringify(reserve.c));
+check('…and the warning says the file is too big for this phone', /closed the app 3 times/.test(dialog3) && /when it reserved 5\.56 GB of memory/.test(dialog3) && /almost certainly/.test(dialog3), dialog3.slice(0, 240));
 
 // 6. The other dialogs return what was picked: OK → true, typed text → the text.
 const dlg = await page.evaluate(async () => {

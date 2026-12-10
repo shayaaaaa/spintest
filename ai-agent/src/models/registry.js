@@ -109,11 +109,13 @@ export async function unloadLocal() {
 const LOADING_KEY = 'aia.loadingModel';
 
 // Where a load had got to, from its progress text: "at 40% of preparing it for this phone",
-// "at 62% of reading it into memory (3.45 GB of 5.56 GB)" or "during “Setting up the GPU…”".
+// "when it reserved 5.56 GB of memory for the model", "at 62% of reading it into memory (3.45 GB of 5.56 GB)"
+// or "during “Setting up the GPU…”".
 export function crashWhere(at) {
   if (!at) return '';
   let r;
   if ((r = /^Preparing this model[^%]*?(\d+)%/.exec(at))) return `at ${r[1]}% of preparing it for this phone`;
+  if ((r = /^Reserving (.+?) of memory/.exec(at))) return `when it reserved ${r[1]} of memory for the model`;
   if ((r = /^Loading model into memory… (\d+)% \(([^)]+)\)/.exec(at))) return `at ${r[1]}% of reading it into memory (${r[2]})`;
   return `during “${at}”`;
 }
@@ -139,7 +141,7 @@ export async function checkLoadCrash() {
     }
     await refreshModels();
   }
-  return { ...v, where: crashWhere(v.at), count, preparing: /^Preparing/.test(v.at || '') };
+  return { ...v, where: crashWhere(v.at), count, preparing: /^Preparing/.test(v.at || ''), reserving: /^Reserving/.test(v.at || '') };
 }
 
 // A model that closed the app is only loaded again after the user says so (Load → "Try anyway"), never by a
@@ -157,7 +159,7 @@ export async function loadRisk(ref) {
   const budget = memoryBudgetGB();
   const fit = fitRating(need, budget);
   const crashes = m.loadCrashes || (m.loadCrashed ? 1 : 0);
-  return { name: m.name || m.id, needGB: need, usableGB: budget * 0.5, tooBig: fit.cls === 'err', crashed: !!m.loadCrashed, crashes, crashWhere: crashWhere(m.lastCrash?.at), fit };
+  return { name: m.name || m.id, needGB: need, usableGB: budget * 0.5, tooBig: fit.cls === 'err', crashed: !!m.loadCrashed, crashes, crashWhere: crashWhere(m.lastCrash?.at), crashReserving: /^Reserving/.test(m.lastCrash?.at || ''), fit };
 }
 
 // The engine being loaded right now, so the Cancel button can stop it.
