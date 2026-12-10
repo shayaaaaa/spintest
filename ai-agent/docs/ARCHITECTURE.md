@@ -104,8 +104,8 @@ cached at the current hash, so after an update it re-fetches just the changed fi
 - **Where the weights go:** on the GPU they live in WebGPU buffers. Without a usable GPU device they all go on the
   CPU side, which WebAssembly caps at 4 GB, so files over ~3.2 GB never retry on the CPU.
 - **When iOS closes the app mid-load:** `registry.getEngine` keeps a marker in `localStorage` (`aia.loadingModel`)
-  while a model loads, rewritten at most once a second (and at every stage change) with the progress text and the
-  last 25 engine log lines. `pagehide` clears it, so only a kill leaves it behind. On the next launch
+  while a model loads, rewritten on every progress update, engine log line and file read (`engine.onTrace`) with the
+  progress text, the last file read and the last 25 engine log lines. `pagehide` clears it, so only a kill leaves it behind. On the next launch
   `checkLoadCrash` moves it into the model's manifest (`loadCrashed`, `loadCrashes`, `lastCrash: {at, tail}`) and the
   notice says where it stopped: "when it reserved 5.56 GB of memory for the model" (the file is too big for the
   phone; seen on an iPhone with Qwen3.5 9B at 4 bits), "at 62% of reading it into memory (3.45 GB of 5.56 GB)", or
@@ -114,8 +114,11 @@ cached at the current hash, so after an update it re-fetches just the changed fi
 - **Engine start-up watchdog:** wllama only logs a crash of its worker (for example a failed shared-memory
   reservation or a pthread worker that never starts), so a load could wait forever at 0%. `WllamaEngine.load`
   follows the stages in wllama's and llama.cpp's log ("Starting the model engine…", "Opening the model…",
-  "Setting up the GPU…", "Reading the model…" for the headers, "Reserving N GB of memory for the model…" while
-  llama.cpp allocates the buffers for all the weights at once, then real % while weights are read) and shows elapsed seconds. A worker error fails the load at
+  "Setting up the GPU…", "Reading the model…" for the headers, "Reserving memory for the model… X of N GB" while
+  llama.cpp allocates the buffers for all the weights at once, then real % while weights are read). The reserve
+  stage lasts until the first read after the "… model buffer size" lines: llama.cpp lists the CPU buffer before the
+  GPU's. The Safari engine's code is prefixed with `GPU_TRACE`, which wraps `GPUDevice.createBuffer` and
+  `GPUQueue.writeBuffer` and logs "[aia] GPU buffer …" / "[aia] GPU upload …" through wllama's worker messages. and shows elapsed seconds. A worker error fails the load at
   once. No engine start within 45 s, or no progress past opening the model within 2 min, also fails it. Fallbacks:
   one thread, with no pthread workers (remembered in `aia.wllama.hints` once it works), then the CPU if the model fits.
   Cancel terminates the worker.

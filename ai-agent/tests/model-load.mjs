@@ -32,7 +32,7 @@ const good = await page.evaluate(async () => {
   const pcts = texts.map(t => +(/(\d+)%/.exec(t)?.[1] ?? -1)).filter(x => x >= 0);
   return { pcts, state: reg.modelsStore.get().status?.state, reply: r.content.map(b => b.text || '').join(''), marker: localStorage.getItem('aia.loadingModel'), seenMarker, seenReserve, texts };
 });
-check('while loading, the app records how far it got (for the notice after a crash)', /^Loading model into memory… \d+% \(/.test(good.seenMarker?.at || '') && Array.isArray(good.seenMarker?.tail) && good.seenMarker.tail.length > 0, JSON.stringify(good.seenMarker)?.slice(0, 200));
+check('while loading, the app records how far it got (for the notice after a crash)', /^Loading model into memory… \d+% \(/.test(good.seenMarker?.at || '') && /^\S+ \S+ at /.test(good.seenMarker?.lastRead || '') && Array.isArray(good.seenMarker?.tail) && good.seenMarker.tail.length > 0, JSON.stringify(good.seenMarker)?.slice(0, 200));
 check('loading shows real progress through the file', good.pcts.length >= 3 && good.pcts.at(-1) >= 90 && good.pcts.every((p, i) => i === 0 || p >= good.pcts[i - 1]), JSON.stringify(good.pcts));
 const iRes = good.texts.findIndex(t => /^Reserving \d.* of memory for the model…/.test(t)), iLoad = good.texts.findIndex(t => /^Loading model into memory… \d+%/.test(t));
 check('the step that reserves memory for the weights is shown before reading them', iRes > 0 && iLoad > iRes && /^Reserving/.test(good.seenReserve || ''), JSON.stringify(good.texts.slice(0, 8)));
@@ -279,6 +279,36 @@ const patched = await page.evaluate(async () => {
   return patchCompat(code).includes('for(const mx of [65536,32768,16384])');
 });
 check('Safari engine retries with a smaller memory reservation', patched);
+
+// 9b. The Safari engine logs the GPU memory it reserves and fills (what an iPhone runs out of on a big model).
+const gpuTrace = await page.evaluate(async () => {
+  const { GPU_TRACE, patchCompat } = await import('./src/models/local/wllama.js');
+  const lines = [], orig = console.log;
+  console.log = (...a) => { lines.push(a.join(' ')); };
+  try {
+    (0, eval)(GPU_TRACE);
+    (0, eval)(GPU_TRACE); // a second copy (pthread workers load the same code) must not double count
+    const dev = await (await navigator.gpu.requestAdapter()).requestDevice();
+    const small = dev.createBuffer({ size: 1024, usage: GPUBufferUsage.COPY_DST });
+    const big = dev.createBuffer({ size: 64 * 1048576, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    const big2 = dev.createBuffer({ size: 96 * 1048576, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    const data = new Uint8Array(32 * 1048576);
+    for (let i = 0; i < 5; i++) dev.queue.writeBuffer(i < 2 ? big : big2, 0, data);
+    await dev.queue.onSubmittedWorkDone();
+    small.destroy(); big.destroy(); big2.destroy(); dev.destroy();
+  } finally { console.log = orig; }
+  // Inside a worker laid out like wllama's (engine code inside wModuleInit, msg posts to the page).
+  const code = `const msg = (data, transfer) => postMessage(data, transfer);
+function wModuleInit() { ${patchCompat('var Module = {};')}; return Module; }
+wModuleInit();
+(async () => { const dev = await (await navigator.gpu.requestAdapter()).requestDevice(); dev.createBuffer({ size: 32 * 1048576, usage: GPUBufferUsage.STORAGE }); postMessage({ done: 1 }); })();`;
+  const worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+  const fromWorker = await new Promise((res) => { const got = []; worker.onmessage = (e) => { if (e.data.done) res(got); else got.push(e.data); }; setTimeout(() => res(got), 15000); });
+  worker.terminate();
+  return { lines, prefixed: patchCompat('x').startsWith(GPU_TRACE), fromWorker };
+});
+check('the Safari engine logs the GPU memory it reserves and uploads', gpuTrace.prefixed && JSON.stringify(gpuTrace.lines) === JSON.stringify(['[aia] GPU buffer 64 MB, 64 MB so far', '[aia] GPU buffer 96 MB, 160 MB so far', '[aia] GPU upload 128 MB of 160 MB']), JSON.stringify(gpuTrace.lines));
+check('…and in the engine worker those lines reach the app the way the engine log does', JSON.stringify(gpuTrace.fromWorker) === JSON.stringify([{ verb: 'console.log', args: ['[aia] GPU buffer 32 MB, 32 MB so far'] }]), JSON.stringify(gpuTrace.fromWorker));
 
 // 11. Engine updates reach phones that already cached the engine. A phone had the old (unpatched) vendor/wllama.mjs
 // in its engine cache, which was never refreshed. After an update, stale engine files are dropped and fetched anew.
