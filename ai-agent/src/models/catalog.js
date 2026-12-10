@@ -4,6 +4,8 @@
 export const GGUF_CATALOG = [
   { name: 'Qwen3 4B Instruct 2507', repo: 'unsloth/Qwen3-4B-Instruct-2507-GGUF', file: 'Qwen3-4B-Instruct-2507-Q4_K_M.gguf', sizeGB: 2.5, params: '4B', context: 8192, tags: ['agent', 'tools', 'recommended'], blurb: 'Best all-round on-device agent model. Strong tool use and coding.' },
   { name: 'Qwen3 4B Thinking 2507', repo: 'unsloth/Qwen3-4B-Thinking-2507-GGUF', file: 'Qwen3-4B-Thinking-2507-Q4_K_M.gguf', sizeGB: 2.5, params: '4B', context: 8192, tags: ['reasoning', 'tools'], blurb: 'Thinks step by step before answering. Slower, better at math and logic.' },
+  { name: 'Qwen3.5 4B', repo: 'unsloth/Qwen3.5-4B-GGUF', file: 'Qwen3.5-4B-Q4_K_M.gguf', sizeGB: 2.7, params: '4B', context: 8192, tags: ['agent', 'tools', 'reasoning'], blurb: 'Newest Qwen generation. The biggest Qwen3.5 that loads well on an iPhone (the 9B needs more memory than iOS gives a web app).' },
+  { name: 'Qwen3.5 2B', repo: 'unsloth/Qwen3.5-2B-GGUF', file: 'Qwen3.5-2B-Q4_K_M.gguf', sizeGB: 1.3, params: '2B', context: 8192, tags: ['fast', 'tools'], blurb: 'Newest Qwen generation, small and quick.' },
   { name: 'Qwen3 1.7B', repo: 'unsloth/Qwen3-1.7B-GGUF', file: 'Qwen3-1.7B-Q4_K_M.gguf', sizeGB: 1.1, params: '1.7B', context: 8192, tags: ['fast', 'tools'], blurb: 'Fast agent and chat model with thinking mode.' },
   { name: 'Qwen3 0.6B', repo: 'unsloth/Qwen3-0.6B-GGUF', file: 'Qwen3-0.6B-Q4_K_M.gguf', sizeGB: 0.4, params: '0.6B', context: 8192, tags: ['tiny', 'tools'], blurb: 'Tiny and very fast. Good for autocomplete, titles and simple tasks.' },
   { name: 'Qwen3 8B', repo: 'unsloth/Qwen3-8B-GGUF', file: 'Qwen3-8B-Q4_K_M.gguf', sizeGB: 5.0, params: '8B', context: 4096, tags: ['large', 'tools'], blurb: 'Smartest model that fits; slower and uses most of the memory.' },
@@ -52,6 +54,19 @@ export const ONNX_CATALOG = [
 ];
 
 // Rough runtime memory need (GB) for a quantized model: weights + KV cache + overhead.
+// The quantization in a GGUF file name: "Qwen3.5-4B-Q4_K_M.gguf" → { name: 'Q4_K_M', bits: 4 },
+// "Qwen3.5-9B-UD-IQ2_M.gguf" → { name: 'UD-IQ2_M', bits: 2 }. null if the name doesn't say.
+export function quantOf(file = '') {
+  const base = String(file).split('/').pop().replace(/\.gguf$/i, '').replace(/-\d{5}-of-\d{5}$/, '');
+  const m = /(?:^|[-_.])((?:UD-)?(?:I?Q\d(?:_[A-Z0-9]+)*|BF16|F16|F32|MXFP4(?:_MOE)?))$/i.exec(base);
+  if (!m) return null;
+  const name = m[1].toUpperCase();
+  const q = /^(?:UD-)?I?Q(\d)/.exec(name);
+  const bits = q ? +q[1] : name === 'F32' ? 32 : /F16$/.test(name) ? 16 : /MXFP4/.test(name) ? 4 : null;
+  return { name, bits };
+}
+export function quantLabel(file) { const q = quantOf(file); return q ? `${q.name}${q.bits ? ` (${q.bits}-bit)` : ''}` : ''; }
+
 export function memNeedGB(sizeGB, context = 4096, params) {
   const p = typeof params === 'string' ? parseFloat(params) : (params || sizeGB * 1.8);
   const kv = (p > 6 ? 0.14 : p > 3 ? 0.1 : 0.06) * (context / 1024) * 0.5;

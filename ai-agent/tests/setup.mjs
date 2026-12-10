@@ -102,6 +102,23 @@ await page.waitForTimeout(9000);
 const again = await page.evaluate(async () => { const { setupStore } = await import('./src/core/setup.js'); return { running: setupStore.get().running, bar: !!document.querySelector('.setup-bar') }; });
 check('second launch does nothing', !again.running && !again.bar && toasts.length === before, JSON.stringify(again));
 
+// After an update that changed an engine file, the stale copy is dropped and setup fetches just that file again,
+// so the app keeps working offline.
+const refreshed = await page.evaluate(async () => {
+  const url = new URL('vendor/wllama.mjs', location.href).href;
+  const c = await caches.open('ai-agent-engines-v2');
+  const good = (await c.match(url))?.headers.get('X-Aia-Hash');
+  await c.put(url, new Response('// old engine', { headers: { 'Content-Type': 'text/javascript', 'X-Aia-Hash': '0000000000000000' } }));
+  const reg = await navigator.serviceWorker.ready;
+  await new Promise((res) => { navigator.serviceWorker.addEventListener('message', function on(e) { if (e.data?.type === 'engines-pruned') { navigator.serviceWorker.removeEventListener('message', on); res(); } }); reg.active.postMessage({ type: 'prune-engines' }); });
+  const dropped = !(await c.match(url));
+  const { runSetup } = await import('./src/core/setup.js');
+  await runSetup({ force: false, });
+  const hit = await c.match(url);
+  return { good, dropped, back: hit?.headers.get('X-Aia-Hash'), fresh: (await hit?.text() || '').includes('__wllamaNoMemory64') };
+});
+check('an updated engine file is fetched again for offline use', refreshed.dropped && refreshed.back === refreshed.good && refreshed.fresh, JSON.stringify(refreshed));
+
 const errs = logs.filter(l => /pageerror/.test(l));
 if (errs.length) console.log(errs.slice(0, 5).join('\n'));
 console.log(fails ? `${fails} failed` : 'all passed');

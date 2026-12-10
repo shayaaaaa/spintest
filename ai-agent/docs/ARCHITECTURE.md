@@ -85,6 +85,118 @@ All engines implement `src/models/llm.js` `chat({messages, tools, signal, onToke
 `{text, toolCalls, usage, stop}`. Local tool calling uses Hermes/Qwen `<tool_call>{json}</tool_call>` prompting with a
 tolerant parser; cloud uses native tool APIs.
 
+### Downloads (`src/models/downloader.js`)
+
+- Models download one after another (the first one is usable sooner, and they share the same link). Inside a model,
+  small files (MLC shards) go three at a time.
+- Files of 150 MB or more download in 64 MB pieces over 4 connections at once. Hugging Face serves one request at
+  roughly 55-80 MB/s; four at once reach 150-230 MB/s (measured in Chromium and with curl from a data center), so a
+  fast link is no longer capped by one request. A link slower than one request's cap gains nothing, and Safari may
+  carry the four requests over one HTTP/2 connection, so the gain on the phone depends on the network.
+- Pieces are written in place through a sync access handle in `opfs-writer.worker.js` (`vfs.openRandomWriter`, ops
+  `openAt`/`writeAt`/`flush`/`close`). `createWritable` can't be used: it writes to a swap file that only becomes the
+  file on close (lost if iOS closes the app), and a file can't have several writers. The file gets its full length
+  up front, so a full disk shows at once ("Not enough free space…").
+- The manifest records a piece map (`pieces`: `'1'` = done) and how far each unfinished piece got (`partial`:
+  `{piece: position}`), saved every 3 s. The map is saved before the file is given its full length, so a file's size
+  never says how much of it is there; the map does. A batch (4 MiB) is written before the position moves past it.
+- At launch (`restorePending({resumeInterrupted: true})` in `main.js`), a download the app was closed under (manifest
+  status `downloading`) continues by itself from those positions; a paused or failed one (`partial`) waits as paused,
+  showing what is on disk.
+- A server that ignores Range (200 instead of 206) gets the file over one connection (`fetchFile`), as before. A file
+  that an older version started on one connection keeps its bytes: they become whole pieces plus one partial piece.
+- Cancel waits for the download to stop and close its file before removing the folder.
+- `tests/downloads.mjs` checks all of this against Hugging Face, with the network throttled to 25 MB/s and the page
+  crashed (`Page.crash`) mid-download, and compares SHA-256 with Hugging Face's.
+
+### Updating cached engine files
+
+`asset-manifest.json` lists the "engines" (vendor files cached on first use or by the offline setup step) with a
+content hash per file (`hashes`, written by `build/release.mjs`). The service worker keeps them in
+`ai-agent-engines-v2` across versions. It stores each one with an `X-Aia-Hash` header: the hash of the bytes actually
+received. When a new version activates, `pruneEngines` drops entries whose hash differs from the manifest, and drops
+the old `-v1` cache, whose entries had no hash. Previously engine files were never refreshed: a phone kept running an
+old `vendor/wllama.mjs` after the app itself updated. The offline setup step counts as done only while every engine is
+cached at the current hash, so after an update it re-fetches just the changed files.
+
+### Loading large GGUF models (wllama)
+
+- **Reading the file:** wllama resolves `loadModel()` even when llama.cpp fails (for example "unable to allocate CPU
+  buffer"). `WllamaEngine.load` therefore captures llama.cpp's log, turns failures into plain messages, and tracks
+  progress through the model file's `Blob.slice` reads. Files are streamed in chunks (async file reads), never copied
+  whole into WebAssembly memory.
+- **Where the weights go:** on the GPU they live in WebGPU buffers. Without a usable GPU device they all go on the
+  CPU side, which WebAssembly caps at 4 GB, so files over ~3.2 GB never retry on the CPU.
+- **When iOS closes the app mid-load:** `registry.getEngine` keeps a marker in `localStorage` (`aia.loadingModel`)
+  while a model loads, rewritten on every progress update, engine log line and file read (`engine.onTrace`) with the
+  progress text, the last file read and the last 25 engine log lines. `pagehide` clears it, so only a kill leaves it behind. On the next launch
+  `checkLoadCrash` moves it into the model's manifest (`loadCrashed`, `loadCrashes`, `lastCrash: {at, tail}`) and the
+  notice says where it stopped: "when it reserved 5.56 GB of memory for the model" (the file is too big for the
+  phone; seen on an iPhone with Qwen3.5 9B at 4 bits), "at 62% of reading it into memory (3.45 GB of 5.56 GB)", or
+  "at 40% of preparing it for this phone" for the one-time split. A flagged model is never loaded by a background caller (chat, code
+  completion): only after Load → "Try anyway" (`allowLoadAfterCrash`). A successful load clears the flags.
+- **Engine start-up watchdog:** wllama only logs a crash of its worker (for example a failed shared-memory
+  reservation or a pthread worker that never starts), so a load could wait forever at 0%. `WllamaEngine.load`
+  follows the stages in wllama's and llama.cpp's log ("Starting the model engine…", "Opening the model…",
+  "Setting up the GPU…", "Reading the model…" for the headers, "Reserving memory for the model… X of N GB" while
+  llama.cpp allocates the buffers for all the weights at once, then real % while weights are read). The reserve
+  stage lasts until the first read after the "… model buffer size" lines: llama.cpp lists the CPU buffer before the
+  GPU's. The Safari engine's code is prefixed with `GPU_TRACE`, which wraps `GPUDevice.createBuffer` and
+  `GPUQueue.writeBuffer` and logs "[aia] GPU buffer …" / "[aia] GPU upload …" through wllama's worker messages, and
+  watches each device (`GPUAdapter.requestDevice`): "[aia] GPU device lost: …" and the first "[aia] GPU error: …"
+  lines. Each stage shows elapsed seconds. A worker error fails the load at once. No engine start within 45 s, or no
+  progress past opening the model within 2 min, also fails it. Fallbacks: one thread, with no pthread workers
+  (remembered in `aia.wllama.hints` once it works), then the CPU if the model fits. Cancel terminates the worker.
+- **No GPU after all** (seen on the iPhone: Qwen3.5 4B, 2.91 GB, "CPU model buffer size = 2766 MiB" with no layers
+  offloaded, then iOS closed the app 2 GB into reading the weights; earlier loads had "offloaded 33/33 layers"):
+  - when the GPU was asked for but llama.cpp lists a CPU buffer of half the model or more and no "offloaded N/M
+    layers to GPU" line, it got no GPU device. A model over the CPU limit is stopped right there, before its weights
+    are read ("llama.cpp couldn't use the phone's GPU this time …"), after one more try on the GPU;
+  - that second try runs the Safari engine without `GPU_TRACE`. If the GPU works then, the trace was in its way:
+    `noGpuTrace` is remembered in `aia.wllama.hints` and the trace stays off on that device;
+  - the CPU limit is 1.4 GB on Safari's engine (`cpuModelLimit()`; 3.2 GB elsewhere), also for the CPU fallback
+    after a failed GPU load, which used to load a 2.9 GB model on the CPU and get the app closed;
+  - `GPU_TRACE` also logs whether the engine got a GPU: "[aia] GPU adapter found" / "[aia] GPU device ready", or
+    "[aia] GPU adapter: none" / "… request failed: …" (that reason goes into the message);
+  - reports keep the key lines (attempts, GPU, buffers, warnings) from before the last 120 lines, and the crash
+    marker keeps them too ("Key engine lines:"): the last 25 lines alone were the tokenizer's.
+  - This test browser's Safari engine finds an adapter but never requests a device, so `tests/model-load.mjs`
+    covers the stop and the untraced retry there, but not a working GPU.
+- **A load that stops moving** (seen on the iPhone: 72% for minutes while a download ran): wllama reads the model on
+  the page with `File.slice().arrayBuffer()` and hands the bytes to the engine, so a read that never answers, or an
+  engine waiting on a GPU that is gone, freezes the load without an error. Now:
+  - while the weights are read, after 10 s without new data the line says "· waiting N s";
+  - each read is tracked; one that takes over 20 s (+1 s per 50 MB) is started again from a fresh `File` (up to
+    3 times), logged as "[aia] reading … took over N s; reading it again";
+  - a lost GPU device stops the load with "the phone's GPU stopped while loading it (…)" and no CPU retry (the CPU
+    copy would need as much memory);
+  - the report (Copy details, and the crash marker) ends with where the load was and whether a read was waiting for
+    storage or the engine had all it asked for ("--- stopped at 72% (…). No read waiting for storage. The last one
+    (…) finished N s ago …").
+- **Choosing the build:** wllama uses its main build (64-bit memory, JSPI) when it thinks both are supported, and its
+  compat build otherwise. Its Memory64 check only creates a `Memory({address:'i64'})`. Safari 27 accepts that, yet
+  can't compile Memory64 code, so iPhones got the main build and failed with "Memory64 is not enabled".
+  `build/vendor.mjs` patches the check to also `WebAssembly.validate` a minimal Memory64 module. As a safety net, an
+  engine abort that mentions Memory64 sets `globalThis.__wllamaNoMemory64` (remembered in `aia.wllama.hints`) and
+  retries with the compat build. Engine aborts ("Aborted(…)") fail the attempt at once instead of waiting for the
+  watchdog.
+- **GGUF files over 4 GB on Safari:** the compat build is 32-bit, and llama.cpp's GGUF reader sums a file's tensor
+  sizes in a `size_t`. One file with more than 4 GB of tensor data fails ("tensor … size overflow, cannot accumulate
+  size"). Before loading such a file with the compat build, `WllamaEngine.splitIfNeeded` rewrites it once with
+  `models/local/gguf-split.js` into llama.cpp's gguf-split format: parts named `name-00001-of-0000N.gguf` of about
+  1 GB each. The first part carries all metadata; every part carries `split.no`, `split.count` and
+  `split.tensors.count`, with tensor offsets rebased to the part. The manifest's `gguf.files` becomes the part list,
+  `gguf.splitFrom` records the original name, and the original is deleted only after every part has been written and
+  size-checked. Cancel, or running out of space, removes the parts and keeps the original.
+- **Safari's compat build** reserves shared WebAssembly memory with a 4 GB maximum. `patchCompat` rewrites the glue to
+  fall back to 2 GB, then 1 GB, if that reservation fails.
+- **Copy details** (model card, after a failed or stopped load): `registry.loadReport` combines the model, what the
+  browser offers (isolation, threads, JSPI, shared-memory limits, WebGPU adapter and limits) and the engine log. It is
+  copied to the clipboard and saved to `/logs/model-load.txt`.
+- **Crash detection:** `registry.getEngine` writes a localStorage marker while loading. A marker found at startup
+  means iOS closed the app (usually out of memory): the model is flagged `loadCrashed`, the user is told, and
+  `ui/load-guard.js` asks before loading it (or any "Probably too big" model) again.
+
 ## Forge engine (training)
 
 Files in `src/forge/`:

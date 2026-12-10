@@ -37,8 +37,25 @@ panes and a single pane.
 
    Optional: **Settings → Keys** for cloud models (Anthropic, OpenAI-compatible), a Hugging Face token (private repos,
    uploads, HF Jobs) and a GitHub token (git push).
-5. Keep the app in the foreground while downloading or training: iOS pauses web apps in the background. Downloads and
-   training runs resume from where they stopped.
+5. Keep the app in the foreground while downloading or training: iOS pauses web apps in the background. Big model
+   files download as 4 parts at once (up to about three times faster on a fast connection), and a download the app was closed
+   under continues by itself, from where it stopped, the next time the app opens. Training runs resume too.
+
+**Picking a file.** Each card in Studio → Models shows its quantization, for example *Q4_K_M (4-bit)*. **Other
+sizes** lists every file in that model's repository (3-bit to 16-bit) with its size and how well it fits the phone.
+Sizes are in 1000-based GB, like iOS and Hugging Face.
+
+**Model size on iPhone.** iOS lets one web app use roughly half the phone's memory. Studio rates each model
+(*Runs great* … *Probably too big*) and asks before loading one that's likely too big. GGUF models up to about 3 GB
+run anywhere. Bigger ones need the GPU (the browser's CPU side tops out at 4 GB), and a 9B model at 4 bits (5–6 GB)
+is more than iOS gives a web app: pick a 4B model such as **Qwen3.5 4B** (2.7 GB) or Qwen3 4B Instruct. On iPhone, a
+GGUF file over 4 GB is rewritten once, the first time you load it, into ~1 GB parts that Safari's version of
+llama.cpp can read. This takes a few minutes and briefly needs that much free space. While a model loads, the bar
+shows how much of it has been read. If loading fails you get a plain explanation. If iOS closes the app mid-load, the
+next launch says where the load had got to (for example "when it reserved 5.56 GB of memory for the model", which
+means the file is too big for the phone) and marks the model with
+how often it happened. Such a model is then only loaded when you tap Load and confirm, never by chat or code
+completion in the background, and **Copy details** on it includes the engine's last lines before the crash.
 
 Everything is stored on the phone in the app's private storage (OPFS) under the **Hub** folder. Back it up from
 Settings → Storage & offline → Export Hub (a .zip without API keys) and restore it with Import.
@@ -119,6 +136,7 @@ suites; `--all` adds the slow ones that download real models (about an hour on a
 | --- | --- |
 | `smoke.mjs` | service worker, cross-origin isolation, OPFS, tabs, panes |
 | `models.mjs` | Hugging Face GGUF download (pause/resume), llama.cpp tool calling, embeddings |
+| `downloads.mjs` | big files over 4 connections, resume after the app is killed, servers without Range, cancel |
 | `agent.mjs` | agent loop with a real local model, permission prompts |
 | `forge-kernels.mjs` | every WebGPU kernel against a JS reference |
 | `forge-model.mjs` | Llama/Qwen2/Qwen3 forward, KV cache and gradients (finite differences), LoRA, QLoRA |

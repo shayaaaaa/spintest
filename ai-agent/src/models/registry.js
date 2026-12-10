@@ -106,6 +106,90 @@ export async function unloadLocal() {
   await e?.unload?.();
 }
 
+const LOADING_KEY = 'aia.loadingModel';
+
+// Where a load had got to, from its progress text: "at 40% of preparing it for this phone",
+// "when it reserved 5.56 GB of memory for the model", "at 62% of reading it into memory (3.45 GB of 5.56 GB)"
+// or "during “Setting up the GPU…”".
+export function crashWhere(at) {
+  if (!at) return '';
+  let r;
+  if ((r = /^Preparing this model[^%]*?(\d+)%/.exec(at))) return `at ${r[1]}% of preparing it for this phone`;
+  if ((r = /^Reserving memory for the model… (.+?) of (.+)$/.exec(at))) return `when it had reserved ${r[1]} of the ${r[2]} of memory the model needs`;
+  if ((r = /^Reserving (.+?) of memory/.exec(at))) return `when it reserved ${r[1]} of memory for the model`;
+  if ((r = /^Loading model into memory… (\d+)% \(([^)]+)\)/.exec(at))) return `at ${r[1]}% of reading it into memory (${r[2]})`;
+  return `during “${at}”`;
+}
+
+// Called once at startup: if the previous session ended while a model was loading, iOS most likely closed the app
+// for using too much memory. Marks the model (how often, and where the load had got to) and returns
+// {name, bytes, where, count} so the UI can explain it.
+export async function checkLoadCrash() {
+  let v = null;
+  try { v = JSON.parse(localStorage.getItem(LOADING_KEY) || 'null'); localStorage.removeItem(LOADING_KEY); } catch { return null; }
+  if (!v || Date.now() - v.t > 60 * 60 * 1000) return null;
+  if (!modelsStore.get().local.length) await refreshModels();
+  const m = manifestFor(v.ref);
+  let count = 1;
+  if (m) {
+    const man = await vfs.readJSON(`${m.dir}/manifest.json`, {});
+    count = (man.loadCrashes || (man.loadCrashed ? 1 : 0)) + 1;
+    await vfs.writeJSON(`${m.dir}/manifest.json`, { ...man, loadCrashed: Date.now(), loadCrashes: count, lastCrash: { t: v.t, at: v.at || '', lastRead: v.lastRead || '', reads: v.reads || '', key: v.key || [], tail: v.tail || [] } }).catch(() => {});
+    // Cut off while splitting the file into parts: the parts written so far aren't used, so free their space.
+    if (/^Preparing/.test(v.at || '')) {
+      const keep = new Set(man.gguf?.files || []);
+      for (const f of await vfs.list(m.dir).catch(() => [])) if (/-\d{5}-of-\d{5}\.gguf$/i.test(f.name) && !keep.has(f.name)) await vfs.rm(`${m.dir}/${f.name}`, { silent: true }).catch(() => {});
+    }
+    await refreshModels();
+  }
+  return { ...v, where: crashWhere(v.at), count, preparing: /^Preparing/.test(v.at || ''), reserving: /^Reserving/.test(v.at || '') };
+}
+
+// A model that closed the app is only loaded again after the user says so (Load → "Try anyway"), never by a
+// background caller such as chat or code completion: that could close the app again right after it reopens.
+const allowedAfterCrash = new Set();
+export function allowLoadAfterCrash(ref) { allowedAfterCrash.add(ref); }
+
+// Memory estimate for a local model against what iOS lets a web app use. tooBig/crashed → ask before loading.
+export async function loadRisk(ref) {
+  const m = manifestFor(ref);
+  if (!m || !m.bytes || m.kind !== 'llm') return null;
+  const { memNeedGB, fitRating } = await import('./catalog.js');
+  const { memoryBudgetGB } = await import('../core/platform.js');
+  const need = memNeedGB(m.bytes / 1e9, m.context || 4096, m.params);
+  const budget = memoryBudgetGB();
+  const fit = fitRating(need, budget);
+  const crashes = m.loadCrashes || (m.loadCrashed ? 1 : 0);
+  return { name: m.name || m.id, needGB: need, usableGB: budget * 0.5, tooBig: fit.cls === 'err', crashed: !!m.loadCrashed, crashes, crashWhere: crashWhere(m.lastCrash?.at), crashReserving: /^Reserving/.test(m.lastCrash?.at || ''), fit };
+}
+
+// The engine being loaded right now, so the Cancel button can stop it.
+let loadingEngine = null;
+export function cancelLoad() { loadingEngine?.cancel?.(); }
+
+// A report for "Copy details": the model, what the browser offers, and the engine's log from the last load.
+// The engine lines that say how a load went (attempts, GPU, buffers, warnings), kept with a crash marker: the last
+// lines alone are often just the tokenizer's.
+const KEY_LINE = /^---|webgpu|offload|\[aia\]|\[(warn|error)\]|buffer size|assigned to device|wasm memory/i;
+const keyLines = (log) => (log || []).filter(l => KEY_LINE.test(l) && !/control-looking token|is not marked as EOG/.test(l)).slice(-30);
+
+export async function loadReport(ref) {
+  const m = manifestFor(ref);
+  const st = modelsStore.get().status;
+  let env = '';
+  try { env = await (await import('./local/wllama.js')).engineReport(); } catch (e) { env = 'Environment: ' + e.message; }
+  let version = '';
+  try { version = (await (await fetch(new URL('../../asset-manifest.json', import.meta.url))).json()).version || ''; } catch {}
+  return [
+    `Ai Agent model load report${version ? ' (app ' + version + ')' : ''} — ${new Date().toISOString()}`,
+    `Model: ${m?.name || m?.id || ref} · ${m?.bytes ? (m.bytes / 1e9).toFixed(2) + ' GB' : '?'} · ${m?.engine || ''}`,
+    env,
+    st?.ref === ref && st.state === 'error' ? `Result: ${st.text}` : `Status: ${st?.state || 'idle'}`,
+    ...(m?.lastCrash ? ['', `Last crash: iOS closed the app ${crashWhere(m.lastCrash.at) || 'while loading it'} (${m.loadCrashes || 1}× so far, ${new Date(m.lastCrash.t).toISOString()}).${m.lastCrash.lastRead ? ` Last file read: ${m.lastCrash.lastRead}.` : ''}${m.lastCrash.reads ? ` ${m.lastCrash.reads}` : ''}`, ...(m.lastCrash.key?.length ? ['Key engine lines:', ...m.lastCrash.key] : []), 'Last engine lines before it:', ...(m.lastCrash.tail?.length ? m.lastCrash.tail : ['(none)'])] : []),
+    '', 'Engine log:', ...(st?.ref === ref && st.log?.length ? st.log : ['(no log)']),
+  ].join('\n');
+}
+
 export async function getEngine(ref) {
   if (active.ref === ref && active.engine) return active.engine;
   if (active.ref === ref && active.loading) return active.loading;
@@ -113,16 +197,32 @@ export async function getEngine(ref) {
   const m = manifestFor(ref);
   if (!m) throw new Error('Model not found in the Hub. Download it in Studio → Models.');
   if (!isReady(m)) throw new Error(`${m.name || m.id} hasn't finished downloading.`);
-  const onProgress = (p) => setStatus({ state: 'loading', ref, text: p.text, progress: p.progress });
+  if (m.loadCrashed && !allowedAfterCrash.has(ref)) throw new Error(`${m.name || m.id} closed the app the last time it loaded (most likely not enough memory), so it isn't loaded automatically. To try again, tap Load on it in Studio → Models, or pick a smaller model.`);
+  // If iOS closes the app for using too much memory while this runs, the next launch reports it (checkLoadCrash),
+  // with where the load had got to and the engine's last lines. A normal reload or close fires pagehide and isn't
+  // a crash; an out-of-memory kill doesn't fire it.
+  // It is rewritten on every progress update, engine log line and file read, so it holds the last step before a kill.
+  let engine = null, marking = false, lastText = '';
+  const mark = () => { if (marking) try { localStorage.setItem(LOADING_KEY, JSON.stringify({ ref, name: m.name || m.id, bytes: m.bytes || 0, t: Date.now(), at: lastText.replace(/\s*·?\s*(waiting )?\d+ s$/, ''), lastRead: engine?.lastRead || '', reads: engine?.readState?.() || '', key: keyLines(engine?.loadLog), tail: engine?.loadLog?.slice(-25) || [] })); } catch {} };
+  const clearMarker = () => { marking = false; try { localStorage.removeItem(LOADING_KEY); } catch {} };
+  const onProgress = (p) => {
+    setStatus({ state: 'loading', ref, text: p.text, progress: p.progress });
+    lastText = String(p.text || ''); mark();
+  };
   setStatus({ state: 'loading', ref, text: 'Starting engine…', progress: 0 });
   const loading = (async () => {
-    let engine;
     if (m.engine === 'gguf') { const { WllamaEngine } = await import('./local/wllama.js'); engine = new WllamaEngine(m); }
     else if (m.engine === 'mlc') { const { WebLLMEngine } = await import('./local/webllm.js'); engine = new WebLLMEngine(m); }
     else if (m.engine === 'onnx') { const { ONNXEngine } = await import('./local/tjs.js'); engine = new ONNXEngine(m); }
     else if (m.engine === 'forge') { const { ForgeChatEngine } = await import('../forge/client.js'); engine = new ForgeChatEngine(m); }
     else throw new Error('Unknown engine: ' + m.engine);
-    await engine.load(onProgress);
+    loadingEngine = engine;
+    engine.onTrace = mark;
+    marking = true; lastText = 'Starting engine…'; mark();
+    addEventListener('pagehide', clearMarker);
+    try { await engine.load(onProgress); }
+    finally { removeEventListener('pagehide', clearMarker); clearMarker(); engine.onTrace = null; if (loadingEngine === engine) loadingEngine = null; }
+    if (m.loadCrashed || m.lastCrash) { const { loadCrashed, loadCrashes, lastCrash, ...rest } = await vfs.readJSON(`${m.dir}/manifest.json`, {}); await vfs.writeJSON(`${m.dir}/manifest.json`, rest).catch(() => {}); allowedAfterCrash.delete(ref); refreshModels(); }
     return engine;
   })();
   active = { ref, engine: null, loading };
@@ -132,7 +232,7 @@ export async function getEngine(ref) {
     return engine;
   } catch (e) {
     if (active.loading === loading) active = { ref: null, engine: null, loading: null };
-    setStatus({ state: 'error', ref, text: String(e.message || e) });
+    setStatus({ state: 'error', ref, text: String(e.message || e), log: e.log || null, cancelled: !!e.cancelled });
     throw e;
   }
 }

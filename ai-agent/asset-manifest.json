@@ -1,9 +1,9 @@
 {
- "version": "fc6e8a7c79ea",
- "built": "2026-11-25T00:03:49.478Z",
+ "version": "d96635710c0d",
+ "built": "2026-12-10T17:47:24.555Z",
  "bytes": {
-  "core": 2611406,
-  "engines": 65545986
+  "core": 2671416,
+  "engines": 65546092
  },
  "core": [
   "docs/proxy-worker.js",
@@ -60,6 +60,7 @@
   "src/models/downloader.js",
   "src/models/embeddings.js",
   "src/models/hf.js",
+  "src/models/local/gguf-split.js",
   "src/models/local/hub-cache.js",
   "src/models/local/tjs.js",
   "src/models/local/toolcall.js",
@@ -97,6 +98,7 @@
   "src/ui/icons.js",
   "src/ui/kit.js",
   "src/ui/layout.js",
+  "src/ui/load-guard.js",
   "src/ui/pickers.js",
   "src/ui/session/composer.js",
   "src/ui/session/prompts.js",
@@ -161,5 +163,46 @@
   "vendor/wllama/compat/wllama.js",
   "vendor/wllama/compat/wllama.wasm",
   "vendor/wllama/wllama.wasm"
- ]
+ ],
+ "hashes": {
+  "vendor/anthropic.mjs": "dc48de01cf926c33",
+  "vendor/git.mjs": "9b8ff0a81f5d93db",
+  "vendor/katex.mjs": "24084596520eb87c",
+  "vendor/katex/fonts/KaTeX_AMS-Regular.woff2": "0cdd387c9590a1a9",
+  "vendor/katex/fonts/KaTeX_Caligraphic-Bold.woff2": "de7701e42cf1f4cf",
+  "vendor/katex/fonts/KaTeX_Caligraphic-Regular.woff2": "5d53e70ad607c235",
+  "vendor/katex/fonts/KaTeX_Fraktur-Bold.woff2": "74444efd593c005e",
+  "vendor/katex/fonts/KaTeX_Fraktur-Regular.woff2": "51814d270d06ff02",
+  "vendor/katex/fonts/KaTeX_Main-Bold.woff2": "0f60d1b897938ec9",
+  "vendor/katex/fonts/KaTeX_Main-BoldItalic.woff2": "99cd42a3c072d918",
+  "vendor/katex/fonts/KaTeX_Main-Italic.woff2": "97479ca6cce906ab",
+  "vendor/katex/fonts/KaTeX_Main-Regular.woff2": "c2342cd8b869e017",
+  "vendor/katex/fonts/KaTeX_Math-BoldItalic.woff2": "dc47344dbb6cb5b6",
+  "vendor/katex/fonts/KaTeX_Math-Italic.woff2": "7af58c5ec8f132a2",
+  "vendor/katex/fonts/KaTeX_SansSerif-Bold.woff2": "e99ae51144bf1232",
+  "vendor/katex/fonts/KaTeX_SansSerif-Italic.woff2": "00b26ac825e20950",
+  "vendor/katex/fonts/KaTeX_SansSerif-Regular.woff2": "68e8c73ef42afd3c",
+  "vendor/katex/fonts/KaTeX_Script-Regular.woff2": "036d4e95149b69ff",
+  "vendor/katex/fonts/KaTeX_Size1-Regular.woff2": "6b47c40166b6dbe2",
+  "vendor/katex/fonts/KaTeX_Size2-Regular.woff2": "d04c54219f9eaec6",
+  "vendor/katex/fonts/KaTeX_Size3-Regular.woff2": "73d591271b160496",
+  "vendor/katex/fonts/KaTeX_Size4-Regular.woff2": "a4af7d414440a1c1",
+  "vendor/katex/fonts/KaTeX_Typewriter-Regular.woff2": "71d517d67827787c",
+  "vendor/katex/katex.min.css": "0c8126645bb983a7",
+  "vendor/office.mjs": "e79e93048b1ee1fe",
+  "vendor/ort/ort-wasm-simd-threaded.jsep.mjs": "08fb86ec433c78bf",
+  "vendor/ort/ort-wasm-simd-threaded.jsep.wasm": "c46655e8a94afc45",
+  "vendor/pdfjs/pdf.min.mjs": "343b4166b06716a5",
+  "vendor/pdfjs/pdf.worker.min.mjs": "dbcae78a691b3c50",
+  "vendor/transformers.mjs": "5274d9047c38a504",
+  "vendor/v86/libv86.mjs": "00c86f22d9354e9c",
+  "vendor/v86/seabios.bin": "73e3f359102e3a99",
+  "vendor/v86/v86.wasm": "0303e7f5e15ccf6e",
+  "vendor/v86/vgabios.bin": "a4bc0d80cc3ca028",
+  "vendor/web-llm.mjs": "7c4fefc0548c6943",
+  "vendor/wllama.mjs": "f7251cb08948fd8d",
+  "vendor/wllama/compat/wllama.js": "942062a7495790a3",
+  "vendor/wllama/compat/wllama.wasm": "35df8c1e2f7dbd74",
+  "vendor/wllama/wllama.wasm": "79ac5be917b71d50"
+ }
 }

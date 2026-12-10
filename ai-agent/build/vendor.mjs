@@ -120,6 +120,17 @@ await bundle('anthropic', `export { default as Anthropic } from '@anthropic-ai/s
 
 // wllama (llama.cpp in WebAssembly, runs any GGUF on the CPU)
 await bundle('wllama', `export * from '@wllama/wllama';`);
+// wllama decides Memory64 support by creating a Memory({address:'i64'}). Safari accepts that object but can't compile
+// Memory64 code, so it picked the main build and failed with "Memory64 is not enabled". Also require the engine to
+// validate a real Memory64 module, so Safari gets the compat build.
+{
+  const f = path.join(out, 'wllama.mjs');
+  const code = fs.readFileSync(f, 'utf8');
+  const probe = 'new WebAssembly.Memory({address:"i64",initial:BigInt("1")}),!0';
+  if (!code.includes(probe)) throw new Error('wllama: Memory64 check not found; update the patch in build/vendor.mjs');
+  // globalThis.__wllamaNoMemory64 lets the app force the compat build after a Memory64 compile error.
+  fs.writeFileSync(f, code.replace(probe, '!globalThis.__wllamaNoMemory64&&WebAssembly.validate(new Uint8Array([0,97,115,109,1,0,0,0,5,3,1,4,1]))&&(' + probe + ')'));
+}
 copy('@wllama/wllama/esm/wasm/wllama.wasm', 'wllama/wllama.wasm');
 // Safari lacks JSPI/Memory64, so it uses the compat build (still WebGPU-accelerated).
 copy('@wllama/wllama-compat/wasm/wllama.js', 'wllama/compat/wllama.js');

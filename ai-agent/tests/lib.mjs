@@ -20,12 +20,14 @@ export async function setup({ port = 8091 } = {}) {
 
 // A disk-backed profile: default Playwright contexts are incognito-like with a small in-memory storage quota, too
 // small for suites that keep several model files in OPFS. Returns {ctx, base, close}.
-export async function setupPersistent({ port = 8091, size = DUO.folded, colorScheme = 'dark' } = {}) {
+// Pass `dir` to reuse a profile across runs (kept on close), e.g. to avoid downloading a big model again.
+export async function setupPersistent({ port = 8091, size = DUO.folded, colorScheme = 'dark', dir: keepDir, args = [] } = {}) {
   if (!server) server = await start(port);
   const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aia-profile-'));
-  const ctx = await chromium.launchPersistentContext(dir, { args: ARGS, viewport: size, hasTouch: true, colorScheme });
-  return { ctx, base: `http://localhost:${port}/ai-agent/`, close: async () => { await ctx.close(); fs.rmSync(dir, { recursive: true, force: true }); } };
+  const dir = keepDir || fs.mkdtempSync(path.join(os.tmpdir(), 'aia-profile-'));
+  if (keepDir) fs.mkdirSync(dir, { recursive: true });
+  const ctx = await chromium.launchPersistentContext(dir, { args: [...ARGS, ...args], viewport: size, hasTouch: true, colorScheme });
+  return { ctx, base: `http://localhost:${port}/ai-agent/`, close: async () => { await ctx.close(); if (!keepDir) fs.rmSync(dir, { recursive: true, force: true }); } };
 }
 
 export async function openApp(browser, base, { size = DUO.folded, hash = '', scale = 1, reloadForIsolation = true, colorScheme = 'dark', ctx: existing } = {}) {

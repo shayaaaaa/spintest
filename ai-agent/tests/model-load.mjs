@@ -1,0 +1,487 @@
+// Loading local GGUF models: real progress, clear errors when llama.cpp fails (it doesn't throw by itself), the
+// "the app was closed while loading" notice after an out-of-memory restart, and the warning before loading again.
+import { setupPersistent, openApp, DUO, stopServer } from './lib.mjs';
+
+const { ctx, base, close } = await setupPersistent({ port: 8082, size: DUO.folded });
+const { page, logs } = await openApp(null, base, { size: DUO.folded, ctx });
+page.setDefaultTimeout(900000);
+let fails = 0;
+const check = (name, ok, detail = '') => { if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${detail ? '  ' + String(detail).slice(0, 260).replace(/\n/g, '⏎') : ''}`); };
+
+// 1. A real small model: progress moves through the file, then it answers.
+const good = await page.evaluate(async () => {
+  const reg = await import('./src/models/registry.js');
+  const { downloads } = await import('./src/models/downloader.js');
+  await reg.installGGUF({ repo: 'unsloth/Qwen3-0.6B-GGUF', file: 'Qwen3-0.6B-Q4_K_M.gguf', name: 'Qwen3 0.6B' });
+  await new Promise((res, rej) => { const off = downloads.subscribe(s => { const j = s.jobs[0]; if (j?.status === 'done') { off(); res(); } if (j?.status === 'error') { off(); rej(new Error(j.error)); } }); });
+  await reg.refreshModels();
+  const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B');
+  m.gpu = false; // CPU path in this test browser
+  const texts = [];
+  let seenMarker = null, seenReserve = null; // what the app would report if iOS closed it right now
+  const off = reg.modelsStore.subscribe(s => {
+    const t = s.status?.text; if (t && texts.at(-1) !== t) texts.push(t);
+    const mk = JSON.parse(localStorage.getItem('aia.loadingModel') || 'null');
+    if (/Loading model into memory/.test(mk?.at || '')) seenMarker = mk;
+    if (/^Reserving/.test(mk?.at || '')) seenReserve = mk.at;
+  });
+  await reg.getEngine(m.ref);
+  off();
+  const r = await reg.chat(m.ref, { messages: [{ role: 'user', content: 'Say hi' }], maxTokens: 8, temperature: 0, thinking: 'off' });
+  await reg.unloadLocal();
+  const pcts = texts.map(t => +(/(\d+)%/.exec(t)?.[1] ?? -1)).filter(x => x >= 0);
+  return { pcts, state: reg.modelsStore.get().status?.state, reply: r.content.map(b => b.text || '').join(''), marker: localStorage.getItem('aia.loadingModel'), seenMarker, seenReserve, texts };
+});
+check('while loading, the app records how far it got (for the notice after a crash)', /^Loading model into memory… \d+% \(/.test(good.seenMarker?.at || '') && /^\S+ \S+ at /.test(good.seenMarker?.lastRead || '') && Array.isArray(good.seenMarker?.tail) && good.seenMarker.tail.length > 0, JSON.stringify(good.seenMarker)?.slice(0, 200));
+check('loading shows real progress through the file', good.pcts.length >= 3 && good.pcts.at(-1) >= 90 && good.pcts.every((p, i) => i === 0 || p >= good.pcts[i - 1]), JSON.stringify(good.pcts));
+const iRes = good.texts.findIndex(t => /^Reserving \d.* of memory for the model…/.test(t)), iLoad = good.texts.findIndex(t => /^Loading model into memory… \d+%/.test(t));
+check('the step that reserves memory for the weights is shown before reading them', iRes > 0 && iLoad > iRes && /^Reserving/.test(good.seenReserve || ''), JSON.stringify(good.texts.slice(0, 8)));
+check('small model loads and answers', good.reply.length > 0, good.reply);
+check('no crash marker left after a normal load', good.marker === null);
+
+// 2. A broken model file: llama.cpp fails, and the app must say so instead of showing "Ready".
+const bad = await page.evaluate(async () => {
+  const reg = await import('./src/models/registry.js');
+  const vfs = await import('./src/core/vfs.js');
+  const dir = '/models/llm/broken-model';
+  const junk = new Uint8Array(4096); junk.set([0x47, 0x47, 0x55, 0x46, 3, 0, 0, 0]); for (let i = 8; i < junk.length; i++) junk[i] = (i * 37) & 255;
+  await vfs.write(`${dir}/broken.gguf`, junk);
+  await vfs.writeJSON(`${dir}/manifest.json`, { id: 'broken-model', name: 'Broken model', kind: 'llm', engine: 'gguf', gguf: { files: ['broken.gguf'] }, bytes: junk.length, gpu: false, status: 'ready' });
+  await reg.refreshModels();
+  const m = reg.modelsStore.get().local.find(x => x.id === 'broken-model');
+  const states = [];
+  const off = reg.modelsStore.subscribe(s => states.push(s.status?.state));
+  let err = null;
+  try { await reg.getEngine(m.ref); } catch (e) { err = String(e.message || e); }
+  off();
+  return { err, sawReady: states.includes('ready'), state: reg.modelsStore.get().status?.state, ref: m.ref };
+});
+check('a failed load is reported as a clear error', /incomplete or damaged/.test(bad.err || '') && bad.state === 'error', bad.err);
+check('a failed load never shows "Ready"', !bad.sawReady);
+
+// 3. iOS closed the app mid-load: on the next launch the app says why and marks the model.
+await page.evaluate((ref) => localStorage.setItem('aia.loadingModel', JSON.stringify({ ref, name: 'Broken model', bytes: 6e9, t: Date.now(), at: 'Loading model into memory… 62% (3.45 GB of 5.56 GB)', tail: ['load_tensors: layers assigned to device WebGPU', 'last engine line'] })), bad.ref);
+const toasts = [];
+await page.exposeFunction('seenToast', (t) => toasts.push(t));
+await page.reload();
+await page.waitForSelector('.tabbar, .rail');
+await page.evaluate(() => new MutationObserver(() => document.querySelectorAll('.toast').forEach(t => { if (!t.dataset.seen) { t.dataset.seen = 1; seenToast(t.textContent); } })).observe(document.body, { childList: true, subtree: true }));
+await page.waitForTimeout(4000);
+const crash = await page.evaluate(async (ref) => {
+  const reg = await import('./src/models/registry.js');
+  await reg.refreshModels();
+  let auto = null;
+  try { await reg.chat(ref, { messages: [{ role: 'user', content: 'hi' }], maxTokens: 4 }); } catch (e) { auto = e.message; }
+  return { flagged: !!reg.manifestFor(ref)?.loadCrashed, risk: await reg.loadRisk(ref), marker: localStorage.getItem('aia.loadingModel'), report: await reg.loadReport(ref), auto, state: reg.modelsStore.get().status?.state };
+}, bad.ref);
+check('next launch explains the app was closed while loading', toasts.some(t => /closed while loading Broken model, at 62% of reading it into memory \(3\.45 GB of 5\.56 GB\)/.test(t)), JSON.stringify(toasts));
+check('the model is marked and the marker cleared', crash.flagged && crash.risk?.crashed && crash.risk.crashes === 1 && crash.marker === null);
+check('Copy details tells where it crashed, with the last engine lines', /Last crash: iOS closed the app at 62% of reading it into memory/.test(crash.report) && /last engine line/.test(crash.report), crash.report.split('\n').slice(-6).join(' | '));
+check('chat or completion never loads a model that closed the app', /isn't loaded automatically/.test(crash.auto || '') && crash.state !== 'loading', crash.auto);
+
+// 4. Loading it again asks first (Models → Load), and Cancel doesn't load.
+await page.evaluate(async () => { const { showTab } = await import('./src/ui/layout.js'); showTab('studio'); });
+await page.waitForTimeout(800);
+const card = page.locator('.mcard').filter({ hasText: 'Broken model' });
+const tag = await card.locator('.tag.err').textContent().catch(() => '');
+await card.getByRole('button', { name: 'Load' }).click();
+await page.waitForTimeout(600);
+const dialog = await page.locator('.sheet').last().textContent().catch(() => '');
+await page.getByRole('button', { name: 'Cancel' }).last().click();
+await page.waitForTimeout(800);
+const afterCancel = await page.evaluate(async () => (await import('./src/models/registry.js')).modelsStore.get().status?.state);
+const copyBtn = await card.getByRole('button', { name: 'Copy details' }).count();
+check('model card shows it closed the app last time', /closed the app last time/.test(tag), tag);
+check('model card offers Copy details after a crash', copyBtn === 1, copyBtn);
+check('Load asks before trying again and says where it stopped', /closed the app last time/.test(dialog) && /Try anyway/.test(dialog) && /close the app at 62% of reading it into memory/.test(dialog), dialog.slice(0, 220));
+check('Cancel does not load', afterCancel !== 'loading', afterCancel);
+
+// 5. "Load anyway" really loads (it used to act like Cancel). The broken file then fails with its clear error.
+await card.getByRole('button', { name: 'Load' }).click();
+await page.waitForTimeout(600);
+await page.getByRole('button', { name: 'Load anyway' }).click();
+let tried = null;
+for (let i = 0; i < 60 && !tried; i++) {
+  await page.waitForTimeout(500);
+  tried = await page.evaluate(() => [...document.querySelectorAll('.toast')].map(t => t.textContent).find(t => /could not be loaded/.test(t)) || null);
+}
+check('"Load anyway" starts loading', !!tried, tried);
+
+// 5b. A second crash (this one while splitting) is counted: the card and the warning say so.
+const twice = await page.evaluate(async (ref) => {
+  const reg = await import('./src/models/registry.js');
+  const vfs = await import('./src/core/vfs.js');
+  const dir = reg.manifestFor(ref).dir;
+  await vfs.write(`${dir}/broken-00001-of-00003.gguf`, new Uint8Array(1000)); // a part written before the crash
+  localStorage.setItem('aia.loadingModel', JSON.stringify({ ref, name: 'Broken model', bytes: 6e9, t: Date.now(), at: 'Preparing this model for this phone (one time, a few minutes)… 40%' }));
+  const c = await reg.checkLoadCrash();
+  return { c, risk: await reg.loadRisk(ref), files: (await vfs.list(dir)).map(f => f.name).sort() };
+}, bad.ref);
+await page.waitForTimeout(500);
+const tag2 = await card.locator('.tag.err').textContent().catch(() => '');
+await card.getByRole('button', { name: 'Load' }).click();
+await page.waitForTimeout(600);
+const dialog2 = await page.locator('.sheet').last().textContent().catch(() => '');
+await page.getByRole('button', { name: 'Cancel' }).last().click();
+check('a second crash is counted, with where it happened', twice.c?.count === 2 && twice.c.preparing && twice.risk?.crashes === 2 && /^at 40% of preparing it for this phone$/.test(twice.risk.crashWhere), JSON.stringify(twice));
+check('parts left by a split that was cut off are removed', JSON.stringify(twice.files) === '["broken.gguf","manifest.json"]', JSON.stringify(twice.files));
+check('card and warning say how many times it closed the app', /closed the app 2 times/.test(tag2) && /closed the app 2 times/.test(dialog2) && /very likely close it again/.test(dialog2), tag2 + ' | ' + dialog2.slice(0, 200));
+
+// 5c. Closed while reserving memory for the weights: the file is too big for the phone, and the warning says so.
+const reserve = await page.evaluate(async (ref) => {
+  const reg = await import('./src/models/registry.js');
+  localStorage.setItem('aia.loadingModel', JSON.stringify({ ref, name: 'Broken model', bytes: 6e9, t: Date.now(), at: 'Reserving 5.56 GB of memory for the model…' }));
+  const c = await reg.checkLoadCrash();
+  return { c, risk: await reg.loadRisk(ref) };
+}, bad.ref);
+await page.waitForTimeout(500);
+await card.getByRole('button', { name: 'Load' }).click();
+await page.waitForTimeout(600);
+const dialog3 = await page.locator('.sheet').last().textContent().catch(() => '');
+await page.getByRole('button', { name: 'Cancel' }).last().click();
+check('a crash while reserving memory is recognised', reserve.c?.reserving && reserve.c.where === 'when it reserved 5.56 GB of memory for the model' && reserve.risk?.crashReserving && reserve.risk.crashes === 3, JSON.stringify(reserve.c));
+check('…and the warning says the file is too big for this phone', /closed the app 3 times/.test(dialog3) && /when it reserved 5\.56 GB of memory/.test(dialog3) && /almost certainly/.test(dialog3), dialog3.slice(0, 240));
+
+// 6. The other dialogs return what was picked: OK → true, typed text → the text.
+const dlg = await page.evaluate(async () => {
+  const kit = await import('./src/ui/kit.js');
+  const click = (label, ms = 300) => setTimeout(() => [...document.querySelectorAll('.sheet button')].find(b => b.textContent.trim() === label)?.click(), ms);
+  click('Yes'); const yes = await kit.confirmDialog({ title: 'Q', ok: 'Yes' });
+  click('No'); const no = await kit.confirmDialog({ title: 'Q', cancel: 'No' });
+  setTimeout(() => { const i = document.querySelector('.sheet input'); i.value = 'hello'; i.dispatchEvent(new Event('input', { bubbles: true })); }, 300);
+  click('Save', 700); const typed = await kit.promptDialog({ title: 'Name', ok: 'Save' });
+  return { yes, no, typed };
+});
+check('confirm and prompt dialogs return the choice', dlg.yes === true && dlg.no === false && dlg.typed === 'hello', JSON.stringify(dlg));
+
+// 7. An engine that never starts or crashes while starting (what an iPhone did) must not hang at 0% forever.
+// A fake Worker stands in for the engine's worker: 'hang' never answers, 'crash' fails like an out-of-memory error.
+const engineCase = (mode, limit = 2500) => page.evaluate(async ({ mode, limit }) => {
+  const RealWorker = window.__RealWorker ||= Worker;
+  let made = 0;
+  window.Worker = class extends EventTarget {
+    constructor(url, opts) {
+      if (mode === 'hang-once' && made++ > 0) return new RealWorker(url, opts);
+      super();
+      if (mode === 'crash') setTimeout(() => this.onerror?.(new ErrorEvent('error', { message: 'RangeError: Out of memory', filename: 'blob:engine', lineno: 1 })), 50);
+    }
+    postMessage() {} terminate() {}
+  };
+  globalThis.__aiaEngineStartLimit = limit;
+  localStorage.removeItem('aia.wllama.hints');
+  const reg = await import('./src/models/registry.js');
+  const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B');
+  m.gpu = false;
+  const texts = [];
+  const off = reg.modelsStore.subscribe(s => { const t = s.status?.text; if (t && texts.at(-1) !== t) texts.push(t); });
+  const t0 = performance.now();
+  let err = null;
+  try { await reg.getEngine(m.ref); } catch (e) { err = e.message; }
+  off();
+  const ms = Math.round(performance.now() - t0);
+  const st = reg.modelsStore.get().status;
+  const hints = localStorage.getItem('aia.wllama.hints');
+  window.Worker = RealWorker; delete globalThis.__aiaEngineStartLimit;
+  if (!err) await reg.unloadLocal();
+  return { err, ms, texts, log: st.log?.length || 0, state: st.state, hints };
+}, { mode, limit });
+const hang = await engineCase('hang');
+check('an engine that never starts is stopped with a message', /engine stopped while starting \(no response\)/.test(hang.err || '') && hang.state === 'error', hang.err);
+check('…after retrying with a simpler setup', hang.texts.some(t => /simpler setup/.test(t)) && hang.ms < 15000, `${hang.ms} ms`);
+check('…and shows how long it has been waiting', hang.texts.some(t => /Starting the model engine… \d+ s/.test(t)), JSON.stringify(hang.texts.slice(0, 4)));
+const crash2 = await engineCase('crash', 60000);
+check('an engine crash fails at once with the real error', /Out of memory/.test(crash2.err || '') && crash2.ms < 10000, `${crash2.ms} ms: ${crash2.err}`);
+const once = await engineCase('hang-once');
+check('if only the multi-threaded engine fails, one thread works and is remembered', !once.err && /singleThread/.test(once.hints || ''), once.err || once.hints);
+await page.evaluate(() => localStorage.removeItem('aia.wllama.hints'));
+
+// 7b. The iPhone's Safari: JSPI yes, Memory64 no (but it accepts a Memory({address:'i64'}) object). The engine must
+// pick its compat build instead of the 64-bit one Safari can't compile.
+const iphone = await page.evaluate(async () => {
+  const validate = WebAssembly.validate;
+  WebAssembly.validate = (b) => (b && b.length === 13 && b[11] === 4) ? false : validate(b);
+  const reg = await import('./src/models/registry.js');
+  const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B'); m.gpu = true;
+  let out = {};
+  try {
+    const eng = await reg.getEngine(m.ref);
+    const r = await reg.chat(m.ref, { messages: [{ role: 'user', content: 'Say hi' }], maxTokens: 8, temperature: 0, thinking: 'off' });
+    out = { compat: eng.loadLog.some(l => /compat\/wllama\.wasm/.test(l)), reply: r.content.map(b => b.text || '').join('') };
+  } catch (e) { out = { err: e.message }; }
+  await reg.unloadLocal();
+  WebAssembly.validate = validate;
+  return out;
+});
+check('Safari without Memory64 gets the compat engine and it answers', iphone.compat && iphone.reply?.length > 0, JSON.stringify(iphone));
+
+// 7c. If the 64-bit engine still fails to compile ("Memory64 is not enabled"), switch builds at once and remember it.
+const mem64 = await page.evaluate(async () => {
+  const RealWorker = window.__RealWorker ||= Worker;
+  let made = 0;
+  window.Worker = class extends EventTarget {
+    constructor(url, opts) {
+      if (made++ > 0) return new RealWorker(url, opts);
+      super();
+      setTimeout(() => this.onmessage?.({ data: { verb: 'console.log', args: ["Aborted(CompileError: WebAssembly.Module doesn't parse at byte 4853: Memory64 is not enabled)"] } }), 50);
+    }
+    postMessage() {} terminate() {}
+  };
+  localStorage.removeItem('aia.wllama.hints');
+  const reg = await import('./src/models/registry.js');
+  const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B'); m.gpu = false;
+  const t0 = performance.now();
+  let out = {};
+  try { const eng = await reg.getEngine(m.ref); out = { ok: true, compat: eng.loadLog.some(l => /compat\/wllama\.wasm/.test(l)) }; }
+  catch (e) { out = { err: e.message }; }
+  out.ms = Math.round(performance.now() - t0);
+  out.hints = localStorage.getItem('aia.wllama.hints');
+  await reg.unloadLocal();
+  window.Worker = RealWorker; delete globalThis.__wllamaNoMemory64; localStorage.removeItem('aia.wllama.hints');
+  return out;
+});
+check('a Memory64 compile error switches to the compat engine at once', mem64.ok && mem64.compat && mem64.ms < 20000 && /noMemory64/.test(mem64.hints || ''), JSON.stringify(mem64));
+
+// 8. "Copy details" on the failed model writes a report with the browser's capabilities and the engine log.
+await page.evaluate(async () => {
+  const reg = await import('./src/models/registry.js');
+  window.Worker = class extends EventTarget { postMessage() {} terminate() {} constructor() { super(); setTimeout(() => this.onerror?.(new ErrorEvent('error', { message: 'RangeError: Out of memory' })), 50); } };
+  const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B'); m.gpu = false;
+  await reg.getEngine(m.ref).catch(() => {});
+  window.Worker = window.__RealWorker;
+});
+const qcard = page.locator('.mcard').filter({ hasText: 'Qwen3 0.6B' });
+await qcard.getByRole('button', { name: 'Copy details' }).click();
+let report = '';
+for (let i = 0; i < 20 && !report; i++) {
+  await page.waitForTimeout(300);
+  report = await page.evaluate(async () => { try { return await (await (await import('./src/core/vfs.js')).getFile('/logs/model-load.txt')).text(); } catch { return ''; } });
+}
+check('Copy details saves a report with capabilities and the engine log', /Shared memory with a 4096 MB maximum/.test(report) && /Memory64: true/.test(report) && /WebGPU:/.test(report) && /Engine log:/.test(report) && /Out of memory/.test(report), report.slice(0, 200));
+
+// 9. Cancel stops a load that is taking too long, without an error message.
+await page.evaluate(() => { window.Worker = class extends EventTarget { postMessage() {} terminate() {} }; globalThis.__aiaEngineStartLimit = 600000; });
+await qcard.getByRole('button', { name: 'Load' }).click();
+await page.getByRole('button', { name: 'Cancel' }).first().waitFor({ timeout: 10000 });
+await page.waitForTimeout(1500);
+await qcard.getByRole('button', { name: 'Cancel' }).click();
+await page.waitForTimeout(2000);
+const cancelled = await page.evaluate(async () => {
+  window.Worker = window.__RealWorker; delete globalThis.__aiaEngineStartLimit;
+  const st = (await import('./src/models/registry.js')).modelsStore.get().status;
+  return { state: st.state, text: st.text, cancelled: st.cancelled, toasts: [...document.querySelectorAll('.toast')].map(t => t.textContent) };
+});
+check('Cancel stops loading quietly', cancelled.cancelled && /Loading stopped/.test(cancelled.text) && !cancelled.toasts.some(t => /stopped/.test(t)), JSON.stringify(cancelled));
+
+// 10. The memory patch for Safari's engine build still applies to the bundled file.
+const patched = await page.evaluate(async () => {
+  const { patchCompat } = await import('./src/models/local/wllama.js');
+  const code = await (await fetch('./vendor/wllama/compat/wllama.js')).text();
+  return patchCompat(code).includes('for(const mx of [65536,32768,16384])');
+});
+check('Safari engine retries with a smaller memory reservation', patched);
+
+// 9b. The Safari engine logs the GPU memory it reserves and fills (what an iPhone runs out of on a big model).
+const gpuTrace = await page.evaluate(async () => {
+  const { GPU_TRACE, patchCompat } = await import('./src/models/local/wllama.js');
+  const lines = [], orig = console.log;
+  console.log = (...a) => { lines.push(a.join(' ')); };
+  try {
+    (0, eval)(GPU_TRACE);
+    (0, eval)(GPU_TRACE); // a second copy (pthread workers load the same code) must not double count
+    const dev = await (await navigator.gpu.requestAdapter()).requestDevice();
+    const small = dev.createBuffer({ size: 1024, usage: GPUBufferUsage.COPY_DST });
+    const big = dev.createBuffer({ size: 64 * 1048576, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    const big2 = dev.createBuffer({ size: 96 * 1048576, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    const data = new Uint8Array(32 * 1048576);
+    for (let i = 0; i < 5; i++) dev.queue.writeBuffer(i < 2 ? big : big2, 0, data);
+    await dev.queue.onSubmittedWorkDone();
+    small.destroy(); big.destroy(); big2.destroy(); dev.destroy();
+    await new Promise(r => setTimeout(r, 200)); // the device's lost promise
+  } finally { console.log = orig; }
+  // Inside a worker laid out like wllama's (engine code inside wModuleInit, msg posts to the page).
+  const code = `const msg = (data, transfer) => postMessage(data, transfer);
+function wModuleInit() { ${patchCompat('var Module = {};')}; return Module; }
+wModuleInit();
+(async () => { const dev = await (await navigator.gpu.requestAdapter()).requestDevice(); dev.createBuffer({ size: 32 * 1048576, usage: GPUBufferUsage.STORAGE }); postMessage({ done: 1 }); })();`;
+  const worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+  const fromWorker = await new Promise((res) => { const got = []; worker.onmessage = (e) => { if (e.data.done) res(got); else got.push(e.data); }; setTimeout(() => res(got), 15000); });
+  worker.terminate();
+  return { lines, prefixed: patchCompat('x').startsWith(GPU_TRACE), fromWorker };
+});
+check('the Safari engine says whether it got a GPU', JSON.stringify(gpuTrace.lines.slice(0, 2)) === JSON.stringify(['[aia] GPU adapter found', '[aia] GPU device ready']), JSON.stringify(gpuTrace.lines));
+check('…logs the GPU memory it reserves and uploads', gpuTrace.prefixed && JSON.stringify(gpuTrace.lines.slice(2, 5)) === JSON.stringify(['[aia] GPU buffer 67 MB, 67 MB so far', '[aia] GPU buffer 101 MB, 168 MB so far', '[aia] GPU upload 134 MB of 168 MB']), JSON.stringify(gpuTrace.lines));
+check('…and a GPU that goes away', gpuTrace.lines.length === 6 && /^\[aia\] GPU device lost: destroyed/.test(gpuTrace.lines[5]), JSON.stringify(gpuTrace.lines));
+check('…and in the engine worker those lines reach the app the way the engine log does', JSON.stringify(gpuTrace.fromWorker) === JSON.stringify(['[aia] GPU adapter found', '[aia] GPU device ready', '[aia] GPU buffer 34 MB, 34 MB so far'].map(t => ({ verb: 'console.log', args: [t] }))), JSON.stringify(gpuTrace.fromWorker));
+
+// 11. Engine updates reach phones that already cached the engine. A phone had the old (unpatched) vendor/wllama.mjs
+// in its engine cache, which was never refreshed. After an update, stale engine files are dropped and fetched anew.
+const cache = await page.evaluate(async () => {
+  const base = new URL('./', location.href).href;
+  const url = base + 'vendor/wllama.mjs';
+  const old = await caches.open('ai-agent-engines-v1');            // the old cache name
+  await old.put(url, new Response('// stale engine v1', { headers: { 'Content-Type': 'text/javascript' } }));
+  const cur = await caches.open('ai-agent-engines-v2');
+  await cur.put(url, new Response('// stale engine', { headers: { 'Content-Type': 'text/javascript', 'X-Aia-Hash': '0000000000000000' } }));
+  const good = base + 'vendor/wllama/compat/wllama.js';            // an up-to-date entry must be kept
+  await (await fetch(good)).text();
+  const goodBefore = (await cur.match(good))?.headers.get('X-Aia-Hash');
+  const reg = await navigator.serviceWorker.ready;
+  await new Promise((res) => { navigator.serviceWorker.addEventListener('message', function on(e) { if (e.data?.type === 'engines-pruned') { navigator.serviceWorker.removeEventListener('message', on); res(); } }); reg.active.postMessage({ type: 'prune-engines' }); });
+  const out = {
+    v1Gone: !(await caches.keys()).includes('ai-agent-engines-v1'),
+    staleGone: !(await cur.match(url)),
+    goodKept: !!goodBefore && (await cur.match(good))?.headers.get('X-Aia-Hash') === goodBefore,
+  };
+  const text = await (await fetch(url)).text();
+  const m = await (await fetch(base + 'asset-manifest.json', { cache: 'no-store' })).json();
+  out.fresh = text.includes('__wllamaNoMemory64');
+  out.recachedWithHash = (await cur.match(url))?.headers.get('X-Aia-Hash') === m.hashes['vendor/wllama.mjs'];
+  return out;
+});
+check('a stale cached engine is replaced after an update', cache.v1Gone && cache.staleGone && cache.fresh && cache.recachedWithHash, JSON.stringify(cache));
+check('up-to-date cached engine files are kept', cache.goodKept, JSON.stringify(cache));
+
+// 12. Safari's 32-bit engine can't read one GGUF over 4 GB ("size overflow"), so the app splits such a file once into
+// gguf-split parts. Here the limits are scaled down (split over 100 MB, ~120 MB parts) to do it with the 0.6B model.
+const splitCase = (cancelAt) => page.evaluate(async (cancelAt) => {
+  const validate = WebAssembly.validate;
+  WebAssembly.validate = (b) => (b && b.length === 13 && b[11] === 4) ? false : validate(b); // the iPhone: no Memory64
+  globalThis.__aiaSplitOver = 100e6; globalThis.__aiaSplitPart = 120e6;
+  const reg = await import('./src/models/registry.js');
+  const vfs = await import('./src/core/vfs.js');
+  await reg.refreshModels();
+  const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B'); m.gpu = true;
+  const dir = '/models/llm/' + m.id;
+  const texts = [];
+  const off = reg.modelsStore.subscribe(s => {
+    const t = s.status?.text; if (t && texts.at(-1) !== t) texts.push(t);
+    if (cancelAt && /Preparing this model/.test(t || '') && (s.status?.progress || 0) > 0.01 + 0.04 * cancelAt) reg.cancelLoad();
+  });
+  const out = {};
+  try {
+    const eng = await reg.getEngine(m.ref);
+    const c = await reg.chat(m.ref, { messages: [{ role: 'user', content: 'What is the capital of France? One word.' }], maxTokens: 12, temperature: 0, thinking: 'off' });
+    out.reply = c.content.map(b => b.text || '').join('');
+    out.compat = eng.loadLog.some(l => /compat\/wllama\.wasm/.test(l));
+    await reg.unloadLocal();
+  } catch (e) { out.err = e.message; out.cancelled = !!e.cancelled; }
+  off();
+  out.split = texts.some(t => /Preparing this model/.test(t));
+  out.files = (await vfs.list(dir)).map(f => f.name).filter(n => n.endsWith('.gguf')).sort();
+  out.manifest = (await vfs.readJSON(dir + '/manifest.json', {})).gguf?.files;
+  WebAssembly.validate = validate; delete globalThis.__aiaSplitOver; delete globalThis.__aiaSplitPart;
+  return out;
+}, cancelAt);
+const sc = await splitCase(0.3);
+check('stopping a split keeps the original file and leaves no parts', sc.cancelled && sc.files.length === 1 && !/-of-/.test(sc.files[0]) && sc.manifest?.length === 1, JSON.stringify(sc));
+const s1 = await splitCase(0);
+check('a big GGUF is split once into parts for the 32-bit engine', s1.split && s1.files.length >= 3 && s1.files.every(f => /-\d{5}-of-\d{5}\.gguf$/.test(f)) && JSON.stringify(s1.manifest) === JSON.stringify(s1.files), JSON.stringify(s1.files));
+check('…and the split model loads in that engine and answers', s1.compat && /paris/i.test(s1.reply || ''), s1.reply || s1.err);
+const s2 = await splitCase(0);
+check('…later loads use the parts without splitting again', !s2.split && /paris/i.test(s2.reply || ''), JSON.stringify({ split: s2.split, reply: s2.reply, err: s2.err }));
+
+// 13. A load that stops moving: a read storage never answers is started again from a fresh file, and meanwhile the
+// progress says how long it has waited (limits scaled down: show after 1 s, read again after 3 s).
+const slow = await page.evaluate(async () => {
+  const reg = await import('./src/models/registry.js');
+  await reg.refreshModels();
+  const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B'); m.gpu = false;
+  globalThis.__aiaStallShow = 1000; globalThis.__aiaReadRetry = 3000;
+  const ab = Blob.prototype.arrayBuffer;
+  let n = 0, hung = 0;
+  // The second big read while the weights are being read never answers.
+  Blob.prototype.arrayBuffer = function () { if (!hung && this.size > 1e6 && /^Loading model into memory/.test(reg.modelsStore.get().status?.text || '') && ++n === 2) { hung = this.size; return new Promise(() => {}); } return ab.call(this); };
+  const texts = [];
+  const off = reg.modelsStore.subscribe(s => { const t = s.status?.text; if (t && texts.at(-1) !== t) texts.push(t); });
+  const out = {};
+  try {
+    const eng = await reg.getEngine(m.ref);
+    out.retried = eng.loadLog.filter(l => /\[aia\] reading .* took over \d+ s; reading it again/.test(l));
+    const c = await reg.chat(m.ref, { messages: [{ role: 'user', content: 'Say hi' }], maxTokens: 8, temperature: 0, thinking: 'off' });
+    out.reply = c.content.map(b => b.text || '').join('');
+    await reg.unloadLocal();
+  } catch (e) { out.err = e.message; }
+  off(); Blob.prototype.arrayBuffer = ab; delete globalThis.__aiaStallShow; delete globalThis.__aiaReadRetry;
+  out.hung = hung; out.waiting = texts.filter(t => /^Loading model into memory… \d+% \(.*\) · waiting \d+ s$/.test(t));
+  return out;
+});
+check('a read that storage never answers is started again from a fresh file, and the load finishes', !slow.err && slow.hung > 0 && slow.retried?.length === 1 && slow.reply?.length > 0, JSON.stringify(slow));
+check('…and while it waits, the progress says for how long', slow.waiting?.length >= 1, JSON.stringify(slow.waiting));
+
+// 14. The GPU going away mid-load (iOS taking its memory back) stops the load with a message instead of leaving the
+// engine waiting forever, and doesn't retry on the CPU. The line is the one GPU_TRACE writes when the device is lost
+// (checked above with a real device); this test browser's Safari engine doesn't use WebGPU, so it is sent on cue.
+const lost = await page.evaluate(async () => {
+  const validate = WebAssembly.validate;
+  WebAssembly.validate = (b) => (b && b.length === 13 && b[11] === 4) ? false : validate(b);
+  globalThis.__aiaCompatPrelude = 'setTimeout(()=>{if(typeof msg=="function")msg({verb:"console.log",args:["[aia] GPU device lost: destroyed (Device was destroyed.)"]})},1000);';
+  const reg = await import('./src/models/registry.js');
+  const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B'); m.gpu = true;
+  const t0 = performance.now();
+  const out = {};
+  try { await reg.getEngine(m.ref); out.loaded = true; await reg.unloadLocal(); }
+  catch (e) { out.err = e.message; }
+  out.ms = Math.round(performance.now() - t0);
+  const st = reg.modelsStore.get().status;
+  out.attempts = (st?.log || []).filter(l => /^--- attempt/.test(l));
+  out.lostLine = (st?.log || []).find(l => /\[aia\] GPU device lost/.test(l)) || null;
+  out.endLine = (st?.log || []).find(l => /^--- (stopped|ended) at/.test(l)) || null;
+  WebAssembly.validate = validate; delete globalThis.__aiaCompatPrelude;
+  return out;
+});
+check('the GPU going away mid-load stops it with a clear message', /GPU stopped while loading it \(destroyed/.test(lost.err || '') && !!lost.lostLine, JSON.stringify(lost));
+check('…without retrying on the CPU', lost.attempts?.length === 1 && lost.attempts.every(l => /attempt: GPU/.test(l)), JSON.stringify(lost.attempts));
+check('…and the report says where it was and whether storage was answering', /^--- ended at \d+% \(.*\)\. (No read waiting for storage|Reads waiting for storage)/.test(lost.endLine || ''), lost.endLine);
+
+// 15. llama.cpp didn't get the GPU (seen on the iPhone: "CPU model buffer size = 2766 MiB", no layers offloaded, then
+// iOS closed the app while the weights were read into CPU memory). A model too big for the CPU here is stopped before
+// its weights are read, after one more try on the GPU. This test browser's Safari engine never gets a GPU device, so
+// that is the case here; the limit is scaled down below the 0.6B model's size.
+const nogpu = await page.evaluate(async () => {
+  const validate = WebAssembly.validate;
+  WebAssembly.validate = (b) => (b && b.length === 13 && b[11] === 4) ? false : validate(b);
+  globalThis.__aiaIosCpuLimit = 100e6;
+  const reg = await import('./src/models/registry.js');
+  const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B'); m.gpu = true;
+  const texts = [];
+  const off = reg.modelsStore.subscribe(s => { const t = s.status?.text; if (t && texts.at(-1) !== t) texts.push(t); });
+  const out = {};
+  try { await reg.getEngine(m.ref); out.loaded = true; await reg.unloadLocal(); }
+  catch (e) { out.err = e.message; }
+  off();
+  const log = reg.modelsStore.get().status?.log || [];
+  out.attempts = log.filter(l => /^--- attempt/.test(l));
+  out.maxPct = Math.max(0, ...texts.map(t => +(/Loading model into memory… (\d+)%/.exec(t)?.[1] ?? 0)));
+  out.retryShown = texts.some(t => /The GPU wasn't ready; trying again/.test(t));
+  out.gpuLines = log.filter(l => /\[aia\] GPU (adapter|device)/.test(l)).length;
+  out.untraced = log.some(l => /^--- attempt: GPU.*without the GPU trace ---$/.test(l));
+  out.hints = localStorage.getItem('aia.wllama.hints');
+  WebAssembly.validate = validate; delete globalThis.__aiaIosCpuLimit;
+  return out;
+});
+check("a model that would land wholly in CPU memory on the iPhone is stopped before its weights are read", /couldn't use the phone's GPU this time/.test(nogpu.err || '') && nogpu.maxPct < 50, JSON.stringify(nogpu));
+check('…after trying the GPU once more, and never on the CPU', nogpu.retryShown && nogpu.attempts.length >= 1 && nogpu.attempts.every(l => /attempt: GPU/.test(l)), JSON.stringify(nogpu));
+check('…and the log shows what the GPU did', nogpu.gpuLines >= 1, String(nogpu.gpuLines));
+check('…the second try runs without the GPU trace, and the trace stays on when that changes nothing', nogpu.untraced && !/noGpuTrace/.test(nogpu.hints || ''), JSON.stringify({ untraced: nogpu.untraced, hints: nogpu.hints }));
+// The crash report keeps the engine lines that tell the story (attempts, GPU, buffers), not just the last ones.
+const keyRep = await page.evaluate(async () => {
+  const reg = await import('./src/models/registry.js');
+  const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B');
+  const tail = Array.from({ length: 30 }, (_, i) => `2.0s [debug] print_info: token ${i}`);
+  localStorage.setItem('aia.loadingModel', JSON.stringify({ ref: m.ref, name: m.name, bytes: 4e8, t: Date.now(), at: 'Loading model into memory… 67% (1.96 GB of 2.91 GB)', key: ['--- attempt: GPU, default threads, 2.91 GB ---', '0.1s [info] [aia] GPU device request failed: test'], tail }));
+  await reg.checkLoadCrash(); await reg.refreshModels();
+  const text = await reg.loadReport(m.ref);
+  const mm = reg.manifestFor(m.ref);
+  const vfs = await import('./src/core/vfs.js');
+  const man = await vfs.readJSON(`${mm.dir}/manifest.json`);
+  delete man.loadCrashed; delete man.loadCrashes; delete man.lastCrash;
+  await vfs.writeJSON(`${mm.dir}/manifest.json`, man); await reg.refreshModels();
+  return text;
+});
+check('the crash report keeps the key engine lines', /Key engine lines:\n--- attempt: GPU.*\n.*GPU device request failed: test/.test(keyRep), keyRep.split('\n').slice(-8).join(' | '));
+
+const errs = logs.filter(l => /pageerror/.test(l));
+if (errs.length) console.log(errs.slice(0, 5).join('\n'));
+console.log(fails ? `${fails} failed` : 'all passed');
+await close(); stopServer();
+process.exit(fails ? 1 : 0);
