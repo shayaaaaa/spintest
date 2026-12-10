@@ -100,6 +100,13 @@ tolerant parser; cloud uses native tool APIs.
   once. No engine start within 45 s, or no progress past opening the model within 2 min, also fails it. Fallbacks:
   one thread, with no pthread workers (remembered in `aia.wllama.hints` once it works), then the CPU if the model fits.
   Cancel terminates the worker.
+- **Choosing the build:** wllama uses its main build (64-bit memory, JSPI) when it thinks both are supported, and its
+  compat build otherwise. Its Memory64 check only creates a `Memory({address:'i64'})`. Safari 27 accepts that, yet
+  can't compile Memory64 code, so iPhones got the main build and failed with "Memory64 is not enabled".
+  `build/vendor.mjs` patches the check to also `WebAssembly.validate` a minimal Memory64 module. As a safety net, an
+  engine abort that mentions Memory64 sets `globalThis.__wllamaNoMemory64` (remembered in `aia.wllama.hints`) and
+  retries with the compat build. Engine aborts ("Aborted(…)") fail the attempt at once instead of waiting for the
+  watchdog.
 - **Safari's compat build** reserves shared WebAssembly memory with a 4 GB maximum. `patchCompat` rewrites the glue to
   fall back to 2 GB, then 1 GB, if that reservation fails.
 - **Copy details** (model card, after a failed or stopped load): `registry.loadReport` combines the model, what the

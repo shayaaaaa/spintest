@@ -40,7 +40,9 @@ export function patchCompat(code) { return code.includes(MEM_FROM) ? code.replac
 // What this browser offers the engine; included in the "Copy details" report.
 export async function engineReport() {
   const out = [`Browser: ${navigator.userAgent}`];
-  out.push(`Cross-origin isolated: ${!!self.crossOriginIsolated} · CPU threads: ${navigator.hardwareConcurrency || '?'} · JSPI: ${!!WebAssembly.Suspending} · build: ${WebAssembly.Suspending ? 'main' : 'compat'}`);
+  const mem64 = WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 5, 3, 1, 4, 1]));
+  const main = !!WebAssembly.Suspending && mem64 && !globalThis.__wllamaNoMemory64;
+  out.push(`Cross-origin isolated: ${!!self.crossOriginIsolated} · CPU threads: ${navigator.hardwareConcurrency || '?'} · JSPI: ${!!WebAssembly.Suspending} · Memory64: ${mem64} · engine build: ${main ? 'main' : 'compat (Safari)'}`);
   for (const mx of [65536, 32768, 16384]) {
     try { new WebAssembly.Memory({ initial: 16, maximum: mx, shared: true }); out.push(`Shared memory with a ${mx / 16} MB maximum: ok`); break; }
     catch (e) { out.push(`Shared memory with a ${mx / 16} MB maximum: ${e.message}`); }
@@ -148,17 +150,21 @@ export class WllamaEngine {
         return Blob.prototype.slice.call(f, a, b, c);
       };
     }
-    const log = [];        // whole load, every attempt: goes into the "Copy details" report
+    const log = this.loadLog = [];   // whole load, every attempt: goes into the "Copy details" report
     let cur = [];          // this attempt only: used to detect and explain a failure
     const devices = new Set();
+    let onFatal = null;    // set per attempt: the engine aborted (e.g. its WebAssembly didn't compile)
     const sink = (lvl, line) => {
       activity = Date.now();
+      if (/^Aborted\(|failed to asynchronously prepare wasm/.test(line)) onFatal?.(line.replace(/^Aborted\((.*)\)$/, '$1'));
       const dev = /assigned to device (\S+)/.exec(line);
       if (dev) { if (devices.has(dev[1])) return; devices.add(dev[1]); line = `load_tensors: layers assigned to device ${dev[1]}`; }
       else if (/llama_model_loader: - kv|control token|load:\s+-|is not marked as EOG/.test(line)) return;
+      if (finished && lvl !== 'warn' && lvl !== 'error') return;
       const entry = `${((Date.now() - t0) / 1000).toFixed(1)}s [${lvl}] ${line.slice(0, 300)}`;
       log.push(entry); cur.push(entry);
-      if (log.length > 400) log.splice(0, 100);
+      // Keep the start (how the engine started) and the most recent lines.
+      if (log.length > 400) log.splice(150, 51, '… earlier lines skipped …');
       const st = STAGES.find(([re]) => re.test(line));
       if (st && st !== stage && STAGES.indexOf(st) >= STAGES.indexOf(stage)) { stage = st; stageAt = Date.now(); show(true); }
     };
@@ -169,7 +175,8 @@ export class WllamaEngine {
       let crashed = null, fail;
       const failed = new Promise((_, rej) => { fail = rej; });
       const stop = (message, extra) => fail(Object.assign(new Error(message), extra));
-      this.w = await createWllama(sink, { onCrash: (msg) => { crashed = msg; stop(msg, { stage: 'engine' }); } });
+      onFatal = (msg) => { crashed ||= msg.replace(/^failed to asynchronously prepare wasm: /, ''); stop(crashed, { stage: 'engine' }); };
+      this.w = await createWllama(sink, { onCrash: (msg) => onFatal(msg) });
       this.kick = () => stop('Loading stopped.', { cancelled: true });
       // Watchdog: the engine must start, then reach the weights, within a reasonable time; after that the load can
       // take as long as the phone needs (with visible progress and a Cancel button).
@@ -181,14 +188,14 @@ export class WllamaEngine {
         if (!engineUp && now - t1 > (globalThis.__aiaEngineStartLimit || ENGINE_START_LIMIT)) stop('The model engine did not start.', { stage: 'engine' });
         else if (stage?.[2] === 'open' && read <= 4e6 && now - stageAt > OPEN_LIMIT && now - activity > 30e3) stop(gpuLayers ? 'Setting up the GPU did not finish.' : 'Opening the model did not finish.', { stage: 'open' });
       }, 1000);
-      const params = { n_ctx: nCtx || this.m.context || 4096, jinja: true, embeddings, n_gpu_layers: gpuLayers, warmup: false, log_level: 1 };
+      const params = { n_ctx: nCtx || this.m.context || 4096, jinja: true, embeddings, n_gpu_layers: gpuLayers, warmup: false, log_level: 2 };
       if (threads) params.n_threads = threads;
       if (this.m.adapter) params.lora_adapters = [{ path: this.m.adapter, scale: 1 }];
       log.push(`--- attempt: ${gpuLayers ? 'GPU' : 'CPU'}, ${threads === 1 ? 'one thread' : 'default threads'}, ${gb(bytes)} ---`);
       let err = null;
       try { await Promise.race([this.w.loadModel(files, params), failed]); }
       catch (e) { err = e; }
-      finally { clearInterval(tick); this.kick = null; }
+      finally { clearInterval(tick); this.kick = null; onFatal = null; }
       if (!err && this.cancelled) err = Object.assign(new Error('Loading stopped.'), { cancelled: true });
       if (!err && (/failed to load model|error loading model|unable to allocate|insufficient memory|failed to allocate/i.test(cur.join('\n')) || !this.w.isModelLoaded?.())) err = Object.assign(new Error(''), { stage: 'load' });
       if (!err) return;
@@ -209,10 +216,17 @@ export class WllamaEngine {
     if (!gpu && bytes > CPU_MODEL_LIMIT) throw new Error(`${name} (${gb(bytes)}) needs the GPU, which isn't available here, and is too big for the browser's CPU memory (about 4 GB). Pick a smaller version.`);
     let layers = gpu ? (this.m.gpuLayers ?? 99999) : 0;
     let threads = hints().singleThread ? 1 : undefined;
+    if (hints().noMemory64) globalThis.__wllamaNoMemory64 = true;
     for (;;) {
       try { await attempt(layers, threads); break; }
       catch (e) {
         if (e.cancelled) throw e;
+        // This browser can't compile the 64-bit engine (Safari): use the compat build, and remember that.
+        if (e.stage === 'engine' && /Memory64/i.test(e.message) && !globalThis.__wllamaNoMemory64) {
+          globalThis.__wllamaNoMemory64 = true; setHint('noMemory64', true);
+          onProgress?.({ text: 'Switching to the Safari version of the engine…', progress: 0.05 });
+          continue;
+        }
         // The multi-threaded engine needs extra workers; if it didn't start, try without them (and remember that).
         if (e.stage === 'engine' && threads !== 1) {
           threads = 1;

@@ -145,6 +145,52 @@ const once = await engineCase('hang-once');
 check('if only the multi-threaded engine fails, one thread works and is remembered', !once.err && /singleThread/.test(once.hints || ''), once.err || once.hints);
 await page.evaluate(() => localStorage.removeItem('aia.wllama.hints'));
 
+// 7b. The iPhone's Safari: JSPI yes, Memory64 no (but it accepts a Memory({address:'i64'}) object). The engine must
+// pick its compat build instead of the 64-bit one Safari can't compile.
+const iphone = await page.evaluate(async () => {
+  const validate = WebAssembly.validate;
+  WebAssembly.validate = (b) => (b && b.length === 13 && b[11] === 4) ? false : validate(b);
+  const reg = await import('./src/models/registry.js');
+  const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B'); m.gpu = true;
+  let out = {};
+  try {
+    const eng = await reg.getEngine(m.ref);
+    const r = await reg.chat(m.ref, { messages: [{ role: 'user', content: 'Say hi' }], maxTokens: 8, temperature: 0, thinking: 'off' });
+    out = { compat: eng.loadLog.some(l => /compat\/wllama\.wasm/.test(l)), reply: r.content.map(b => b.text || '').join('') };
+  } catch (e) { out = { err: e.message }; }
+  await reg.unloadLocal();
+  WebAssembly.validate = validate;
+  return out;
+});
+check('Safari without Memory64 gets the compat engine and it answers', iphone.compat && iphone.reply?.length > 0, JSON.stringify(iphone));
+
+// 7c. If the 64-bit engine still fails to compile ("Memory64 is not enabled"), switch builds at once and remember it.
+const mem64 = await page.evaluate(async () => {
+  const RealWorker = window.__RealWorker ||= Worker;
+  let made = 0;
+  window.Worker = class extends EventTarget {
+    constructor(url, opts) {
+      if (made++ > 0) return new RealWorker(url, opts);
+      super();
+      setTimeout(() => this.onmessage?.({ data: { verb: 'console.log', args: ["Aborted(CompileError: WebAssembly.Module doesn't parse at byte 4853: Memory64 is not enabled)"] } }), 50);
+    }
+    postMessage() {} terminate() {}
+  };
+  localStorage.removeItem('aia.wllama.hints');
+  const reg = await import('./src/models/registry.js');
+  const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B'); m.gpu = false;
+  const t0 = performance.now();
+  let out = {};
+  try { const eng = await reg.getEngine(m.ref); out = { ok: true, compat: eng.loadLog.some(l => /compat\/wllama\.wasm/.test(l)) }; }
+  catch (e) { out = { err: e.message }; }
+  out.ms = Math.round(performance.now() - t0);
+  out.hints = localStorage.getItem('aia.wllama.hints');
+  await reg.unloadLocal();
+  window.Worker = RealWorker; delete globalThis.__wllamaNoMemory64; localStorage.removeItem('aia.wllama.hints');
+  return out;
+});
+check('a Memory64 compile error switches to the compat engine at once', mem64.ok && mem64.compat && mem64.ms < 20000 && /noMemory64/.test(mem64.hints || ''), JSON.stringify(mem64));
+
 // 8. "Copy details" on the failed model writes a report with the browser's capabilities and the engine log.
 await page.evaluate(async () => {
   const reg = await import('./src/models/registry.js');
@@ -160,7 +206,7 @@ for (let i = 0; i < 20 && !report; i++) {
   await page.waitForTimeout(300);
   report = await page.evaluate(async () => { try { return await (await (await import('./src/core/vfs.js')).getFile('/logs/model-load.txt')).text(); } catch { return ''; } });
 }
-check('Copy details saves a report with capabilities and the engine log', /Shared memory with a 4096 MB maximum/.test(report) && /WebGPU:/.test(report) && /Engine log:/.test(report) && /Out of memory/.test(report), report.slice(0, 200));
+check('Copy details saves a report with capabilities and the engine log', /Shared memory with a 4096 MB maximum/.test(report) && /Memory64: true/.test(report) && /WebGPU:/.test(report) && /Engine log:/.test(report) && /Out of memory/.test(report), report.slice(0, 200));
 
 // 9. Cancel stops a load that is taking too long, without an error message.
 await page.evaluate(() => { window.Worker = class extends EventTarget { postMessage() {} terminate() {} }; globalThis.__aiaEngineStartLimit = 600000; });
