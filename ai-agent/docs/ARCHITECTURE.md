@@ -103,6 +103,13 @@ cached at the current hash, so after an update it re-fetches just the changed fi
   whole into WebAssembly memory.
 - **Where the weights go:** on the GPU they live in WebGPU buffers. Without a usable GPU device they all go on the
   CPU side, which WebAssembly caps at 4 GB, so files over ~3.2 GB never retry on the CPU.
+- **When iOS closes the app mid-load:** `registry.getEngine` keeps a marker in `localStorage` (`aia.loadingModel`)
+  while a model loads, rewritten at most once a second (and at every stage change) with the progress text and the
+  last 25 engine log lines. `pagehide` clears it, so only a kill leaves it behind. On the next launch
+  `checkLoadCrash` moves it into the model's manifest (`loadCrashed`, `loadCrashes`, `lastCrash: {at, tail}`) and the
+  notice says where it stopped ("at 62% of reading it into memory (3.45 GB of 5.56 GB)", or "at 40% of preparing it
+  for this phone" for the one-time split). A flagged model is never loaded by a background caller (chat, code
+  completion): only after Load → "Try anyway" (`allowLoadAfterCrash`). A successful load clears the flags.
 - **Engine start-up watchdog:** wllama only logs a crash of its worker (for example a failed shared-memory
   reservation or a pthread worker that never starts), so a load could wait forever at 0%. `WllamaEngine.load`
   follows the stages in wllama's and llama.cpp's log ("Starting the model engine…", "Opening the model…",

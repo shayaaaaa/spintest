@@ -84,7 +84,9 @@ async function boot() {
   import('./models/registry.js').then(r => r.checkLoadCrash()).then(async (c) => {
     if (!c) return;
     const { toast } = await import('./ui/kit.js');
-    toast(`The app was closed while loading ${c.name}, most likely because it needs more memory than iOS gives a web app. Try a smaller version of this model (a 4B model, or a 3-bit file).`, 'warn', 12000);
+    const times = c.count > 1 ? ` This has happened ${c.count} times.` : '';
+    if (c.preparing) return toast(`The app was closed while preparing ${c.name} for this phone, ${c.where.replace(/ of preparing it for this phone$/, '')}. That step shouldn't need much memory: please tap Copy details on it in Studio → Models and send the report.${times}`, 'warn', 14000);
+    toast(`The app was closed while loading ${c.name}${c.where ? ', ' + c.where : ''}. It most likely needs more memory than iOS gives a web app.${times} Try a smaller version of this model (a 4B model, or a 3-bit file). Copy details on it in Studio → Models has more.`, 'warn', 14000);
   }).catch(() => {});
   setTimeout(async () => {
     try {

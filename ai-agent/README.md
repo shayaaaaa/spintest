@@ -42,12 +42,14 @@ panes and a single pane.
 
 **Model size on iPhone.** iOS lets one web app use roughly half the phone's memory. Studio rates each model
 (*Runs great* … *Probably too big*) and asks before loading one that's likely too big. GGUF models up to about 3 GB
-run anywhere. Bigger ones need the GPU (the browser's CPU side tops out at 4 GB), and a 9B model at 4 bits is
-right at the limit: prefer a 4B model or a 3-bit file. On iPhone, a GGUF file over 4 GB is rewritten once, the first time you load it, into ~1 GB parts that Safari's
-version of llama.cpp can read. This takes a few minutes and briefly needs that much free space. While a model loads,
-the bar shows how much of it has been
-read. If loading fails you get a plain explanation. If iOS closes the app mid-load, the next launch tells you and
-marks that model.
+run anywhere. Bigger ones need the GPU (the browser's CPU side tops out at 4 GB), and a 9B model at 4 bits (5–6 GB)
+is more than iOS gives a web app: pick a 4B model such as **Qwen3.5 4B** (2.7 GB) or Qwen3 4B Instruct. On iPhone, a
+GGUF file over 4 GB is rewritten once, the first time you load it, into ~1 GB parts that Safari's version of
+llama.cpp can read. This takes a few minutes and briefly needs that much free space. While a model loads, the bar
+shows how much of it has been read. If loading fails you get a plain explanation. If iOS closes the app mid-load, the
+next launch says where the load had got to (for example "at 62% of reading it into memory") and marks the model with
+how often it happened. Such a model is then only loaded when you tap Load and confirm, never by chat or code
+completion in the background, and **Copy details** on it includes the engine's last lines before the crash.
 
 Everything is stored on the phone in the app's private storage (OPFS) under the **Hub** folder. Back it up from
 Settings → Storage & offline → Export Hub (a .zip without API keys) and restore it with Import.

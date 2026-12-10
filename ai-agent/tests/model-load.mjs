@@ -18,14 +18,20 @@ const good = await page.evaluate(async () => {
   const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B');
   m.gpu = false; // CPU path in this test browser
   const texts = [];
-  const off = reg.modelsStore.subscribe(s => { const t = s.status?.text; if (t && texts.at(-1) !== t) texts.push(t); });
+  let seenMarker = null; // what the app would report if iOS closed it right now
+  const off = reg.modelsStore.subscribe(s => {
+    const t = s.status?.text; if (t && texts.at(-1) !== t) texts.push(t);
+    const mk = JSON.parse(localStorage.getItem('aia.loadingModel') || 'null');
+    if (/Loading model into memory/.test(mk?.at || '')) seenMarker = mk;
+  });
   await reg.getEngine(m.ref);
   off();
   const r = await reg.chat(m.ref, { messages: [{ role: 'user', content: 'Say hi' }], maxTokens: 8, temperature: 0, thinking: 'off' });
   await reg.unloadLocal();
   const pcts = texts.map(t => +(/(\d+)%/.exec(t)?.[1] ?? -1)).filter(x => x >= 0);
-  return { pcts, state: reg.modelsStore.get().status?.state, reply: r.content.map(b => b.text || '').join(''), marker: localStorage.getItem('aia.loadingModel') };
+  return { pcts, state: reg.modelsStore.get().status?.state, reply: r.content.map(b => b.text || '').join(''), marker: localStorage.getItem('aia.loadingModel'), seenMarker };
 });
+check('while loading, the app records how far it got (for the notice after a crash)', /^Loading model into memory… \d+% \(/.test(good.seenMarker?.at || '') && Array.isArray(good.seenMarker?.tail) && good.seenMarker.tail.length > 0, JSON.stringify(good.seenMarker)?.slice(0, 200));
 check('loading shows real progress through the file', good.pcts.length >= 3 && good.pcts.at(-1) >= 90 && good.pcts.every((p, i) => i === 0 || p >= good.pcts[i - 1]), JSON.stringify(good.pcts));
 check('small model loads and answers', good.reply.length > 0, good.reply);
 check('no crash marker left after a normal load', good.marker === null);
@@ -51,7 +57,7 @@ check('a failed load is reported as a clear error', /incomplete or damaged/.test
 check('a failed load never shows "Ready"', !bad.sawReady);
 
 // 3. iOS closed the app mid-load: on the next launch the app says why and marks the model.
-await page.evaluate((ref) => localStorage.setItem('aia.loadingModel', JSON.stringify({ ref, name: 'Broken model', bytes: 6e9, t: Date.now() })), bad.ref);
+await page.evaluate((ref) => localStorage.setItem('aia.loadingModel', JSON.stringify({ ref, name: 'Broken model', bytes: 6e9, t: Date.now(), at: 'Loading model into memory… 62% (3.45 GB of 5.56 GB)', tail: ['load_tensors: layers assigned to device WebGPU', 'last engine line'] })), bad.ref);
 const toasts = [];
 await page.exposeFunction('seenToast', (t) => toasts.push(t));
 await page.reload();
@@ -61,10 +67,14 @@ await page.waitForTimeout(4000);
 const crash = await page.evaluate(async (ref) => {
   const reg = await import('./src/models/registry.js');
   await reg.refreshModels();
-  return { flagged: !!reg.manifestFor(ref)?.loadCrashed, risk: await reg.loadRisk(ref), marker: localStorage.getItem('aia.loadingModel') };
+  let auto = null;
+  try { await reg.chat(ref, { messages: [{ role: 'user', content: 'hi' }], maxTokens: 4 }); } catch (e) { auto = e.message; }
+  return { flagged: !!reg.manifestFor(ref)?.loadCrashed, risk: await reg.loadRisk(ref), marker: localStorage.getItem('aia.loadingModel'), report: await reg.loadReport(ref), auto, state: reg.modelsStore.get().status?.state };
 }, bad.ref);
-check('next launch explains the app was closed while loading', toasts.some(t => /closed while loading Broken model/.test(t)), JSON.stringify(toasts));
-check('the model is marked and the marker cleared', crash.flagged && crash.risk?.crashed && crash.marker === null);
+check('next launch explains the app was closed while loading', toasts.some(t => /closed while loading Broken model, at 62% of reading it into memory \(3\.45 GB of 5\.56 GB\)/.test(t)), JSON.stringify(toasts));
+check('the model is marked and the marker cleared', crash.flagged && crash.risk?.crashed && crash.risk.crashes === 1 && crash.marker === null);
+check('Copy details tells where it crashed, with the last engine lines', /Last crash: iOS closed the app at 62% of reading it into memory/.test(crash.report) && /last engine line/.test(crash.report), crash.report.split('\n').slice(-6).join(' | '));
+check('chat or completion never loads a model that closed the app', /isn't loaded automatically/.test(crash.auto || '') && crash.state !== 'loading', crash.auto);
 
 // 4. Loading it again asks first (Models → Load), and Cancel doesn't load.
 await page.evaluate(async () => { const { showTab } = await import('./src/ui/layout.js'); showTab('studio'); });
@@ -77,8 +87,10 @@ const dialog = await page.locator('.sheet').last().textContent().catch(() => '')
 await page.getByRole('button', { name: 'Cancel' }).last().click();
 await page.waitForTimeout(800);
 const afterCancel = await page.evaluate(async () => (await import('./src/models/registry.js')).modelsStore.get().status?.state);
+const copyBtn = await card.getByRole('button', { name: 'Copy details' }).count();
 check('model card shows it closed the app last time', /closed the app last time/.test(tag), tag);
-check('Load asks before trying again', /closed the app last time/.test(dialog) && /Try anyway/.test(dialog), dialog.slice(0, 160));
+check('model card offers Copy details after a crash', copyBtn === 1, copyBtn);
+check('Load asks before trying again and says where it stopped', /closed the app last time/.test(dialog) && /Try anyway/.test(dialog) && /close the app at 62% of reading it into memory/.test(dialog), dialog.slice(0, 220));
 check('Cancel does not load', afterCancel !== 'loading', afterCancel);
 
 // 5. "Load anyway" really loads (it used to act like Cancel). The broken file then fails with its clear error.
@@ -91,6 +103,26 @@ for (let i = 0; i < 60 && !tried; i++) {
   tried = await page.evaluate(() => [...document.querySelectorAll('.toast')].map(t => t.textContent).find(t => /could not be loaded/.test(t)) || null);
 }
 check('"Load anyway" starts loading', !!tried, tried);
+
+// 5b. A second crash (this one while splitting) is counted: the card and the warning say so.
+const twice = await page.evaluate(async (ref) => {
+  const reg = await import('./src/models/registry.js');
+  const vfs = await import('./src/core/vfs.js');
+  const dir = reg.manifestFor(ref).dir;
+  await vfs.write(`${dir}/broken-00001-of-00003.gguf`, new Uint8Array(1000)); // a part written before the crash
+  localStorage.setItem('aia.loadingModel', JSON.stringify({ ref, name: 'Broken model', bytes: 6e9, t: Date.now(), at: 'Preparing this model for this phone (one time, a few minutes)… 40%' }));
+  const c = await reg.checkLoadCrash();
+  return { c, risk: await reg.loadRisk(ref), files: (await vfs.list(dir)).map(f => f.name).sort() };
+}, bad.ref);
+await page.waitForTimeout(500);
+const tag2 = await card.locator('.tag.err').textContent().catch(() => '');
+await card.getByRole('button', { name: 'Load' }).click();
+await page.waitForTimeout(600);
+const dialog2 = await page.locator('.sheet').last().textContent().catch(() => '');
+await page.getByRole('button', { name: 'Cancel' }).last().click();
+check('a second crash is counted, with where it happened', twice.c?.count === 2 && twice.c.preparing && twice.risk?.crashes === 2 && /^at 40% of preparing it for this phone$/.test(twice.risk.crashWhere), JSON.stringify(twice));
+check('parts left by a split that was cut off are removed', JSON.stringify(twice.files) === '["broken.gguf","manifest.json"]', JSON.stringify(twice.files));
+check('card and warning say how many times it closed the app', /closed the app 2 times/.test(tag2) && /closed the app 2 times/.test(dialog2) && /very likely close it again/.test(dialog2), tag2 + ' | ' + dialog2.slice(0, 200));
 
 // 6. The other dialogs return what was picked: OK → true, typed text → the text.
 const dlg = await page.evaluate(async () => {
