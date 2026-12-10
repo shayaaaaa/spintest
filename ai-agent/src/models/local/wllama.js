@@ -41,7 +41,7 @@ const MEM_TO = 'wasmMemory=(()=>{for(const mx of [65536,32768,16384]){try{return
 // worker, lines go out like the engine's own output (wllama's msg → 'console.log' → the app's log).
 export const GPU_TRACE = `(()=>{try{if(typeof GPUDevice=="undefined"||GPUDevice.prototype.__aia)return;GPUDevice.prototype.__aia=1;
 const say=t=>{try{if(typeof msg=="function")return msg({verb:"console.log",args:[t]})}catch(e){}console.log(t)};
-const MB=x=>Math.round(x/1048576)+" MB";let tot=0,up=0,said=0;
+const MB=x=>Math.round(x/1e6)+" MB";let tot=0,up=0,said=0;
 const cb=GPUDevice.prototype.createBuffer;GPUDevice.prototype.createBuffer=function(d){if(d&&d.size>=16777216){tot+=d.size;say("[aia] GPU buffer "+MB(d.size)+", "+MB(tot)+" so far")}return cb.call(this,d)};
 const wb=GPUQueue.prototype.writeBuffer;GPUQueue.prototype.writeBuffer=function(b,o,data,dOff,size){const n=size!=null?size*(data.BYTES_PER_ELEMENT||1):(data.byteLength||0)-(dOff||0)*(data.BYTES_PER_ELEMENT||1);up+=n;if(up-said>=134217728){said=up;say("[aia] GPU upload "+MB(up)+" of "+MB(tot))}return wb.apply(this,arguments)}
 }catch(e){}})();
@@ -233,7 +233,7 @@ export class WllamaEngine {
       // Keep the start (how the engine started) and the most recent lines.
       if (log.length > 400) log.splice(150, 51, '… earlier lines skipped …');
       const g = /^\[aia\] GPU buffer .*, (\d+) MB so far/.exec(line);
-      if (g) gpuReserved = +g[1] * 1048576;
+      if (g) gpuReserved = +g[1] * 1e6;
       if (/model buffer size/.test(line)) buffersListed = true;
       const st = STAGES.find(([re]) => re.test(line));
       if (st && st !== stage && STAGES.indexOf(st) >= STAGES.indexOf(stage)) { stage = st; stageAt = Date.now(); if (st[2] === 'reserve') readAtReserve = read; show(true); }

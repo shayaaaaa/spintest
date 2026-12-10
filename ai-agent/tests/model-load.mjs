@@ -307,8 +307,8 @@ wModuleInit();
   worker.terminate();
   return { lines, prefixed: patchCompat('x').startsWith(GPU_TRACE), fromWorker };
 });
-check('the Safari engine logs the GPU memory it reserves and uploads', gpuTrace.prefixed && JSON.stringify(gpuTrace.lines) === JSON.stringify(['[aia] GPU buffer 64 MB, 64 MB so far', '[aia] GPU buffer 96 MB, 160 MB so far', '[aia] GPU upload 128 MB of 160 MB']), JSON.stringify(gpuTrace.lines));
-check('…and in the engine worker those lines reach the app the way the engine log does', JSON.stringify(gpuTrace.fromWorker) === JSON.stringify([{ verb: 'console.log', args: ['[aia] GPU buffer 32 MB, 32 MB so far'] }]), JSON.stringify(gpuTrace.fromWorker));
+check('the Safari engine logs the GPU memory it reserves and uploads', gpuTrace.prefixed && JSON.stringify(gpuTrace.lines) === JSON.stringify(['[aia] GPU buffer 67 MB, 67 MB so far', '[aia] GPU buffer 101 MB, 168 MB so far', '[aia] GPU upload 134 MB of 168 MB']), JSON.stringify(gpuTrace.lines));
+check('…and in the engine worker those lines reach the app the way the engine log does', JSON.stringify(gpuTrace.fromWorker) === JSON.stringify([{ verb: 'console.log', args: ['[aia] GPU buffer 34 MB, 34 MB so far'] }]), JSON.stringify(gpuTrace.fromWorker));
 
 // 11. Engine updates reach phones that already cached the engine. A phone had the old (unpatched) vendor/wllama.mjs
 // in its engine cache, which was never refreshed. After an update, stale engine files are dropped and fetched anew.

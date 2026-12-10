@@ -7,7 +7,7 @@ import { bus } from '../../core/bus.js';
 import { Seg, Progress, toast, confirmDialog, openMenu, Banner, openSheet, Empty } from '../kit.js';
 import { downloads, pause, resume, cancel, restorePending } from '../../models/downloader.js';
 import { modelsStore, refreshModels, installGGUF, installMLC, installONNX, installSafetensors, deleteModel, engineLabel, unloadLocal, getEngine, cancelLoad, loadReport } from '../../models/registry.js';
-import { GGUF_CATALOG, ONNX_CATALOG, TRAIN_CATALOG, memNeedGB, fitRating } from '../../models/catalog.js';
+import { GGUF_CATALOG, ONNX_CATALOG, TRAIN_CATALOG, memNeedGB, fitRating, quantOf, quantLabel } from '../../models/catalog.js';
 import { searchModels, listFiles } from '../../models/hf.js';
 import { fmtBytes, fmtDuration } from '../../core/util.js';
 import { settings, setSetting } from '../../core/settings.js';
@@ -44,7 +44,7 @@ function LocalModels() {
     const isLLM = m.kind === 'llm' && m.status === 'ready' && m.engine !== 'forge' || (m.engine === 'forge' && m.status === 'ready');
     return html`<div class="mcard"><div class="mi"><${Icon} name=${{ llm: 'cpu', vision: 'image', speech: 'mic', tts: 'speaker', embeddings: 'database', adapters: 'layers' }[m.kind] || 'cpu'} /></div>
       <div class="grow" style="min-width:0"><div class="mt">${m.name || m.id}<span class="tag">${engineLabel(m.engine)}</span>${m.status !== 'ready' ? html`<span class="tag warn">${m.status}</span>` : ''}${loaded === m.ref ? html`<span class="tag ok">loaded</span>` : ''}${usedAs.map(u => html`<span class="tag accent">${u}</span>`)}${m.trainable ? html`<span class="tag">trainable</span>` : ''}${m.loadCrashed ? html`<span class="tag err">${m.loadCrashes > 1 ? `closed the app ${m.loadCrashes} times` : 'closed the app last time'}</span>` : ''}</div>
-        <div class="ms">${m.kind}${m.params ? ' · ' + m.params : ''}${m.bytes ? ' · ' + fmtBytes(m.bytes) : ''}${m.source?.repo ? ' · ' + m.source.repo : ''}</div>
+        <div class="ms">${m.kind}${m.params ? ' · ' + m.params : ''}${m.bytes ? ' · ' + fmtBytes(m.bytes) : ''}${quantNote(m)}${m.source?.repo ? ' · ' + m.source.repo : ''}</div>
         ${status?.ref === m.ref && status.state === 'loading' && html`<div style="margin-top:8px"><${Progress} value=${status.progress || 0} indet=${!status.progress} /><div class="small dim" style="margin-top:4px">${status.text}</div></div>`}
         ${status?.ref === m.ref && status.state === 'error' && html`<div class="small ${status.cancelled ? 'dim' : 'err'}" style="margin-top:6px">${status.text}</div>`}
         <div class="acts">
@@ -58,6 +58,13 @@ function LocalModels() {
           <button class="btn sm danger" onClick=${async () => { if (await confirmDialog({ title: `Delete ${m.name || m.id}?`, message: `Frees ${fmtBytes(m.bytes || 0)}. You can download it again later.`, ok: 'Delete', danger: true })) { await deleteModel(m.ref); toast('Deleted'); } }}><${Icon} name="trash" /></button>
         </div></div></div>`;
   })}`;
+}
+
+// " · Q4_K_M (4-bit)" for a GGUF model whose name doesn't already say it.
+function quantNote(m) {
+  if (m.engine !== 'gguf') return '';
+  const file = m.gguf?.splitFrom || m.gguf?.files?.[0], q = quantOf(file);
+  return q && !String(m.name || '').toUpperCase().includes(q.name) ? ' · ' + quantLabel(file) : '';
 }
 
 // Copies the load report (and saves it to the Hub, so it can also be shared as a file from there).
@@ -91,8 +98,8 @@ function Catalog() {
     <div style="margin-top:10px">
     ${tab === 'recommended' && GGUF_CATALOG.map(m => html`<div class="mcard"><div class="mi"><${Icon} name=${m.tags.includes('vision') ? 'image' : m.tags.includes('code') ? 'code' : 'cpu'} /></div><div class="grow">
       <div class="mt">${m.name}<${FitTag} sizeGB=${m.sizeGB} context=${m.context} params=${m.params} />${m.tags.includes('recommended') ? html`<span class="tag accent">Start here</span>` : ''}</div>
-      <div class="ms">${m.sizeGB} GB · ${m.params} · llama.cpp (GGUF)</div><div class="mb">${m.blurb}</div>
-      <div class="acts">${dlBtn(() => installGGUF(m), have(x => x.source?.repo === m.repo && (x.gguf?.files?.includes(m.file) || x.gguf?.splitFrom === m.file.split('/').pop())))}</div></div></div>`)}
+      <div class="ms">${m.sizeGB} GB · ${m.params} · ${quantLabel(m.file)} · llama.cpp (GGUF)</div><div class="mb">${m.blurb}</div>
+      <div class="acts">${dlBtn(() => installGGUF(m), have(x => x.source?.repo === m.repo && (x.gguf?.files?.includes(m.file) || x.gguf?.splitFrom === m.file.split('/').pop())))}<button class="btn sm" onClick=${() => openRepo(m.repo, 'gguf')}><${Icon} name="layers" />Other sizes</button></div></div></div>`)}
     ${tab === 'voice' && ONNX_CATALOG.map(m => html`<div class="mcard"><div class="mi"><${Icon} name=${{ speech: 'mic', tts: 'speaker', embeddings: 'database', vision: 'image', llm: 'cpu' }[m.kind]} /></div><div class="grow">
       <div class="mt">${m.name}<span class="tag">${m.kind}</span></div><div class="ms">${m.sizeGB < 1 ? Math.round(m.sizeGB * 1000) + ' MB' : m.sizeGB + ' GB'} · ONNX</div><div class="mb">${m.blurb}</div>
       <div class="acts">${dlBtn(() => installONNX(m), have(x => x.source?.repo === m.repo && x.status === 'ready'))}</div></div></div>`)}
@@ -131,7 +138,7 @@ function RepoFiles({ repo, kind, close }) {
   const projs = files.filter(f => /mmproj.*\.gguf$/i.test(f.path));
   return html`${projs.length > 0 && html`<div class="field"><label>Vision projector (optional, lets the model see images)</label><select class="select" value=${mmproj} onChange=${e => setMmproj(e.target.value)}><option value="">None</option>${projs.map(p => html`<option value=${p.path}>${p.path} (${fmtBytes(p.size)})</option>`)}</select></div>`}
     <div class="list">${ggufs.length ? ggufs.map(f => { const gb = f.size / 1e9; const fit = fitRating(memNeedGB(gb, 4096), memoryBudgetGB()); return html`<button class="li" onClick=${() => installGGUF({ repo, file: f.path, mmproj: mmproj || undefined, name: f.path.replace(/\.gguf$/, '').split('/').pop() }).then(() => { toast('Download started', 'ok'); close(); }).catch(e => toast(e.message, 'err', 6000))}>
-      <span class="li-icon"><${Icon} name="download" /></span><div class="li-main"><div class="li-title">${f.path}</div><div class="li-sub">${fmtBytes(f.size)}</div></div><span class=${'tag ' + fit.cls}>${fit.label}</span></button>`; }) : html`<div class="li dim">No GGUF files in this repo</div>`}</div>
+      <span class="li-icon"><${Icon} name="download" /></span><div class="li-main"><div class="li-title">${f.path}</div><div class="li-sub">${fmtBytes(f.size)}${quantOf(f.path)?.bits ? ` · ${quantOf(f.path).bits}-bit` : ''}</div></div><span class=${'tag ' + fit.cls}>${fit.label}</span></button>`; }) : html`<div class="li dim">No GGUF files in this repo</div>`}</div>
     <div class="help" style="margin-top:8px">Q4_K_M is the usual sweet spot. Q8_0 is higher quality but twice the size.</div>`;
 }
 

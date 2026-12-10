@@ -54,6 +54,19 @@ export const ONNX_CATALOG = [
 ];
 
 // Rough runtime memory need (GB) for a quantized model: weights + KV cache + overhead.
+// The quantization in a GGUF file name: "Qwen3.5-4B-Q4_K_M.gguf" → { name: 'Q4_K_M', bits: 4 },
+// "Qwen3.5-9B-UD-IQ2_M.gguf" → { name: 'UD-IQ2_M', bits: 2 }. null if the name doesn't say.
+export function quantOf(file = '') {
+  const base = String(file).split('/').pop().replace(/\.gguf$/i, '').replace(/-\d{5}-of-\d{5}$/, '');
+  const m = /(?:^|[-_.])((?:UD-)?(?:I?Q\d(?:_[A-Z0-9]+)*|BF16|F16|F32|MXFP4(?:_MOE)?))$/i.exec(base);
+  if (!m) return null;
+  const name = m[1].toUpperCase();
+  const q = /^(?:UD-)?I?Q(\d)/.exec(name);
+  const bits = q ? +q[1] : name === 'F32' ? 32 : /F16$/.test(name) ? 16 : /MXFP4/.test(name) ? 4 : null;
+  return { name, bits };
+}
+export function quantLabel(file) { const q = quantOf(file); return q ? `${q.name}${q.bits ? ` (${q.bits}-bit)` : ''}` : ''; }
+
 export function memNeedGB(sizeGB, context = 4096, params) {
   const p = typeof params === 'string' ? parseFloat(params) : (params || sizeGB * 1.8);
   const kv = (p > 6 ? 0.14 : p > 3 ? 0.1 : 0.06) * (context / 1024) * 0.5;

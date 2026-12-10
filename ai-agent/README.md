@@ -40,6 +40,10 @@ panes and a single pane.
 5. Keep the app in the foreground while downloading or training: iOS pauses web apps in the background. Downloads and
    training runs resume from where they stopped.
 
+**Picking a file.** Each card in Studio → Models shows its quantization, for example *Q4_K_M (4-bit)*. **Other
+sizes** lists every file in that model's repository (3-bit to 16-bit) with its size and how well it fits the phone.
+Sizes are in 1000-based GB, like iOS and Hugging Face.
+
 **Model size on iPhone.** iOS lets one web app use roughly half the phone's memory. Studio rates each model
 (*Runs great* … *Probably too big*) and asks before loading one that's likely too big. GGUF models up to about 3 GB
 run anywhere. Bigger ones need the GPU (the browser's CPU side tops out at 4 GB), and a 9B model at 4 bits (5–6 GB)

@@ -70,6 +70,28 @@ await test('ONNX embeddings saved into the Hub', async () => {
   assert(r.files.some(f => f.endsWith('.onnx')), 'onnx stored in hub');
 });
 
+await test('model cards say which quantization they are, and "Other sizes" lists the other files', async () => {
+  await page.evaluate(async () => { const { showTab } = await import('./src/ui/layout.js'); showTab('studio'); });
+  await page.waitForTimeout(800);
+  const card = page.locator('.mcard').filter({ hasText: 'Qwen3.5 4B' }).filter({ hasText: 'Other sizes' }).first();
+  const ms = await card.locator('.ms').textContent();
+  assert(/2\.7 GB · 4B · Q4_K_M \(4-bit\) · llama\.cpp/.test(ms), 'catalog card shows the quantization: ' + ms);
+  const every = await page.locator('.mcard').filter({ hasText: 'Other sizes' }).locator('.ms').allTextContents();
+  assert(every.length >= 10 && every.every(t => /\((2|3|4|5|6|8|16)-bit\)/.test(t)), 'every catalog card has one: ' + every.filter(t => !/-bit\)/.test(t)));
+  const mine = await page.locator('.mcard').filter({ hasText: 'unsloth/Qwen3-0.6B-GGUF' }).first().locator('.ms').textContent();
+  assert(/Q4_K_M \(4-bit\)/.test(mine), 'downloaded model card shows it too: ' + mine);
+  await card.getByRole('button', { name: 'Other sizes' }).click();
+  const sheet = page.locator('.sheet').last();
+  await sheet.locator('.li-title', { hasText: 'Qwen3.5-4B-Q6_K.gguf' }).waitFor({ timeout: 30000 });
+  const titles = await sheet.locator('.li-title').allTextContents();
+  const q6 = await sheet.locator('.li', { hasText: 'Qwen3.5-4B-Q6_K.gguf' }).locator('.li-sub').textContent();
+  console.log('      ', titles.length, 'files;', q6);
+  assert(/^unsloth\/Qwen3\.5-4B-GGUF/.test(await sheet.textContent()) || (await page.textContent('body')).includes('unsloth/Qwen3.5-4B-GGUF'), 'sheet is for the repo');
+  assert(titles.includes('Qwen3.5-4B-Q4_K_M.gguf') && titles.includes('Qwen3.5-4B-Q8_0.gguf') && !titles.some(t => /mmproj/i.test(t)), 'lists the model files: ' + titles.join(', '));
+  assert(/3\.5\d? GB · 6-bit/.test(q6), 'each file says its size and bits: ' + q6);
+  await page.keyboard.press('Escape');
+});
+
 const errs = logs.filter(l => /pageerror|\[error\]/.test(l) && !/404/.test(l));
 if (errs.length) console.log('console errors:\n' + errs.slice(0, 20).join('\n'));
 await browser.close();
