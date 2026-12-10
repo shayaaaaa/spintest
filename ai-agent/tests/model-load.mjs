@@ -276,9 +276,11 @@ check('Cancel stops loading quietly', cancelled.cancelled && /Loading stopped/.t
 const patched = await page.evaluate(async () => {
   const { patchCompat } = await import('./src/models/local/wllama.js');
   const code = await (await fetch('./vendor/wllama/compat/wllama.js')).text();
-  return patchCompat(code).includes('for(const mx of [65536,32768,16384])');
+  const p = patchCompat(code);
+  return { mem: p.includes('for(const mx of [65536,32768,16384])'), read: p.includes('Number(offset)>>>0,Number(req_size)>>>0,Number(out_ptr)>>>0') };
 });
-check('Safari engine retries with a smaller memory reservation', patched);
+check('Safari engine retries with a smaller memory reservation', patched.mem);
+check('Safari engine reads file positions and memory addresses past 2 GB as unsigned', patched.read);
 
 // 9b. The Safari engine logs the GPU memory it reserves and fills (what an iPhone runs out of on a big model).
 const gpuTrace = await page.evaluate(async () => {
@@ -341,12 +343,16 @@ const cache = await page.evaluate(async () => {
 check('a stale cached engine is replaced after an update', cache.v1Gone && cache.staleGone && cache.fresh && cache.recachedWithHash, JSON.stringify(cache));
 check('up-to-date cached engine files are kept', cache.goodKept, JSON.stringify(cache));
 
-// 12. Safari's 32-bit engine can't read one GGUF over 4 GB ("size overflow"), so the app splits such a file once into
-// gguf-split parts. Here the limits are scaled down (split over 100 MB, ~120 MB parts) to do it with the 0.6B model.
-const splitCase = (cancelAt) => page.evaluate(async (cancelAt) => {
+// 12. Safari's 32-bit engine can't read past 2 GB into one GGUF file (it reads at position -1: "unexpectedly reached
+// end of file"), so it gets a big single file as gguf-split parts made on the fly from it: nothing is written. If a
+// browser can't read such combined files, the parts are written out once instead (onDisk). Here the limits are scaled
+// down (split over 100 MB, ~120 MB parts) to do it with the 0.6B model. (tests/big-model.mjs does it with a 2.9 GB
+// file.)
+const splitCase = (cancelAt, { onDisk = false, hang = false } = {}) => page.evaluate(async ({ cancelAt, onDisk, hang }) => {
   const validate = WebAssembly.validate;
   WebAssembly.validate = (b) => (b && b.length === 13 && b[11] === 4) ? false : validate(b); // the iPhone: no Memory64
   globalThis.__aiaSplitOver = 100e6; globalThis.__aiaSplitPart = 120e6;
+  if (onDisk) globalThis.__aiaNoVirtualParts = true;
   const reg = await import('./src/models/registry.js');
   const vfs = await import('./src/core/vfs.js');
   await reg.refreshModels();
@@ -357,28 +363,42 @@ const splitCase = (cancelAt) => page.evaluate(async (cancelAt) => {
     const t = s.status?.text; if (t && texts.at(-1) !== t) texts.push(t);
     if (cancelAt && /Preparing this model/.test(t || '') && (s.status?.progress || 0) > 0.01 + 0.04 * cancelAt) reg.cancelLoad();
   });
+  // hang: the second big read of the weights never answers, so it is read again from a fresh part.
+  const ab = Blob.prototype.arrayBuffer;
+  let n = 0;
+  if (hang) {
+    globalThis.__aiaReadRetry = 3000;
+    Blob.prototype.arrayBuffer = function () { if (this.size > 1e6 && /^Loading model into memory/.test(reg.modelsStore.get().status?.text || '') && ++n === 2) return new Promise(() => {}); return ab.call(this); };
+  }
   const out = {};
   try {
     const eng = await reg.getEngine(m.ref);
     const c = await reg.chat(m.ref, { messages: [{ role: 'user', content: 'What is the capital of France? One word.' }], maxTokens: 12, temperature: 0, thinking: 'off' });
     out.reply = c.content.map(b => b.text || '').join('');
     out.compat = eng.loadLog.some(l => /compat\/wllama\.wasm/.test(l));
+    out.parts = eng.loadLog.find(l => /^\[aia\] (reading .* parts made on the fly|.* rewritten as)/.test(l)) || '';
+    out.attempt = eng.loadLog.find(l => /^--- attempt/.test(l));
+    out.retried = eng.loadLog.filter(l => /\[aia\] reading .* took over \d+ s; reading it again/.test(l)).length;
     await reg.unloadLocal();
   } catch (e) { out.err = e.message; out.cancelled = !!e.cancelled; }
   off();
+  Blob.prototype.arrayBuffer = ab; delete globalThis.__aiaReadRetry;
   out.split = texts.some(t => /Preparing this model/.test(t));
   out.files = (await vfs.list(dir)).map(f => f.name).filter(n => n.endsWith('.gguf')).sort();
   out.manifest = (await vfs.readJSON(dir + '/manifest.json', {})).gguf?.files;
-  WebAssembly.validate = validate; delete globalThis.__aiaSplitOver; delete globalThis.__aiaSplitPart;
+  WebAssembly.validate = validate; delete globalThis.__aiaSplitOver; delete globalThis.__aiaSplitPart; delete globalThis.__aiaNoVirtualParts;
   return out;
-}, cancelAt);
-const sc = await splitCase(0.3);
-check('stopping a split keeps the original file and leaves no parts', sc.cancelled && sc.files.length === 1 && !/-of-/.test(sc.files[0]) && sc.manifest?.length === 1, JSON.stringify(sc));
-const s1 = await splitCase(0);
-check('a big GGUF is split once into parts for the 32-bit engine', s1.split && s1.files.length >= 3 && s1.files.every(f => /-\d{5}-of-\d{5}\.gguf$/.test(f)) && JSON.stringify(s1.manifest) === JSON.stringify(s1.files), JSON.stringify(s1.files));
+}, { cancelAt, onDisk, hang });
+const v1 = await splitCase(0, { hang: true });
+check('the 32-bit engine gets a big GGUF as parts made on the fly, without writing anything', !v1.split && /as [3-9] parts made on the fly/.test(v1.parts) && / as [3-9] parts of one file ---$/.test(v1.attempt || '') && v1.files.length === 1 && !/-of-/.test(v1.files[0]) && v1.manifest?.length === 1, JSON.stringify(v1));
+check('…and it loads in that engine and answers, a stalled read of a part read again from a fresh one', v1.compat && /paris/i.test(v1.reply || '') && v1.retried === 1, JSON.stringify({ reply: v1.reply, err: v1.err, retried: v1.retried }));
+const sc = await splitCase(0.3, { onDisk: true });
+check('(fallback: parts written out) stopping it keeps the original file and leaves no parts', sc.cancelled && sc.files.length === 1 && !/-of-/.test(sc.files[0]) && sc.manifest?.length === 1, JSON.stringify(sc));
+const s1 = await splitCase(0, { onDisk: true });
+check('(fallback) a big GGUF is written once as parts for the 32-bit engine', s1.split && s1.files.length >= 3 && s1.files.every(f => /-\d{5}-of-\d{5}\.gguf$/.test(f)) && JSON.stringify(s1.manifest) === JSON.stringify(s1.files) && /rewritten as \d+ part files/.test(s1.parts), JSON.stringify(s1.files) + ' ' + s1.parts);
 check('…and the split model loads in that engine and answers', s1.compat && /paris/i.test(s1.reply || ''), s1.reply || s1.err);
 const s2 = await splitCase(0);
-check('…later loads use the parts without splitting again', !s2.split && /paris/i.test(s2.reply || ''), JSON.stringify({ split: s2.split, reply: s2.reply, err: s2.err }));
+check('…later loads use the parts without splitting again', !s2.split && !s2.parts && /paris/i.test(s2.reply || ''), JSON.stringify({ split: s2.split, parts: s2.parts, reply: s2.reply, err: s2.err }));
 
 // 13. A load that stops moving: a read storage never answers is started again from a fresh file, and meanwhile the
 // progress says how long it has waited (limits scaled down: show after 1 s, read again after 3 s).

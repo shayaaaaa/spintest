@@ -1,6 +1,6 @@
 // Runs the test suites one after another (each starts its own server and browser).
 //   node tests/run.mjs            fast suites (smoke, kernels, model gradients, git)
-//   node tests/run.mjs --all      plus the slow ones that download real models (models, agent, forge-train, linux)
+//   node tests/run.mjs --all      plus the slow ones that download real models (models, big-model, agent, forge-train, linux)
 //   node tests/run.mjs smoke agent   only the named suites
 import { spawn } from 'node:child_process';
 import path from 'node:path';
@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const FAST = [['smoke', []], ['forge-kernels', []], ['forge-model', []], ['runtimes', ['--only=git']]];
-const SLOW = [['models', []], ['downloads', []], ['model-load', []], ['agent', []], ['forge-train', []], ['runtimes', ['--only=linux']], ['setup', []]];
+const SLOW = [['models', []], ['downloads', []], ['model-load', []], ['big-model', []], ['agent', []], ['forge-train', []], ['runtimes', ['--only=linux']], ['setup', []]];
 const args = process.argv.slice(2);
 const named = args.filter(a => !a.startsWith('--'));
 const suites = named.length ? [...FAST, ...SLOW].filter(([n]) => named.includes(n)) : args.includes('--all') ? [...FAST, ...SLOW] : FAST;

@@ -4,7 +4,7 @@
 // 2. Cross-origin isolation: adds COOP/COEP headers so SharedArrayBuffer works (multithreaded llama.cpp, ONNX, Python).
 // 3. Hub files: serves ./hub/<path> straight from the Origin Private File System with Range support, so model engines
 //    load weights from the Hub without a second copy in Cache Storage.
-const VERSION = 'd96635710c0d';
+const VERSION = 'ab44f5c2a103';
 const CORE = 'ai-agent-core-' + VERSION;
 const ENGINES = 'ai-agent-engines-v2'; // entries carry X-Aia-Hash; v1 entries couldn't be checked, so v1 is dropped
 const SCOPE = new URL(self.registration.scope);

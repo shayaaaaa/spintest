@@ -180,14 +180,30 @@ cached at the current hash, so after an update it re-fetches just the changed fi
   engine abort that mentions Memory64 sets `globalThis.__wllamaNoMemory64` (remembered in `aia.wllama.hints`) and
   retries with the compat build. Engine aborts ("Aborted(…)") fail the attempt at once instead of waiting for the
   watchdog.
-- **GGUF files over 4 GB on Safari:** the compat build is 32-bit, and llama.cpp's GGUF reader sums a file's tensor
-  sizes in a `size_t`. One file with more than 4 GB of tensor data fails ("tensor … size overflow, cannot accumulate
-  size"). Before loading such a file with the compat build, `WllamaEngine.splitIfNeeded` rewrites it once with
-  `models/local/gguf-split.js` into llama.cpp's gguf-split format: parts named `name-00001-of-0000N.gguf` of about
-  1 GB each. The first part carries all metadata; every part carries `split.no`, `split.count` and
-  `split.tensors.count`, with tensor offsets rebased to the part. The manifest's `gguf.files` becomes the part list,
-  `gguf.splitFrom` records the original name, and the original is deleted only after every part has been written and
-  size-checked. Cancel, or running out of space, removes the parts and keeps the original.
+- **GGUF files over 2 GB on Safari** (seen on the iPhone: Qwen3.5 4B UD-Q4_K_XL, 2.91 GB, on the GPU, failed with
+  "unexpectedly reached end of file" after a read "at -1", with 2.00 GB read). The compat build is 32-bit:
+  - llama.cpp's file position there can't go past 2,147,483,647 bytes: for data further into one file it asks for
+    position -1 (0xFFFFFFFF), the read comes back empty, and the load fails;
+  - its GGUF reader also sums one file's tensor sizes in a `size_t`, so one file with more than 4 GB of tensor data
+    fails ("tensor … size overflow, cannot accumulate size").
+  So `WllamaEngine.modelFiles` gives the compat build a single file over 2.0 GB (`SPLIT_OVER`) as llama.cpp
+  gguf-split parts of about 1 GB, made on the fly by `virtualParts` in `models/local/gguf-split.js`: each part is a
+  `File` of a new header plus a `Blob.slice` of the original's tensor data, so nothing is copied or written and it
+  takes well under a second. Parts are named `name-00001-of-0000N.gguf`; the first carries all metadata; every part
+  carries `split.no`, `split.count` and `split.tensors.count`, with tensor offsets rebased to the part. A read
+  started again (see "A load that stops moving") rebuilds its part from a fresh `File`. `virtualParts` checks that
+  the bytes where the second part's header meets the original's data read back right; if not (a browser that can't
+  read such combined files), `splitGGUF` writes the parts out once instead ("Preparing this model for this phone…"):
+  the manifest's `gguf.files` becomes the part list, `gguf.splitFrom` records the original name, and the original is
+  deleted only after every part has been written and size-checked; Cancel, or running out of space, removes the
+  parts and keeps the original. If the compat build still gets one big file (it was picked only after a Memory64
+  failure), the message says the file is fine and to load it again, instead of "delete it".
+- **Memory addresses past 2 GB on Safari's build:** its file-read call (`_wllama_js_file_read`) gets the file position
+  and the destination address as 32-bit numbers that JavaScript reads as signed. A model held in CPU memory past
+  2 GB then stalled with the next read (a 2.91 GB model at 72%, on the iPhone and here). `patchCompat` makes that
+  call read them as unsigned (`>>> 0`). The iPhone doesn't put models that big in CPU memory anymore (see "No GPU
+  after all"), but `tests/big-model.mjs` loads its 2.91 GB file on the CPU this way, once read whole (it fails at
+  2 GB, as on the iPhone) and once as parts (it loads and answers).
 - **Safari's compat build** reserves shared WebAssembly memory with a 4 GB maximum. `patchCompat` rewrites the glue to
   fall back to 2 GB, then 1 GB, if that reservation fails.
 - **Copy details** (model card, after a failed or stopped load): `registry.loadReport` combines the model, what the

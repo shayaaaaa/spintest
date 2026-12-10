@@ -53,7 +53,12 @@ if(typeof GPU!="undefined"){const ra=GPU.prototype.requestAdapter;GPU.prototype.
 const rd=GPUAdapter.prototype.requestDevice;GPUAdapter.prototype.requestDevice=function(){return rd.apply(this,arguments).then(d=>{say("[aia] GPU device ready");try{d.lost.then(i=>say("[aia] GPU device lost: "+((i&&i.reason)||"unknown")+(i&&i.message?" ("+i.message+")":"")));let n=0;d.addEventListener("uncapturederror",e=>{if(n++<5)say("[aia] GPU error: "+((e.error&&e.error.message)||e))})}catch(e){}return d},e=>{say("[aia] GPU device request failed: "+em(e));throw e})}
 }catch(e){}})();
 `;
-export function patchCompat(code, { trace = true } = {}) { return (trace ? GPU_TRACE : '') + (code.includes(MEM_FROM) ? code.replace(MEM_FROM, MEM_TO) : code); }
+// The compat build is 32-bit: its file-read call passes the file position and the memory address as 32-bit numbers,
+// which JavaScript reads as signed, so anything past 2 GB came out negative. A model held in CPU memory past 2 GB then
+// stalled at that point (a 2.9 GB model stopped at 72%). Read them as unsigned.
+const READ_FROM = 'await _wllama_js_file_read(UTF8ToString(Number(path_ptr)),Number(offset),Number(req_size),Number(out_ptr))';
+const READ_TO = 'await _wllama_js_file_read(UTF8ToString(Number(path_ptr)>>>0),Number(offset)>>>0,Number(req_size)>>>0,Number(out_ptr)>>>0)';
+export function patchCompat(code, { trace = true } = {}) { return (trace ? GPU_TRACE : '') + code.replace(MEM_FROM, MEM_TO).replace(READ_FROM, READ_TO); }
 
 // What this browser offers the engine; included in the "Copy details" report.
 export async function engineReport() {
@@ -76,7 +81,7 @@ export async function engineReport() {
   return out.join('\n');
 }
 
-// Safari's build is 32-bit (no Memory64). It can't read a single GGUF over 4 GB, so such files get split first.
+// Safari's build is 32-bit (no Memory64). It can't read past 2 GB into one GGUF file, so such files are read as parts.
 const MEM64_PROBE = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 5, 3, 1, 4, 1]);
 export const usesCompatBuild = () => !WebAssembly.Suspending || !!globalThis.__wllamaNoMemory64 || !!hints().noMemory64 || !WebAssembly.validate(MEM64_PROBE);
 
@@ -116,7 +121,7 @@ export const cpuModelLimit = () => usesCompatBuild() ? (globalThis.__aiaIosCpuLi
 const gb = (n) => fmtBytes(n);
 
 // Turns llama.cpp's log lines into a message a person can act on.
-function explainLoadFailure(lines, { name, bytes, gpu }) {
+function explainLoadFailure(lines, { name, bytes, gpu, biggest = 0 }) {
   const text = lines.join('\n');
   const onCpu = /assigned to device CPU|unable to allocate CPU buffer|CPU buffer/i.test(text);
   if (lines.some(l => /webgpu/i.test(l) && /fail|unable|error|out of memory/i.test(l) && /alloc|buffer|memory/i.test(l))) {
@@ -126,7 +131,10 @@ function explainLoadFailure(lines, { name, bytes, gpu }) {
     if (onCpu && bytes > cpuModelLimit()) return `${name} (${gb(bytes)}) is too big to run here: ${gpu ? "the GPU couldn't be used for it, and" : ''} the browser's CPU memory for models is limited to about ${gb(cpuModelLimit())}. Pick a smaller version (a 4B model, or a 3-bit file of this one).`;
     return `Not enough memory to load ${name} (${gb(bytes)}). Pick a smaller version (a 4B model, or a 3-bit file of this one), or close other apps and try again.`;
   }
-  if (/size overflow/i.test(text)) return `${name} is stored as one file over 4 GB, which this browser's version of llama.cpp (32-bit) can't read. The file itself is fine. Try loading it again so the app can split it into smaller files, or pick a file under 4 GB.`;
+  // Safari's 32-bit engine given one big file (it normally gets parts of it): the file itself is fine.
+  if (usesCompatBuild() && (/size overflow/i.test(text) || (biggest > 2 ** 31 && /unexpectedly reached end of file|failed to read/i.test(text)))) {
+    return `${name} is stored as one ${gb(biggest || bytes)} file, and this browser's version of llama.cpp (32-bit) can't read past 2 GB into one file. The file itself is fine: don't delete it. Load it again; the app then gives it to llama.cpp in smaller parts.`;
+  }
   if (/unknown model architecture|unsupported/i.test(text)) return `${name} uses a model type this version of llama.cpp doesn't support.`;
   return `${name} could not be loaded: the file looks incomplete or damaged, or isn't a model llama.cpp can read. Delete it and download it again, or pick another file.`;
 }
@@ -159,25 +167,48 @@ export class WllamaEngine {
   // Stops a load in progress (the Cancel button). The engine's worker is terminated.
   cancel() { this.cancelled = true; this.kick?.(); }
 
-  // Safari's 32-bit engine can't read one GGUF file over 4 GB. Rewrite such a file once as ~1 GB parts
-  // (gguf-split format, which llama.cpp loads as one model). The original is deleted only after the parts are written.
-  async splitIfNeeded(dir, onProgress) {
-    const g = this.m.gguf;
+  // The model's files as the engine gets them, each with open() to get it again from storage. Safari's 32-bit engine
+  // can't read past 2 GB into one file (gguf-split.js says why), so it gets a big single file as ~1 GB gguf-split
+  // parts made on the fly from that file. If this browser can't read such combined files, the parts are written out
+  // once instead (a few minutes; the original is deleted after).
+  async modelFiles(dir, onProgress) {
+    let g = this.m.gguf;
     if (g.splitFrom && !g.files.includes(g.splitFrom)) await vfs.rm(`${dir}/${g.splitFrom}`, { silent: true }).catch(() => {});
-    if (g.files.length !== 1 || !usesCompatBuild()) return;
-    const { splitGGUF, SPLIT_OVER } = await import('./gguf-split.js');
-    const name = g.files[0];
-    if ((await vfs.getFile(`${dir}/${name}`)).size <= (globalThis.__aiaSplitOver || SPLIT_OVER)) return;
-    const say = (f) => onProgress?.({ text: `Preparing this model for this phone (one time, a few minutes)… ${Math.round(f * 100)}%`, progress: 0.01 + 0.04 * f });
-    say(0);
-    const parts = await splitGGUF(dir, name, { partBytes: globalThis.__aiaSplitPart || undefined, shouldStop: () => this.cancelled, onProgress: say });
-    if (!parts) return;
-    const man = await vfs.readJSON(`${dir}/manifest.json`, {});
-    const gguf = { ...(man.gguf || g), files: parts, splitFrom: name };
-    await vfs.writeJSON(`${dir}/manifest.json`, { ...man, gguf });
-    this.m.gguf = gguf;
-    await vfs.rm(`${dir}/${name}`, { silent: true }).catch(() => {});
-    import('../registry.js').then(r => r.refreshModels()).catch(() => {});
+    const disk = (f) => ({ open: () => vfs.getFile(`${dir}/${f}`) });
+    let list = g.files.map(disk), parts = 0;
+    if (g.files.length === 1 && usesCompatBuild()) {
+      const split = await import('./gguf-split.js');
+      const name = g.files[0], file = await vfs.getFile(`${dir}/${name}`);
+      const partBytes = globalThis.__aiaSplitPart || undefined;
+      if (file.size > (globalThis.__aiaSplitOver || split.SPLIT_OVER)) {
+        let made = null, why = '';
+        try { made = globalThis.__aiaNoVirtualParts ? null : await split.virtualParts(file, name, { partBytes }); }
+        catch (e) { why = e.message; }
+        if (made) {
+          list = made.map(p => ({ open: async () => p.of(await vfs.getFile(`${dir}/${name}`)), file: p.file }));
+          parts = made.length;
+        } else if (why || globalThis.__aiaNoVirtualParts) {
+          const say = (f) => onProgress?.({ text: `Preparing this model for this phone (one time, a few minutes)… ${Math.round(f * 100)}%`, progress: 0.01 + 0.04 * f });
+          say(0);
+          const names = await split.splitGGUF(dir, name, { partBytes, shouldStop: () => this.cancelled, onProgress: say });
+          if (names) {
+            const man = await vfs.readJSON(`${dir}/manifest.json`, {});
+            g = { ...(man.gguf || g), files: names, splitFrom: name };
+            await vfs.writeJSON(`${dir}/manifest.json`, { ...man, gguf: g });
+            this.m.gguf = g;
+            await vfs.rm(`${dir}/${name}`, { silent: true }).catch(() => {});
+            import('../registry.js').then(r => r.refreshModels()).catch(() => {});
+            list = names.map(disk);
+            this.partsNote = `[aia] ${name} was rewritten as ${names.length} part files${why ? ` (${why})` : ''}`;
+          }
+        }
+        if (made) this.partsNote = `[aia] reading ${name} as ${made.length} parts made on the fly (this engine can't read past 2 GB into one file)`;
+      }
+    }
+    if (g.mmproj) list.push(disk(g.mmproj));
+    const files = [];
+    for (const x of list) files.push(x.file || await x.open());
+    return { files, reopen: list.map(x => x.open), parts };
   }
 
   async load(onProgress, { embeddings = false, nCtx } = {}) {
@@ -189,11 +220,8 @@ export class WllamaEngine {
       const b = await sizeOf(this.m.gguf.files);
       throw new Error(`${name} (${gb(b)}) needs the GPU, which isn't available here, and is too big for the CPU memory a web app gets here (about ${gb(cpuModelLimit())}). Pick a smaller version.`);
     }
-    await this.splitIfNeeded(dir, onProgress);
-    const files = [];
-    for (const f of this.m.gguf.files) files.push(await vfs.getFile(`${dir}/${f}`));
-    if (this.m.gguf.mmproj) files.push(await vfs.getFile(`${dir}/${this.m.gguf.mmproj}`));
-    const bytes = files.reduce((a, f) => a + f.size, 0);
+    this.partsNote = '';
+    let files = [], reopen = [], parts = 0, bytes = 0;
     // Real progress: llama.cpp reads the model through Blob.slice, so track how far into the files it has got.
     // (wllama first peeks at the first 128 KB itself; that isn't counted.)
     let read = 0, ends = new Map(), activity = Date.now(), stage = null, stageAt = Date.now(), t0 = Date.now();
@@ -202,7 +230,6 @@ export class WllamaEngine {
     // whether it waits for storage or for the engine itself (the report says which).
     const pending = new Map();
     let readSeq = 0, lastData = Date.now(), lastAsk = Date.now(), lastWhat = '';
-    const paths = [...this.m.gguf.files, ...(this.m.gguf.mmproj ? [this.m.gguf.mmproj] : [])].map(f => `${dir}/${f}`);
     const ago = (t) => `${Math.round((Date.now() - t) / 1000)} s`;
     const readState = () => {
       const p = [...pending.values()];
@@ -231,7 +258,7 @@ export class WllamaEngine {
         onProgress?.({ text: `${stage?.[1] || 'Starting the model engine…'}${secs >= 3 ? ` ${secs} s` : ''}`, progress: read >= bytes ? 0.96 : 0.05 });
       }
     };
-    files.forEach((f, idx) => {
+    const hookReads = () => files.forEach((f, idx) => {
       f.slice = (a, b, c) => {
         const end = Math.min(b ?? f.size, f.size), prev = ends.get(f) || 0;
         if (!(a === 0 && b === 131072 && !stage)) {
@@ -244,7 +271,7 @@ export class WllamaEngine {
           trace();
           lastAsk = Date.now();
           const what = this.lastRead, blob = Blob.prototype.slice.call(f, a, b, c), first = blob.arrayBuffer.bind(blob);
-          blob.arrayBuffer = () => readSlice(idx, a, end, what, first);
+          if (end > a) blob.arrayBuffer = () => readSlice(idx, a, end, what, first); // (not a read past the end)
           return blob;
         }
         return Blob.prototype.slice.call(f, a, b, c);
@@ -257,7 +284,7 @@ export class WllamaEngine {
       pending.set(id, { what, since: Date.now() });
       try {
         for (let i = 0; ; i++) {
-          const p = i === 0 ? first() : vfs.getFile(paths[idx]).then(x => Blob.prototype.slice.call(x, a, end).arrayBuffer());
+          const p = i === 0 ? first() : reopen[idx]().then(x => Blob.prototype.slice.call(x, a, end).arrayBuffer());
           if (i >= 3) return await p;
           const r = await Promise.race([p, new Promise(res => setTimeout(() => res(SLOW), (globalThis.__aiaReadRetry || READ_RETRY) + (end - a) / 50e3))]);
           if (r !== SLOW) return r;
@@ -298,6 +325,14 @@ export class WllamaEngine {
       trace();
     };
 
+    // Which files the engine gets depends on the engine build (Safari's gets parts of a big file).
+    const pickFiles = async () => {
+      ({ files, reopen, parts } = await this.modelFiles(dir, onProgress));
+      bytes = files.reduce((a, f) => a + f.size, 0);
+      hookReads();
+      if (this.partsNote && !log.includes(this.partsNote)) log.push(this.partsNote);
+    };
+    await pickFiles();
     const attempt = async (gpuLayers, threads, withTrace = true) => {
       read = 0; ends = new Map(); stage = null; cur = []; devices.clear(); gpuReserved = 0; buffersListed = false; readAtReserve = 0;
       lastData = lastAsk = Date.now(); lastWhat = '';
@@ -330,7 +365,7 @@ export class WllamaEngine {
       const params = { n_ctx: nCtx || this.m.context || 4096, jinja: true, embeddings, n_gpu_layers: gpuLayers, warmup: false, log_level: 2 };
       if (threads) params.n_threads = threads;
       if (this.m.adapter) params.lora_adapters = [{ path: this.m.adapter, scale: 1 }];
-      log.push(`--- attempt: ${gpuLayers ? 'GPU' : 'CPU'}, ${threads === 1 ? 'one thread' : 'default threads'}, ${gb(bytes)}${files.length > 1 ? ` in ${files.length} files` : ''}${usesCompatBuild() && !withTrace ? ', without the GPU trace' : ''} ---`);
+      log.push(`--- attempt: ${gpuLayers ? 'GPU' : 'CPU'}, ${threads === 1 ? 'one thread' : 'default threads'}, ${gb(bytes)}${parts ? ` as ${parts} parts of one file` : files.length > 1 ? ` in ${files.length} files` : ''}${usesCompatBuild() && !withTrace ? ', without the GPU trace' : ''} ---`);
       let err = null;
       try { await Promise.race([this.w.loadModel(files, params), failed]); }
       catch (e) { err = e; }
@@ -341,7 +376,7 @@ export class WllamaEngine {
       const w = this.w; this.w = null;
       await Promise.race([w?.exit?.().catch(() => {}), new Promise(r => setTimeout(r, 3000))]);
       if (!err.cancelled) {
-        if (err.stage === 'load') err.message = explainLoadFailure(cur, { name, bytes, gpu: gpuLayers > 0 });
+        if (err.stage === 'load') err.message = explainLoadFailure(cur, { name, bytes, gpu: gpuLayers > 0, biggest: Math.max(...files.map(f => f.size)) });
         else if (err.stage === 'engine') err.message = `${name}: the model engine stopped while starting${crashed ? ` (${crashed})` : ' (no response)'}. Tap "Copy details" for a report you can share.`;
         else if (err.stage === 'open') err.message = `${name}: ${err.message} This phone's GPU may not work with llama.cpp in the browser.${bytes > cpuModelLimit() ? ` This model is too big to run without the GPU; one under ${gb(cpuModelLimit())} can run on the CPU.` : ''}`;
         log.push(`--- failed: ${err.message} ---`);
@@ -367,6 +402,7 @@ export class WllamaEngine {
         if (e.stage === 'engine' && /Memory64/i.test(e.message) && !globalThis.__wllamaNoMemory64) {
           globalThis.__wllamaNoMemory64 = true; setHint('noMemory64', true);
           onProgress?.({ text: 'Switching to the Safari version of the engine…', progress: 0.05 });
+          await pickFiles();
           continue;
         }
         // The multi-threaded engine needs extra workers; if it didn't start, try without them (and remember that).
