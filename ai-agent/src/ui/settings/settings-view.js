@@ -80,7 +80,7 @@ const SECTION_VIEWS = {
   models: () => html`
     <${Banner} icon="lock">Keys are stored only on this phone (Hub/settings/secrets.json) and sent only to that provider. Cloud models are optional; everything works offline with downloaded models.<//>
     <div class="section-title">Default models</div>
-    <${ModelRole} role="agent" label="Agent" help="Used by the Agent tab. Tool calling matters most: Qwen3 4B Instruct (on-device) or a Claude model." />
+    <${ModelRole} role="agent" label="Agent" help="Used by the Agent tab. Tool calling matters most: the on-device model marked Start here in Studio → Models, or a Claude model." />
     <${ModelRole} role="chat" label="Chat" />
     <${ModelRole} role="code" label="Code assistant" />
     <${ModelRole} role="complete" label="Autocomplete (ghost text)" help="A small fast model, e.g. Qwen2.5 Coder 1.5B or Qwen3 0.6B." />

@@ -4,6 +4,8 @@ import * as vfs from '../../core/vfs.js';
 import { StreamSplitter } from './toolcall.js';
 import { blocks, toolResultText, base64ToBytes } from '../content.js';
 import { fmtBytes } from '../../core/util.js';
+import { suggestSmaller } from '../catalog.js';
+import { modelMemoryGB } from '../../core/platform.js';
 
 let mod = null, compatRaw = null;
 const load = async () => (mod ||= await import('../../../vendor/wllama.mjs'));
@@ -123,13 +125,14 @@ const gb = (n) => fmtBytes(n);
 // Turns llama.cpp's log lines into a message a person can act on.
 function explainLoadFailure(lines, { name, bytes, gpu, biggest = 0 }) {
   const text = lines.join('\n');
+  const s = suggestSmaller(modelMemoryGB(), name), pick = `Pick a smaller model${s ? `, such as ${s}` : ''}`;
   const onCpu = /assigned to device CPU|unable to allocate CPU buffer|CPU buffer/i.test(text);
   if (lines.some(l => /webgpu/i.test(l) && /fail|unable|error|out of memory/i.test(l) && /alloc|buffer|memory/i.test(l))) {
-    return `${name} (${gb(bytes)}) didn't fit in the memory the phone gives its GPU to a web app. Pick a smaller version (a 4B model, or a 3-bit file of this one).`;
+    return `${name} (${gb(bytes)}) didn't fit in the memory the phone gives its GPU to a web app. ${pick}.`;
   }
   if (/insufficient memory|unable to allocate|failed to allocate|out of memory|OOM/i.test(text)) {
-    if (onCpu && bytes > cpuModelLimit()) return `${name} (${gb(bytes)}) is too big to run here: ${gpu ? "the GPU couldn't be used for it, and" : ''} the browser's CPU memory for models is limited to about ${gb(cpuModelLimit())}. Pick a smaller version (a 4B model, or a 3-bit file of this one).`;
-    return `Not enough memory to load ${name} (${gb(bytes)}). Pick a smaller version (a 4B model, or a 3-bit file of this one), or close other apps and try again.`;
+    if (onCpu && bytes > cpuModelLimit()) return `${name} (${gb(bytes)}) is too big to run here: ${gpu ? "the GPU couldn't be used for it, and" : ''} the browser's CPU memory for models is limited to about ${gb(cpuModelLimit())}. ${pick}.`;
+    return `Not enough memory to load ${name} (${gb(bytes)}). ${pick}, or close other apps and try again.`;
   }
   // Safari's 32-bit engine given one big file (it normally gets parts of it): the file itself is fine.
   if (usesCompatBuild() && (/size overflow/i.test(text) || (biggest > 2 ** 31 && /unexpectedly reached end of file|failed to read/i.test(text)))) {

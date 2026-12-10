@@ -67,9 +67,32 @@ export function applyTheme() {
 mq.addEventListener?.('change', applyTheme);
 settings.subscribe(applyTheme);
 
-// Rough guess at usable memory for models (iOS doesn't expose deviceMemory). iPhone Duo ≈ 12 GB.
+// Rough guess at the device's memory (iOS doesn't expose deviceMemory). iPhone Duo ≈ 12 GB. (Forge's training budget.)
 export function memoryBudgetGB() {
   const dm = navigator.deviceMemory; // Chromium only, capped at 8
   if (env.get().ios) return 12;
   return dm ? Math.max(dm, 8) : 8;
+}
+
+// Memory a model may use here before the system closes the app (catalog.fitRating rates models against it).
+// iOS: about 4 GB, measured on an iPhone Duo (12 GB), which closed the app while loading a model that needs 4.6 GB
+// (Qwen3.5 4B UD-Q4_K_XL, see catalog.memNeedGB): far less than half the phone's memory. What this device has done
+// since moves it: a model that loaded raises it to that model's need, one that closed the app lowers it below that
+// (by a quarter at most: an app can also be closed for other reasons, such as other apps using memory).
+const MEM_KEY = 'aia.modelMemory';
+const memSeen = () => { try { return JSON.parse(localStorage.getItem(MEM_KEY) || '{}'); } catch { return {}; } };
+export function modelMemoryGB() {
+  const dm = navigator.deviceMemory;
+  const base = env.get().ios ? 4.0 : env.get().touch ? (dm || 4) * 0.5 : (dm ? Math.max(dm, 8) : 8);
+  let gb = base;
+  const seen = memSeen();
+  if (seen.crash) gb = Math.max(Math.min(gb, seen.crash * 0.97), base * 0.75);
+  if (seen.ok) gb = Math.max(gb, seen.ok);
+  return Math.max(1.5, gb);
+}
+export function noteModelMemory(needGB, loaded) {
+  if (!(needGB > 0)) return;
+  const s = memSeen();
+  if (loaded) s.ok = Math.max(s.ok || 0, needGB); else s.crash = Math.min(s.crash || Infinity, needGB);
+  try { localStorage.setItem(MEM_KEY, JSON.stringify(s)); } catch {}
 }

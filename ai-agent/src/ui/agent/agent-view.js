@@ -13,7 +13,8 @@ import { openModelPicker, openProjectPicker, openSessions, ModelStatus } from '.
 import { openSettings } from '../settings/settings-view.js';
 import { exportMarkdown } from '../../agent/commands.js';
 import { bus } from '../../core/bus.js';
-import { env } from '../../core/platform.js';
+import { env, modelMemoryGB } from '../../core/platform.js';
+import { startHere } from '../../models/catalog.js';
 import { showTab } from '../layout.js';
 
 export function useSurfaceSession(kind) {
@@ -58,7 +59,7 @@ function Welcome({ session }) {
   return html`<div class="welcome">
     <div class="welcome-title"><span class="spark">✻</span> Welcome to Ai Agent</div>
     <div class="dim">cwd: ${st.cwd}</div>
-    ${!models.length && html`<div class="banner warn" style="margin-top:10px;font-family:var(--font)"><${Icon} name="alert" /><div class="grow">No model yet. <a href="#" onClick=${(e) => { e.preventDefault(); showTab('studio'); setTimeout(() => bus.emit('studio-tab', 'models'), 50); }}>Download one</a> (Qwen3 4B Instruct is a good start, 2.5 GB) or add a cloud API key in Settings.</div></div>`}
+    ${!models.length && html`<div class="banner warn" style="margin-top:10px;font-family:var(--font)"><${Icon} name="alert" /><div class="grow">No model yet. <a href="#" onClick=${(e) => { e.preventDefault(); showTab('studio'); setTimeout(() => bus.emit('studio-tab', 'models'), 50); }}>Download one</a>${(s => s ? ` (${s.name} is a good start here, ${s.sizeGB} GB)` : '')(startHere(modelMemoryGB()))} or add a cloud API key in Settings.</div></div>`}
     <ul class="tips">
       <li><b>/help</b> commands · <b>/init</b> write AGENT.md · <b>/plan</b> plan first</li>
       <li><b>!</b> run a shell command · <b>#</b> remember something · <b>@</b> attach a file</li>

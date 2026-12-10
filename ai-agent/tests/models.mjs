@@ -92,6 +92,21 @@ await test('model cards say which quantization they are, and "Other sizes" lists
   await page.keyboard.press('Escape');
 });
 
+await test('on an iPhone, the catalog rates each model against the memory iOS gives a web app, and starts with one that fits', async () => {
+  await page.evaluate(async () => {
+    const p = await import('./src/core/platform.js'); localStorage.removeItem('aia.modelMemory'); p.env.set({ ios: true });
+    await (await import('./src/models/registry.js')).refreshModels(); // re-renders the catalog
+  });
+  await page.waitForTimeout(600);
+  const tags = (name) => page.locator('.mcard').filter({ has: page.locator('.mt', { hasText: new RegExp('^' + name.replace(/\./g, '\\.') + '(Runs|Tight|Probably)') }) }).first().locator('.mt .tag').allTextContents();
+  const four = await tags('Qwen3.5 4B'), two = await tags('Qwen3.5 2B'), q3 = await tags('Qwen3 4B Instruct 2507');
+  const starts = await page.locator('.mcard .tag.accent', { hasText: 'Start here' }).count();
+  await page.evaluate(async () => { (await import('./src/core/platform.js')).env.set({ ios: false }); await (await import('./src/models/registry.js')).refreshModels(); });
+  console.log('      ', JSON.stringify({ four, two, q3 }));
+  assert(four.includes('Probably too big') && q3.includes('Probably too big'), 'the 4B models are too big: ' + JSON.stringify({ four, q3 }));
+  assert(two.includes('Runs well') && two.includes('Start here') && starts === 1, 'Qwen3.5 2B fits and starts the list: ' + JSON.stringify(two) + ' ' + starts);
+});
+
 const errs = logs.filter(l => /pageerror|\[error\]/.test(l) && !/404/.test(l));
 if (errs.length) console.log('console errors:\n' + errs.slice(0, 20).join('\n'));
 await browser.close();
