@@ -28,7 +28,7 @@ export function abilityStats(key) {
   const A = HORDE_ABILITIES.find(a => a.key === key), lvl = save.horde.abil[key] || 0;
   if (!A || !lvl) return null;
   const up = lvl - 1;
-  return { ...A, up, cd: A.cd + A.cdPer * up, dur: (A.dur || 0) + (A.durPer || 0) * up, n: (A.n || 0) + (A.nPer || 0) * up };
+  return { ...A, up, cd: Math.round(A.cd + A.cdPer * up), dur: +((A.dur || 0) + (A.durPer || 0) * up).toFixed(1), n: Math.round((A.n || 0) + (A.nPer || 0) * up) };
 }
 export const brainIncome = () => HIVE.base * (1 + HIVE.per * (save.horde.income || 0));
 export const fmtTime = s => `${Math.floor(s / 60)}:${String(Math.max(0, Math.floor(s % 60))).padStart(2, '0')}`;
@@ -252,6 +252,7 @@ function scaffold(group, x, z) {
 // Methods mixed into Game.
 export const HordeMixin = {
   startHorde(index, map = 0) {
+    this.bankProgress(true);
     const endless = index === 'endless';
     const L = endless ? hordeRound(1, map) : HORDE_LEVELS[index];
     this.mode = 'horde';
@@ -274,6 +275,9 @@ export const HordeMixin = {
     this.fogT = 0; this.roarT = 0; this.burrowN = 0; this.bossUsed = false;
     this.selCard = 'walker';
     this.hstats = { sent: 0, lost: 0, dmg: 0, dodged: 0 };
+    this.hbanked = { dna: 0 };
+    this.committed = false; this.pendingResult = null;
+    this.bestAtStart = save.horde.best || 0;
     this.stats = { kills: 0, heads: 0, shots: 0, hits: 0, earned: 0, saved: 0, lost: 0, friendly: 0 };
     this.ending = null;
     this.boss = null; this.bossDead = false;
@@ -352,6 +356,7 @@ export const HordeMixin = {
         else if (this.hTime <= 0) {
           this.hTime = 0;
           this.ending = { win: false, t: 2.4 };
+          this.commitHorde(false);
           for (const d of this.defenders) d.hideAim();
           this.ui.banner(this.level.endless ? 'THE OUTPOST HELD' : "TIME'S UP", this.level.endless ? `You broke ${this.round - 1} outpost${this.round === 2 ? '' : 's'}` : 'The outpost held');
           this.audio.lose();
@@ -539,6 +544,12 @@ export const HordeMixin = {
     this.world.barricade.setHealth(0);
     const endless = !!this.level.endless;
     this.ending = { win: true, t: 3.6, next: endless };
+    if (endless) {
+      // each broken outpost pays out right away
+      save.horde.dna += 80;
+      if (this.round > (save.horde.best || 0)) save.horde.best = this.round;
+      this.bankProgress(true);
+    } else this.commitHorde(true);
     this.ui.banner(endless ? `OUTPOST ${this.round} DOWN` : 'WALL DOWN!', endless ? 'Another one is waiting' : 'The outpost is overrun');
     this.audio.horn(); this.audio.win();
     let sx = 0, n = 0;
@@ -568,27 +579,36 @@ export const HordeMixin = {
     this.audio.horn();
   },
 
-  finishHorde(win) {
-    this.state = 'over';
-    const H = save.horde, L = this.level, st = this.hstats;
-    const dna = Math.floor(st.dmg / 15);
-    let bonus = 0, stars = 0, first = false, best = false;
-    const rounds = this.round - 1;
-    if (L.endless) {
-      bonus = rounds * 80;
-      if (rounds > (H.best || 0)) { H.best = rounds; best = true; }
-    } else if (win) {
+  // Save the siege's outcome as soon as it is decided, before the ending plays.
+  commitHorde(win) {
+    if (this.committed) return;
+    this.committed = true;
+    const H = save.horde, L = this.level;
+    let bonus = 0, stars = 0, first = false;
+    if (!L.endless && win) {
       const f = this.hTime / this.hTimeMax;
       stars = f >= 0.4 ? 3 : f >= 0.2 ? 2 : 1;
       first = !(H.stars[L.i] > 0);
       bonus = Math.round(L.reward * (0.6 + 0.2 * (stars - 1)) * (first ? 1 : 0.4) / 5) * 5;
       H.stars[L.i] = Math.max(H.stars[L.i] || 0, stars);
       if (H.unlocked < L.i + 1 && L.i + 1 < HORDE_LEVELS.length) H.unlocked = L.i + 1;
+      H.dna += bonus;
     }
-    H.dna += dna + bonus;
-    persist();
+    this.pendingResult = { win, bonus, stars, first };
+    this.bankProgress(true);
+  },
+
+  finishHorde(win) {
+    this.commitHorde(win);
+    this.bankProgress(true);
+    this.state = 'over';
+    const L = this.level, st = this.hstats, R = this.pendingResult;
+    const rounds = this.round - 1;
+    const dna = Math.floor(st.dmg / 15);
+    const bonus = L.endless ? rounds * 80 : R.bonus;
+    const best = !!L.endless && rounds > this.bestAtStart;
     for (const d of this.defenders) d.hideAim();
-    this.ui.showHordeResult({ win, level: L, stats: st, stars, dna, bonus, total: dna + bonus, first, rounds, best, timeLeft: this.hTime });
+    this.ui.showHordeResult({ win, level: L, stats: st, stars: R.stars, dna, bonus, total: dna + bonus, first: R.first, rounds, best, timeLeft: this.hTime });
   },
 };
 
