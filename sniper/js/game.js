@@ -607,6 +607,7 @@ export class Game {
 
   // ------------------------------------------------------------ mission setup
   startCampaign(index) {
+    this.bankProgress(true);
     const L = LEVELS[index];
     this.mode = 'campaign';
     this.level = L;
@@ -627,6 +628,8 @@ export class Game {
   }
 
   startSurvival(mapIndex) {
+    this.bankProgress(true);
+    this.bestAtStart = save.best[MAPS[mapIndex].id] || 0;
     this.mode = 'survival';
     this.level = { type: 'survival', map: mapIndex, name: 'Survival' };
     this.begin(mapIndex);
@@ -659,6 +662,8 @@ export class Game {
     this.yaw = 0; this.pitch = -0.12;
     this.focusT = 0; this.audio.setFocus(false); this.ui.focus(false);
     this.stats = { kills: 0, heads: 0, shots: 0, hits: 0, earned: 0, saved: 0, lost: 0, friendly: 0 };
+    this.banked = { cash: 0, kills: 0, heads: 0, shots: 0, hits: 0 };
+    this.committed = false; this.pendingResult = null;
     this.streak = 0;
     this.spawnT = 2.5; this.waveBreak = 0; this.waveNum = 1;
     this.ending = null; this.bossDead = false; this.boss = null;
@@ -1232,6 +1237,7 @@ export class Game {
   // ------------------------------------------------------------ flow
   checkEnd(dt) {
     if (this.ending) {
+      if (!this.committed) this.commitResult(this.ending.win, this.ending.reason);
       this.ending.t -= dt;
       if (this.ending.t <= 0) this.finish(this.ending.win, this.ending.reason);
       return;
@@ -1258,14 +1264,35 @@ export class Game {
     if (this.ending?.win) { this.ui.banner('MISSION COMPLETE', ''); this.audio.win(); }
   }
 
-  finish(win, reason) {
-    this.ending = null;
-    this.state = 'over';
-    this.scoped = false; this.scopeShown = false; this.ui.setScoped(false);
-    if (this.focusT > 0) { this.focusT = 0; this.audio.setFocus(false); this.ui.focus(false); }
-    const st = this.stats;
+  // Credit what the current mission has earned so far. Called every second, when the app is hidden,
+  // and when a mission is decided, so closing the app or a dead battery never loses kills or cash.
+  bankProgress(force = false) {
+    let changed = false;
+    if ((this.mode === 'campaign' || this.mode === 'survival') && this.stats && this.banked) {
+      const st = this.stats, b = this.banked;
+      const dc = st.earned - b.cash;
+      if (dc) { save.cash = Math.max(0, save.cash + dc); b.cash = st.earned; changed = true; }
+      for (const k of ['kills', 'heads', 'shots', 'hits']) {
+        const d = st[k] - b[k];
+        if (d) { save.stats[k] += d; b[k] = st[k]; changed = true; }
+      }
+      if (this.mode === 'survival' && this.level) {
+        const id = MAPS[this.level.map].id, reached = Math.max(0, (this.wave || 1) - 1);
+        if (reached > (save.best[id] || 0)) { save.best[id] = reached; changed = true; }
+      }
+    } else if (this.mode === 'horde' && this.hstats && this.hbanked) {
+      const dna = Math.floor(this.hstats.dmg / 15) - this.hbanked.dna;
+      if (dna > 0) { save.horde.dna += dna; this.hbanked.dna += dna; changed = true; }
+    }
+    if (changed || force) persist();
+  }
+
+  // Save the mission's outcome as soon as it is decided, before the ending banner plays.
+  commitResult(win, reason) {
+    if (this.committed) return;
+    this.committed = true;
+    const st = this.stats, L = this.level;
     let stars = 0, bonus = 0, first = false;
-    const L = this.level;
     if (this.mode === 'campaign' && win) {
       if (L.type === 'rescue') stars = clamp(3 - st.lost, 1, 3);
       else { const f = this.wallHp / this.wallMax; stars = f >= 0.75 ? 3 : f >= 0.4 ? 2 : 1; }
@@ -1273,21 +1300,27 @@ export class Game {
       bonus = Math.round(L.reward * (0.6 + 0.2 * (stars - 1)) * (first ? 1 : 0.5) / 10) * 10;
       save.stars[L.i] = Math.max(save.stars[L.i] || 0, stars);
       if (save.unlocked < L.i + 1 && L.i + 1 < LEVELS.length) save.unlocked = L.i + 1;
+      save.cash += bonus;
     }
-    let best = false;
-    if (this.mode === 'survival') {
-      const id = MAPS[L.map].id;
-      const reached = this.wave - 1;
-      if (reached > (save.best[id] || 0)) { save.best[id] = reached; best = true; }
-    }
-    const total = st.earned + bonus;
-    save.cash += total;
-    save.stats.kills += st.kills; save.stats.heads += st.heads; save.stats.shots += st.shots; save.stats.hits += st.hits;
-    persist();
-    this.ui.showResult({ win, mode: this.mode, level: L, stats: st, stars, bonus, total, reason, first, wave: this.wave, best });
+    this.pendingResult = { win, reason, stars, bonus, first };
+    this.bankProgress(true);
+  }
+
+  finish(win, reason) {
+    this.commitResult(win, reason);
+    this.bankProgress(true);
+    this.ending = null;
+    this.state = 'over';
+    this.scoped = false; this.scopeShown = false; this.ui.setScoped(false);
+    if (this.focusT > 0) { this.focusT = 0; this.audio.setFocus(false); this.ui.focus(false); }
+    const st = this.stats, R = this.pendingResult;
+    const best = this.mode === 'survival' && this.wave - 1 > (this.bestAtStart || 0);
+    this.ui.showResult({ win: R.win, mode: this.mode, level: this.level, stats: st, stars: R.stars, bonus: R.bonus,
+      total: st.earned + R.bonus, reason: R.reason, first: R.first, wave: this.wave, best });
   }
 
   quitToMenu() {
+    this.bankProgress(true);
     this.state = 'menu';
     this.mode = null;
     this.level = null;
@@ -1310,6 +1343,10 @@ export class Game {
   update(dt) {
     this.time += dt;
     if (this.state === 'paused') return;
+    if (this.state === 'playing') {
+      this.bankT = (this.bankT || 0) - dt;
+      if (this.bankT <= 0) { this.bankT = 1; this.bankProgress(); }
+    }
     if (this.state === 'killcam') { this.updateKillcam(dt); return; }
     if (this.mode === 'horde' && (this.state === 'playing' || this.state === 'over')) {
       this.updateHorde(dt);

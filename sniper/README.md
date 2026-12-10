@@ -10,7 +10,7 @@ Everything runs locally: 3D models are generated in code, sounds are synthesized
 2. Open the page in **Safari**, tap **Share**, then **Add to Home Screen**.
 3. Launch it once from the home screen while online. After that it runs offline, full screen.
 
-Progress (cash, rifles, upgrades, stars) is saved on the device.
+Progress (cash, DNA, weapons, upgrades, stars) is saved on the device as you play: earnings are written every second and whenever the app goes to the background, and a mission's result is saved the moment it is decided. A backup copy of the save is kept too.
 
 ## Controls
 
@@ -35,13 +35,13 @@ Progress (cash, rifles, upgrades, stars) is saved on the device.
   - **Pistols** (3): always carried, swap in a quarter of a second, never run out.
   - **Rockets** (2): unlimited rockets with a long reload and a splash blast. A rocket that lands next to your own wall damages it.
 - Reloads keep running in the background after you switch weapons, so you can fire a rocket and go back to sniping while it reloads.
-- Every weapon has damage, magazine, reload and a class-specific fourth upgrade (stability, control or blast radius).
+- Every weapon has 15 damage levels and 10 levels each of magazine, reload and a class-specific fourth upgrade (stability, control or blast radius). The wall has 12 reinforcement levels.
 - Five infected types: walkers, runners, brutes, helmeted soldiers (aim for the face) and bloaters that explode.
 - **Horde mode** (opens after the 8 Hollow Creek campaign missions): play as the infected against an outpost held by AI defenders.
   - Spend **brains** (earned every second) to send zombies: drag a card onto the green zone, or pick a card and tap the field. Drag to pan, pinch or use +/- to zoom.
   - Defenders only shoot what they can see, so tall cover hides your horde. The sniper shows a red laser before it fires and its status turns green while it reloads; the rocket launcher marks its target with a red ring; the machine gunner covers the last stretch before the wall.
   - Abilities: Fog (defenders aim slower and miss more), Roar (the horde runs faster), Burrow (your next zombies dig up at the wall).
-  - Earn **DNA** from sieges and spend it in the **Lab** to unlock zombie types and abilities, mutate zombies (health, speed, wall damage) and raise brain income. DNA is separate from the campaign's cash.
+  - Earn **DNA** from sieges and spend it in the **Lab** to unlock zombie types and abilities, mutate zombies up to 15 levels (health, speed, wall damage), upgrade abilities up to 10 levels and raise brain income over 12 levels. DNA is separate from the campaign's cash.
   - 12 sieges across the three maps, plus an endless siege where each rebuilt outpost is stronger.
 - Headshot dismemberment, slow-motion bullet kill cam on the final and boss kills, radar, wall damage, and field items.
 

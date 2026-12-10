@@ -308,9 +308,10 @@ wModuleInit();
   worker.terminate();
   return { lines, prefixed: patchCompat('x').startsWith(GPU_TRACE), fromWorker };
 });
-check('the Safari engine logs the GPU memory it reserves and uploads', gpuTrace.prefixed && JSON.stringify(gpuTrace.lines.slice(0, 3)) === JSON.stringify(['[aia] GPU buffer 67 MB, 67 MB so far', '[aia] GPU buffer 101 MB, 168 MB so far', '[aia] GPU upload 134 MB of 168 MB']), JSON.stringify(gpuTrace.lines));
-check('…and a GPU that goes away', gpuTrace.lines.length === 4 && /^\[aia\] GPU device lost: destroyed/.test(gpuTrace.lines[3]), JSON.stringify(gpuTrace.lines));
-check('…and in the engine worker those lines reach the app the way the engine log does', JSON.stringify(gpuTrace.fromWorker) === JSON.stringify([{ verb: 'console.log', args: ['[aia] GPU buffer 34 MB, 34 MB so far'] }]), JSON.stringify(gpuTrace.fromWorker));
+check('the Safari engine says whether it got a GPU', JSON.stringify(gpuTrace.lines.slice(0, 2)) === JSON.stringify(['[aia] GPU adapter found', '[aia] GPU device ready']), JSON.stringify(gpuTrace.lines));
+check('…logs the GPU memory it reserves and uploads', gpuTrace.prefixed && JSON.stringify(gpuTrace.lines.slice(2, 5)) === JSON.stringify(['[aia] GPU buffer 67 MB, 67 MB so far', '[aia] GPU buffer 101 MB, 168 MB so far', '[aia] GPU upload 134 MB of 168 MB']), JSON.stringify(gpuTrace.lines));
+check('…and a GPU that goes away', gpuTrace.lines.length === 6 && /^\[aia\] GPU device lost: destroyed/.test(gpuTrace.lines[5]), JSON.stringify(gpuTrace.lines));
+check('…and in the engine worker those lines reach the app the way the engine log does', JSON.stringify(gpuTrace.fromWorker) === JSON.stringify(['[aia] GPU adapter found', '[aia] GPU device ready', '[aia] GPU buffer 34 MB, 34 MB so far'].map(t => ({ verb: 'console.log', args: [t] }))), JSON.stringify(gpuTrace.fromWorker));
 
 // 11. Engine updates reach phones that already cached the engine. A phone had the old (unpatched) vendor/wllama.mjs
 // in its engine cache, which was never refreshed. After an update, stale engine files are dropped and fetched anew.
@@ -431,6 +432,53 @@ const lost = await page.evaluate(async () => {
 check('the GPU going away mid-load stops it with a clear message', /GPU stopped while loading it \(destroyed/.test(lost.err || '') && !!lost.lostLine, JSON.stringify(lost));
 check('…without retrying on the CPU', lost.attempts?.length === 1 && lost.attempts.every(l => /attempt: GPU/.test(l)), JSON.stringify(lost.attempts));
 check('…and the report says where it was and whether storage was answering', /^--- ended at \d+% \(.*\)\. (No read waiting for storage|Reads waiting for storage)/.test(lost.endLine || ''), lost.endLine);
+
+// 15. llama.cpp didn't get the GPU (seen on the iPhone: "CPU model buffer size = 2766 MiB", no layers offloaded, then
+// iOS closed the app while the weights were read into CPU memory). A model too big for the CPU here is stopped before
+// its weights are read, after one more try on the GPU. This test browser's Safari engine never gets a GPU device, so
+// that is the case here; the limit is scaled down below the 0.6B model's size.
+const nogpu = await page.evaluate(async () => {
+  const validate = WebAssembly.validate;
+  WebAssembly.validate = (b) => (b && b.length === 13 && b[11] === 4) ? false : validate(b);
+  globalThis.__aiaIosCpuLimit = 100e6;
+  const reg = await import('./src/models/registry.js');
+  const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B'); m.gpu = true;
+  const texts = [];
+  const off = reg.modelsStore.subscribe(s => { const t = s.status?.text; if (t && texts.at(-1) !== t) texts.push(t); });
+  const out = {};
+  try { await reg.getEngine(m.ref); out.loaded = true; await reg.unloadLocal(); }
+  catch (e) { out.err = e.message; }
+  off();
+  const log = reg.modelsStore.get().status?.log || [];
+  out.attempts = log.filter(l => /^--- attempt/.test(l));
+  out.maxPct = Math.max(0, ...texts.map(t => +(/Loading model into memory… (\d+)%/.exec(t)?.[1] ?? 0)));
+  out.retryShown = texts.some(t => /The GPU wasn't ready; trying again/.test(t));
+  out.gpuLines = log.filter(l => /\[aia\] GPU (adapter|device)/.test(l)).length;
+  out.untraced = log.some(l => /^--- attempt: GPU.*without the GPU trace ---$/.test(l));
+  out.hints = localStorage.getItem('aia.wllama.hints');
+  WebAssembly.validate = validate; delete globalThis.__aiaIosCpuLimit;
+  return out;
+});
+check("a model that would land wholly in CPU memory on the iPhone is stopped before its weights are read", /couldn't use the phone's GPU this time/.test(nogpu.err || '') && nogpu.maxPct < 50, JSON.stringify(nogpu));
+check('…after trying the GPU once more, and never on the CPU', nogpu.retryShown && nogpu.attempts.length >= 1 && nogpu.attempts.every(l => /attempt: GPU/.test(l)), JSON.stringify(nogpu));
+check('…and the log shows what the GPU did', nogpu.gpuLines >= 1, String(nogpu.gpuLines));
+check('…the second try runs without the GPU trace, and the trace stays on when that changes nothing', nogpu.untraced && !/noGpuTrace/.test(nogpu.hints || ''), JSON.stringify({ untraced: nogpu.untraced, hints: nogpu.hints }));
+// The crash report keeps the engine lines that tell the story (attempts, GPU, buffers), not just the last ones.
+const keyRep = await page.evaluate(async () => {
+  const reg = await import('./src/models/registry.js');
+  const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B');
+  const tail = Array.from({ length: 30 }, (_, i) => `2.0s [debug] print_info: token ${i}`);
+  localStorage.setItem('aia.loadingModel', JSON.stringify({ ref: m.ref, name: m.name, bytes: 4e8, t: Date.now(), at: 'Loading model into memory… 67% (1.96 GB of 2.91 GB)', key: ['--- attempt: GPU, default threads, 2.91 GB ---', '0.1s [info] [aia] GPU device request failed: test'], tail }));
+  await reg.checkLoadCrash(); await reg.refreshModels();
+  const text = await reg.loadReport(m.ref);
+  const mm = reg.manifestFor(m.ref);
+  const vfs = await import('./src/core/vfs.js');
+  const man = await vfs.readJSON(`${mm.dir}/manifest.json`);
+  delete man.loadCrashed; delete man.loadCrashes; delete man.lastCrash;
+  await vfs.writeJSON(`${mm.dir}/manifest.json`, man); await reg.refreshModels();
+  return text;
+});
+check('the crash report keeps the key engine lines', /Key engine lines:\n--- attempt: GPU.*\n.*GPU device request failed: test/.test(keyRep), keyRep.split('\n').slice(-8).join(' | '));
 
 const errs = logs.filter(l => /pageerror/.test(l));
 if (errs.length) console.log(errs.slice(0, 5).join('\n'));

@@ -30,6 +30,20 @@ function zicon(key) {
   if (key === 'soldier') s += '<rect x="9" y="3" width="22" height="7" rx="2" fill="#4e5a39"/>';
   return s + '</svg>';
 }
+// Level display: pips for short tracks, a bar with "LV n/max" for long ones.
+function levels(n, max) {
+  if (max <= 6) return `<div class="pips">${Array.from({ length: max }, (_, i) => `<i class="${i < n ? 'f' : ''}"></i>`).join('')}</div>`;
+  return `<div class="lvl"><span class="lvb"><i style="width:${Math.round(n / max * 100)}%"></i></span><span class="lvt">LV ${n}/${max}</span></div>`;
+}
+// The number an upgrade changes, for showing "now → next level".
+function upgValue(st, key) {
+  if (key === 'dmg') return String(st.dmg);
+  if (key === 'mag') return String(st.mag);
+  if (key === 'rel') return st.reload.toFixed(2) + 's';
+  if (st.cls === 'rocket') return st.blast + ' m';
+  if (st.cls === 'sniper') return Math.round((1.4 - st.sway) / 1.1 * 100) + '%';
+  return Math.round((1 - st.spreadMax / 0.05) * 100) + '%';
+}
 const UNIT_NAME = key => key === 'boss' ? 'Butcher' : ZOMBIES[key].name;
 const AICON = {
   fog: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 10h11M7 14h13M3 18h12M9 6h8"/></svg>',
@@ -93,7 +107,14 @@ export class UI {
     this.bindHorde();
     this.resize();
     window.addEventListener('orientationchange', () => setTimeout(() => this.checkOrientation(), 300));
-    document.addEventListener('visibilitychange', () => { if (document.hidden && this.g.state === 'playing') this.pause(); });
+    // iOS gives no warning before closing an app or when the battery dies, so save whenever the game is hidden
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) return;
+      this.g.bankProgress(true);
+      if (this.g.state === 'playing') this.pause();
+    });
+    window.addEventListener('pagehide', () => this.g.bankProgress(true));
+    document.addEventListener('freeze', () => this.g.bankProgress(true));
     document.addEventListener('gesturestart', e => e.preventDefault());
     document.addEventListener('dblclick', e => e.preventDefault());
   }
@@ -477,8 +498,10 @@ export class UI {
           const info = upgradeInfo(cls, U.key);
           const lvl = u[U.key] || 0;
           const cost = upgradeCost(id, U.key, lvl);
-          const pips = Array.from({ length: info.max }, (_, i) => `<i class="${i < lvl ? 'f' : ''}"></i>`).join('');
-          html += `<div class="up"><div><div class="nm">${info.name}</div><div class="ds">${info.info}</div><div class="pips">${pips}</div></div>
+          const now = upgValue(weaponStats(id, u), U.key);
+          const nxt = cost === null ? null : upgValue(weaponStats(id, { ...u, [U.key]: lvl + 1 }), U.key);
+          const change = nxt === null ? `<b>${now}</b>` : nxt === now ? `<b>${now}</b> (rises at a later level)` : `<b>${now} → ${nxt}</b>`;
+          html += `<div class="up"><div><div class="nm">${info.name} <span class="kv">· ${change}</span></div><div class="ds">${info.info}</div>${levels(lvl, info.max)}</div>
             ${cost === null ? '<span class="kv"><b>MAX</b></span>' : `<button class="btn ${save.cash >= cost ? 'primary' : ''}" data-up="${U.key}" ${save.cash >= cost ? '' : 'disabled'}>${fmt(cost)}</button>`}</div>`;
         }
       }
@@ -504,8 +527,7 @@ export class UI {
           <button class="btn ${save.cash >= it.price ? 'primary' : ''}" data-item-buy="${it.key}" ${save.cash >= it.price ? '' : 'disabled'}>${fmt(it.price)}</button></div>`;
       }
       const wl = save.wall, next = WALL_LEVELS[wl + 1];
-      const pips = Array.from({ length: WALL_LEVELS.length - 1 }, (_, i) => `<i class="${i < wl ? 'f' : ''}"></i>`).join('');
-      html += `<div class="sectionT">OUTPOST</div><div class="up"><div><div class="nm">Reinforce the wall</div><div class="ds">Wall strength ${WALL_LEVELS[wl].hp.toLocaleString('en-US')}${next ? ' → ' + next.hp.toLocaleString('en-US') : ''}</div><div class="pips">${pips}</div></div>
+      html += `<div class="sectionT">OUTPOST</div><div class="up"><div><div class="nm">Reinforce the wall</div><div class="ds">Wall strength ${WALL_LEVELS[wl].hp.toLocaleString('en-US')}${next ? ' → ' + next.hp.toLocaleString('en-US') : ''}</div>${levels(wl, WALL_LEVELS.length - 1)}</div>
         ${next ? `<button class="btn ${save.cash >= next.cost ? 'primary' : ''}" id="wallBuy" ${save.cash >= next.cost ? '' : 'disabled'}>${fmt(next.cost)}</button>` : '<span class="kv"><b>MAX</b></span>'}</div>`;
       body.innerHTML = html;
       for (const b of body.querySelectorAll('[data-item-buy]')) {
@@ -838,12 +860,13 @@ export class UI {
     const H = save.horde;
     const btn = (attr, cost, label) => cost === null ? '<span class="kv"><b>MAX</b></span>'
       : `<button class="btn ${H.dna >= cost ? 'primary' : ''}" ${attr} ${H.dna >= cost ? '' : 'disabled'}>${label ? label + ' · ' : ''}${cost} DNA</button>`;
-    const pips = (n, max) => `<div class="pips">${Array.from({ length: max }, (_, i) => `<i class="${i < n ? 'f' : ''}"></i>`).join('')}</div>`;
-    let left = `<div class="sectionT" style="margin-top:0">ZOMBIES</div><p class="kv" style="margin:0 0 4px">Each mutation adds ${Math.round(MUTATION.hp * 100)}% health, ${Math.round(MUTATION.speed * 100)}% speed and ${Math.round(MUTATION.wall * 100)}% wall damage.</p>`;
+    const pips = levels;
+    let left = `<div class="sectionT" style="margin-top:0">ZOMBIES</div><p class="kv" style="margin:0 0 4px">Each mutation adds ${Math.round(MUTATION.hp * 100)}% health, ${MUTATION.speed * 100}% speed and ${Math.round(MUTATION.wall * 100)}% wall damage, up to ${MUTATION.max} times.</p>`;
     for (const U of HORDE_UNITS) {
       const owned = !!H.units[U.key], lvl = H.mut[U.key] || 0;
-      left += `<div class="up"><div class="li">${zicon(U.key)}<div><div class="nm">${UNIT_NAME(U.key)} <span class="kv">· ${U.cost} brains</span></div><div class="ds">${U.desc}</div>${owned ? pips(lvl, MUTATION.max) : ''}</div></div>
-        ${owned ? btn(`data-mut="${U.key}"`, mutationCost(U.key, lvl), 'Mutate') : btn(`data-unit="${U.key}"`, U.unlock, 'Unlock')}</div>`;
+      const boost = owned && lvl ? `<div class="ds">Now <b>+${Math.round(MUTATION.hp * lvl * 100)}% health, +${Math.round(MUTATION.speed * lvl * 1000) / 10}% speed, +${Math.round(MUTATION.wall * lvl * 100)}% wall damage</b></div>` : '';
+      left += `<div class="up"><div class="li">${zicon(U.key)}<div><div class="nm">${UNIT_NAME(U.key)} <span class="kv">· ${U.cost} brains</span></div><div class="ds">${U.desc}</div>${boost}${owned ? pips(lvl, MUTATION.max) : ''}</div></div>
+        ${owned ? btn(`data-mut="${U.key}"`, mutationCost(U.key, lvl), '') : btn(`data-unit="${U.key}"`, U.unlock, 'Unlock')}</div>`;
     }
     let right = '<div class="sectionT" style="margin-top:0">ABILITIES</div>';
     for (const A of HORDE_ABILITIES) {
@@ -851,11 +874,11 @@ export class UI {
       const info = st ? (A.key === 'burrow' ? `${st.n} zombies, every ${st.cd}s` : `Lasts ${st.dur}s, every ${st.cd}s`) : '';
       const next = lvl === 0 ? A.unlock : lvl - 1 < A.max ? A.cost[lvl - 1] : null;
       right += `<div class="up"><div><div class="nm">${A.name}${info ? ` <span class="kv">· ${info}</span>` : ''}</div><div class="ds">${A.desc}</div>${lvl ? pips(lvl - 1, A.max) : ''}</div>
-        ${btn(`data-abil="${A.key}"`, next, lvl ? 'Upgrade' : 'Unlock')}</div>`;
+        ${btn(`data-abil="${A.key}"`, next, lvl ? '' : 'Unlock')}</div>`;
     }
     const inc = H.income || 0;
     right += `<div class="sectionT">HIVE</div><div class="up"><div><div class="nm">${HIVE.name} <span class="kv">· ${brainIncome().toFixed(1).replace('.0', '')} brains/s</span></div><div class="ds">${HIVE.desc}</div>${pips(inc, HIVE.max)}</div>
-      ${btn('data-hive="1"', inc < HIVE.max ? HIVE.cost[inc] : null, 'Upgrade')}</div>`;
+      ${btn('data-hive="1"', inc < HIVE.max ? HIVE.cost[inc] : null, '')}</div>`;
     $('labUnits').innerHTML = left;
     $('labAbil').innerHTML = right;
     const pay = cost => { if (cost === null || H.dna < cost) return false; H.dna -= cost; persist(); this.audio.buy(); return true; };

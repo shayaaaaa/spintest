@@ -134,7 +134,7 @@ export async function checkLoadCrash() {
   if (m) {
     const man = await vfs.readJSON(`${m.dir}/manifest.json`, {});
     count = (man.loadCrashes || (man.loadCrashed ? 1 : 0)) + 1;
-    await vfs.writeJSON(`${m.dir}/manifest.json`, { ...man, loadCrashed: Date.now(), loadCrashes: count, lastCrash: { t: v.t, at: v.at || '', lastRead: v.lastRead || '', reads: v.reads || '', tail: v.tail || [] } }).catch(() => {});
+    await vfs.writeJSON(`${m.dir}/manifest.json`, { ...man, loadCrashed: Date.now(), loadCrashes: count, lastCrash: { t: v.t, at: v.at || '', lastRead: v.lastRead || '', reads: v.reads || '', key: v.key || [], tail: v.tail || [] } }).catch(() => {});
     // Cut off while splitting the file into parts: the parts written so far aren't used, so free their space.
     if (/^Preparing/.test(v.at || '')) {
       const keep = new Set(man.gguf?.files || []);
@@ -168,6 +168,11 @@ let loadingEngine = null;
 export function cancelLoad() { loadingEngine?.cancel?.(); }
 
 // A report for "Copy details": the model, what the browser offers, and the engine's log from the last load.
+// The engine lines that say how a load went (attempts, GPU, buffers, warnings), kept with a crash marker: the last
+// lines alone are often just the tokenizer's.
+const KEY_LINE = /^---|webgpu|offload|\[aia\]|\[(warn|error)\]|buffer size|assigned to device|wasm memory/i;
+const keyLines = (log) => (log || []).filter(l => KEY_LINE.test(l) && !/control-looking token|is not marked as EOG/.test(l)).slice(-30);
+
 export async function loadReport(ref) {
   const m = manifestFor(ref);
   const st = modelsStore.get().status;
@@ -180,7 +185,7 @@ export async function loadReport(ref) {
     `Model: ${m?.name || m?.id || ref} · ${m?.bytes ? (m.bytes / 1e9).toFixed(2) + ' GB' : '?'} · ${m?.engine || ''}`,
     env,
     st?.ref === ref && st.state === 'error' ? `Result: ${st.text}` : `Status: ${st?.state || 'idle'}`,
-    ...(m?.lastCrash ? ['', `Last crash: iOS closed the app ${crashWhere(m.lastCrash.at) || 'while loading it'} (${m.loadCrashes || 1}× so far, ${new Date(m.lastCrash.t).toISOString()}).${m.lastCrash.lastRead ? ` Last file read: ${m.lastCrash.lastRead}.` : ''}${m.lastCrash.reads ? ` ${m.lastCrash.reads}` : ''} Last engine lines before it:`, ...(m.lastCrash.tail?.length ? m.lastCrash.tail : ['(none)'])] : []),
+    ...(m?.lastCrash ? ['', `Last crash: iOS closed the app ${crashWhere(m.lastCrash.at) || 'while loading it'} (${m.loadCrashes || 1}× so far, ${new Date(m.lastCrash.t).toISOString()}).${m.lastCrash.lastRead ? ` Last file read: ${m.lastCrash.lastRead}.` : ''}${m.lastCrash.reads ? ` ${m.lastCrash.reads}` : ''}`, ...(m.lastCrash.key?.length ? ['Key engine lines:', ...m.lastCrash.key] : []), 'Last engine lines before it:', ...(m.lastCrash.tail?.length ? m.lastCrash.tail : ['(none)'])] : []),
     '', 'Engine log:', ...(st?.ref === ref && st.log?.length ? st.log : ['(no log)']),
   ].join('\n');
 }
@@ -198,7 +203,7 @@ export async function getEngine(ref) {
   // a crash; an out-of-memory kill doesn't fire it.
   // It is rewritten on every progress update, engine log line and file read, so it holds the last step before a kill.
   let engine = null, marking = false, lastText = '';
-  const mark = () => { if (marking) try { localStorage.setItem(LOADING_KEY, JSON.stringify({ ref, name: m.name || m.id, bytes: m.bytes || 0, t: Date.now(), at: lastText.replace(/\s*·?\s*(waiting )?\d+ s$/, ''), lastRead: engine?.lastRead || '', reads: engine?.readState?.() || '', tail: engine?.loadLog?.slice(-25) || [] })); } catch {} };
+  const mark = () => { if (marking) try { localStorage.setItem(LOADING_KEY, JSON.stringify({ ref, name: m.name || m.id, bytes: m.bytes || 0, t: Date.now(), at: lastText.replace(/\s*·?\s*(waiting )?\d+ s$/, ''), lastRead: engine?.lastRead || '', reads: engine?.readState?.() || '', key: keyLines(engine?.loadLog), tail: engine?.loadLog?.slice(-25) || [] })); } catch {} };
   const clearMarker = () => { marking = false; try { localStorage.removeItem(LOADING_KEY); } catch {} };
   const onProgress = (p) => {
     setStatus({ state: 'loading', ref, text: p.text, progress: p.progress });

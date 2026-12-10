@@ -30,6 +30,9 @@ function boot() {
   requestAnimationFrame(frame);
 }
 
+// Ask the browser not to clear this game's saved progress when the device is low on space.
+try { navigator.storage?.persist?.().catch(() => {}); } catch (e) { /* not supported */ }
+
 try {
   boot();
 } catch (err) {
