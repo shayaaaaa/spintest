@@ -914,11 +914,12 @@ export class UI {
     const low = g.hTime < 20;
     if (c.low !== low) { c.low = low; $('hTimer').classList.toggle('low', low); }
     const L = g.level;
-    set('hObj', (L.endless ? `ROUND ${g.round}${g.rush > 0 ? ` · RUSH +${Math.round(g.rush * 100)}% DNA` : ''}` : `SIEGE ${L.i + 1} · ${L.name.toUpperCase()}`) + (g.burrowN > 0 ? ` · BURROW ×${g.burrowN}` : ''));
+    set('hObj', (L.endless ? `ROUND ${g.round}` : `SIEGE ${L.i + 1} · ${L.name.toUpperCase()}`) + (g.burrowN > 0 ? ` · BURROW ×${g.burrowN}` : ''));
     const rv = !!L.endless && !g.ending;
     if (c.rv !== rv) { c.rv = rv; $('hRush').hidden = !rv; }
     const rok = g.hTime > 30;
     if (c.rok !== rok) { c.rok = rok; $('hRush').classList.toggle('off', !rok); }
+    if (rv) set('rushLabel', `RUSH · −30s · +${g.rushGain()} BRAINS`);
     // cards
     const ukey = HORDE_UNITS.filter(u => H.units[u.key]).map(u => u.key).join();
     if (c.cards !== ukey) {
@@ -988,7 +989,7 @@ export class UI {
       <div class="tally"><div><b>${st.sent}</b><span>SENT</span></div><div><b>${st.lost}</b><span>LOST</span></div><div><b>${Math.round(st.dmg).toLocaleString('en-US')}</b><span>WALL DAMAGE</span></div><div><b>${st.dodged}</b><span>SNIPER MISSES</span></div></div>
       <div class="payout">
         <div class="row"><span>Wall damage</span><b>${r.dna} DNA</b></div>
-        ${endless ? `<div class="row"><span>Outposts broken</span><b>${r.bonus} DNA</b></div>${r.rush ? `<div class="row"><span>Rush bonuses</span><b>${r.rush} DNA</b></div>` : ''}` : `<div class="row"><span>Siege reward${r.win && !r.first ? ' (replay)' : ''}</span><b>${r.bonus} DNA</b></div>`}
+        ${endless ? `<div class="row"><span>Outposts broken</span><b>${r.bonus} DNA</b></div>` : `<div class="row"><span>Siege reward${r.win && !r.first ? ' (replay)' : ''}</span><b>${r.bonus} DNA</b></div>`}
         <div class="row tot"><span>Total earned</span><b>${r.total} DNA</b></div>
       </div>
       <div class="actions">
