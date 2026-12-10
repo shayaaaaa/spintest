@@ -39,6 +39,42 @@ check('the step that reserves memory for the weights is shown before reading the
 check('small model loads and answers', good.reply.length > 0, good.reply);
 check('no crash marker left after a normal load', good.marker === null);
 
+// 1b. What loading a GGUF costs in memory (catalog.memNeedGB). The facts read from the file's header match the
+// catalog's and llama.cpp's own KV cache size. On an iPhone (about 4 GB for a web app) the Qwen3.5 4B file that
+// closed the app there is rated too big, the app points to a model that fits, and what the phone does moves the budget.
+const mem = await page.evaluate(async () => {
+  const reg = await import('./src/models/registry.js');
+  const vfs = await import('./src/core/vfs.js');
+  const cat = await import('./src/models/catalog.js');
+  const plat = await import('./src/core/platform.js');
+  const { ggufMemInfo } = await import('./src/models/local/gguf-info.js');
+  const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B'); m.gpu = false;
+  const info = await ggufMemInfo(await vfs.getFile(`${m.dir}/${m.gguf.files[0]}`));
+  const risk = await reg.loadRisk(m.ref);
+  const saved = (await vfs.readJSON(`${m.dir}/manifest.json`, {})).gguf?.mem;
+  const eng = await reg.getEngine(m.ref);
+  const kvLine = eng.loadLog.find(l => /KV buffer size/.test(l)) || '';
+  await reg.unloadLocal();
+  const wasIos = plat.env.get().ios;
+  localStorage.removeItem('aia.modelMemory'); plat.env.set({ ios: true });
+  const usable = plat.modelMemoryGB();
+  const xl = cat.memNeedGB(2.912, 8192, cat.catalogMem('unsloth/Qwen3.5-4B-GGUF', 'Qwen3.5-4B-UD-Q4_K_XL.gguf'), 'Qwen3.5-4B-UD-Q4_K_XL.gguf');
+  const two = cat.GGUF_CATALOG.find(x => x.name === 'Qwen3.5 2B');
+  const out = { info, saved, catalog: cat.GGUF_CATALOG.find(x => x.name === 'Qwen3 0.6B').mem, need: risk.needGB, kvMiB: +(/KV buffer size =\s*([\d.]+) MiB/.exec(kvLine)?.[1] || 0), usable, xl,
+    xlFit: cat.fitRating(xl, usable).label, twoFit: cat.fitRating(cat.memNeedGB(two.sizeGB, two.context, two.mem, two.file), usable).label,
+    start: cat.startHere(usable)?.name, suggest: cat.suggestSmaller(usable, 'Qwen3.5-4B-UD-Q4_K_XL') };
+  plat.noteModelMemory(3.6, false); out.afterCrash = plat.modelMemoryGB();
+  plat.noteModelMemory(1.0, false); out.afterTinyCrash = plat.modelMemoryGB();
+  plat.noteModelMemory(4.3, true); out.afterLoad = plat.modelMemoryGB();
+  localStorage.removeItem('aia.modelMemory'); plat.env.set({ ios: wasIos });
+  return out;
+});
+check('a GGUF header gives the extra memory of its vocabulary table and its KV cache per token, as in the catalog', mem.info.tied && mem.info.embP === mem.catalog.embP && Math.abs(mem.info.extraGB - mem.catalog.extraGB) < 0.005 && mem.info.kv === mem.catalog.kv && JSON.stringify(mem.saved) === JSON.stringify(mem.info), JSON.stringify({ info: mem.info, catalog: mem.catalog, saved: mem.saved }));
+check('…its KV cache estimate matches what llama.cpp reserves', mem.kvMiB > 0 && Math.abs(mem.info.kv * 8192 / 2 ** 20 - mem.kvMiB) / mem.kvMiB < 0.02, `${(mem.info.kv * 8192 / 2 ** 20).toFixed(0)} MiB estimated, ${mem.kvMiB} MiB in the log; need ${mem.need?.toFixed(2)} GB`);
+check('on an iPhone the Qwen3.5 4B file that closed the app is rated too big (about 4.6 GB for 4 GB)', mem.usable === 4 && mem.xl > 4.4 && mem.xl < 4.75 && mem.xlFit === 'Probably too big', JSON.stringify({ usable: mem.usable, xl: mem.xl, fit: mem.xlFit }));
+check('…Qwen3.5 2B runs well there, starts the list, and is what the app suggests instead', mem.twoFit === 'Runs well' && mem.start === 'Qwen3.5 2B' && /^Qwen3\.5 2B \(1\.3 GB\)/.test(mem.suggest), JSON.stringify({ two: mem.twoFit, start: mem.start, suggest: mem.suggest }));
+check('a crash lowers the budget (by a quarter at most), a model that loaded raises it', Math.abs(mem.afterCrash - 3.492) < 0.01 && mem.afterTinyCrash === 3 && mem.afterLoad === 4.3, JSON.stringify({ afterCrash: mem.afterCrash, tiny: mem.afterTinyCrash, afterLoad: mem.afterLoad }));
+
 // 2. A broken model file: llama.cpp fails, and the app must say so instead of showing "Ready".
 const bad = await page.evaluate(async () => {
   const reg = await import('./src/models/registry.js');

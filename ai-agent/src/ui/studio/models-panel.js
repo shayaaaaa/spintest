@@ -7,11 +7,11 @@ import { bus } from '../../core/bus.js';
 import { Seg, Progress, toast, confirmDialog, openMenu, Banner, openSheet, Empty } from '../kit.js';
 import { downloads, pause, resume, cancel, restorePending } from '../../models/downloader.js';
 import { modelsStore, refreshModels, installGGUF, installMLC, installONNX, installSafetensors, deleteModel, engineLabel, unloadLocal, getEngine, cancelLoad, loadReport } from '../../models/registry.js';
-import { GGUF_CATALOG, ONNX_CATALOG, TRAIN_CATALOG, memNeedGB, fitRating, quantOf, quantLabel } from '../../models/catalog.js';
+import { GGUF_CATALOG, ONNX_CATALOG, TRAIN_CATALOG, memNeedGB, fitRating, catalogMem, startHere, quantOf, quantLabel } from '../../models/catalog.js';
 import { searchModels, listFiles } from '../../models/hf.js';
 import { fmtBytes, fmtDuration } from '../../core/util.js';
 import { settings, setSetting } from '../../core/settings.js';
-import { env, memoryBudgetGB } from '../../core/platform.js';
+import { env, modelMemoryGB } from '../../core/platform.js';
 
 const ROLE_LABELS = { agent: 'Agent', chat: 'Chat', code: 'Code', complete: 'Autocomplete', subagent: 'Subagents' };
 
@@ -76,9 +76,10 @@ async function copyLoadReport(m) {
   toast(copied ? 'Details copied. Paste them into a message to the developer. Also saved in Hub → logs.' : 'Saved to Hub → logs → model-load.txt.', 'ok', 7000);
 }
 
-function FitTag({ sizeGB, context, params }) {
-  const f = fitRating(memNeedGB(sizeGB, context, params), memoryBudgetGB());
-  return html`<span class=${'tag ' + f.cls}>${f.label}</span>`;
+// How well a model fits in the memory this device gives it (catalog.memNeedGB against platform.modelMemoryGB).
+function FitTag({ sizeGB, context, mem, file }) {
+  const need = memNeedGB(sizeGB, context, mem, file), f = fitRating(need, modelMemoryGB());
+  return html`<span class=${'tag ' + f.cls} title=${`Needs about ${need.toFixed(1)} GB of memory`}>${f.label}</span>`;
 }
 
 // Other panels can ask for a catalog section (e.g. Train → "Get one" opens "For training").
@@ -92,12 +93,13 @@ function Catalog() {
   const [mlc, setMlc] = useState(null);
   useEffect(() => bus.on('models-tab', (t) => setTab(t)), []);
   useEffect(() => { if (tab === 'webllm' && !mlc) import('../../models/local/webllm.js').then(m => m.webllmCatalog()).then(setMlc).catch(e => toast(e.message, 'err')); }, [tab]);
+  const start = startHere(modelMemoryGB());
   const dlBtn = (onClick, done) => done ? html`<span class="tag ok">Downloaded</span>` : html`<button class="btn sm primary" onClick=${() => onClick().then(() => toast('Download started', 'ok')).catch(e => toast(String(e.message || e), 'err', 6000))}><${Icon} name="download" />Download</button>`;
   return html`<div class="section-title"><${Icon} name="sparkles" size=${14} />Get models</div>
     <${Seg} value=${tab} onChange=${setTab} options=${[{ value: 'recommended', label: 'Recommended' }, { value: 'voice', label: 'Voice & vision' }, { value: 'train', label: 'For training' }, { value: 'webllm', label: 'WebLLM' }, { value: 'search', label: 'Search HF' }]} />
     <div style="margin-top:10px">
     ${tab === 'recommended' && GGUF_CATALOG.map(m => html`<div class="mcard"><div class="mi"><${Icon} name=${m.tags.includes('vision') ? 'image' : m.tags.includes('code') ? 'code' : 'cpu'} /></div><div class="grow">
-      <div class="mt">${m.name}<${FitTag} sizeGB=${m.sizeGB} context=${m.context} params=${m.params} />${m.tags.includes('recommended') ? html`<span class="tag accent">Start here</span>` : ''}</div>
+      <div class="mt">${m.name}<${FitTag} sizeGB=${m.sizeGB} context=${m.context} mem=${m.mem} file=${m.file} />${m === start ? html`<span class="tag accent">Start here</span>` : ''}</div>
       <div class="ms">${m.sizeGB} GB · ${m.params} · ${quantLabel(m.file)} · llama.cpp (GGUF)</div><div class="mb">${m.blurb}</div>
       <div class="acts">${dlBtn(() => installGGUF(m), have(x => x.source?.repo === m.repo && (x.gguf?.files?.includes(m.file) || x.gguf?.splitFrom === m.file.split('/').pop())))}<button class="btn sm" onClick=${() => openRepo(m.repo, 'gguf')}><${Icon} name="layers" />Other sizes</button></div></div></div>`)}
     ${tab === 'voice' && ONNX_CATALOG.map(m => html`<div class="mcard"><div class="mi"><${Icon} name=${{ speech: 'mic', tts: 'speaker', embeddings: 'database', vision: 'image', llm: 'cpu' }[m.kind]} /></div><div class="grow">
@@ -137,7 +139,7 @@ function RepoFiles({ repo, kind, close }) {
   const ggufs = files.filter(f => f.path.endsWith('.gguf') && !/mmproj/i.test(f.path) && !/-0000[2-9]-of-/.test(f.path));
   const projs = files.filter(f => /mmproj.*\.gguf$/i.test(f.path));
   return html`${projs.length > 0 && html`<div class="field"><label>Vision projector (optional, lets the model see images)</label><select class="select" value=${mmproj} onChange=${e => setMmproj(e.target.value)}><option value="">None</option>${projs.map(p => html`<option value=${p.path}>${p.path} (${fmtBytes(p.size)})</option>`)}</select></div>`}
-    <div class="list">${ggufs.length ? ggufs.map(f => { const gb = f.size / 1e9; const fit = fitRating(memNeedGB(gb, 4096), memoryBudgetGB()); return html`<button class="li" onClick=${() => installGGUF({ repo, file: f.path, mmproj: mmproj || undefined, name: f.path.replace(/\.gguf$/, '').split('/').pop() }).then(() => { toast('Download started', 'ok'); close(); }).catch(e => toast(e.message, 'err', 6000))}>
+    <div class="list">${ggufs.length ? ggufs.map(f => { const gb = f.size / 1e9; const fit = fitRating(memNeedGB(gb, 8192, catalogMem(repo, f.path), f.path), modelMemoryGB()); return html`<button class="li" onClick=${() => installGGUF({ repo, file: f.path, mmproj: mmproj || undefined, name: f.path.replace(/\.gguf$/, '').split('/').pop() }).then(() => { toast('Download started', 'ok'); close(); }).catch(e => toast(e.message, 'err', 6000))}>
       <span class="li-icon"><${Icon} name="download" /></span><div class="li-main"><div class="li-title">${f.path}</div><div class="li-sub">${fmtBytes(f.size)}${quantOf(f.path)?.bits ? ` · ${quantOf(f.path).bits}-bit` : ''}</div></div><span class=${'tag ' + fit.cls}>${fit.label}</span></button>`; }) : html`<div class="li dim">No GGUF files in this repo</div>`}</div>
     <div class="help" style="margin-top:8px">Q4_K_M is the usual sweet spot. Q8_0 is higher quality but twice the size.</div>`;
 }

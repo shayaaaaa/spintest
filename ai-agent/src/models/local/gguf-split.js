@@ -47,24 +47,26 @@ function parseHeader(bytes) {
     if (p > bytes.length) throw new RangeError('header');
     if (key === 'general.alignment' && type === T.U32) alignment = v.getUint32(vstart, true);
     if (key === 'split.count') splitCount = type === T.U16 ? v.getUint16(vstart, true) : type === T.U32 ? v.getUint32(vstart, true) : 0;
-    kvs.push({ key, start, end: p });
+    kvs.push({ key, type, vstart, start, end: p });
   }
   const tensors = [];
   for (let i = 0; i < nTensors; i++) {
     const start = p;
-    str();
+    const name = str();
     const nd = u32();
-    p += 8 * nd + 4;
+    const dims = [];
+    for (let d = 0; d < nd; d++) dims.push(u64());
+    const type = u32();
     const offset = u64();
     if (p > bytes.length) throw new RangeError('header');
-    tensors.push({ start, end: p, offset });
+    tensors.push({ start, end: p, offset, name, dims, type });
   }
   const dataStart = Math.ceil(p / alignment) * alignment;
   return { version, kvs, tensors, alignment, splitCount, dataStart };
 }
 
 // Reads as much of the file as the header needs (tokenizer metadata can be tens of MB).
-async function readHeader(file) {
+export async function readHeader(file) {
   for (let n = 16 * 1024 * 1024; ; n *= 2) {
     const bytes = new Uint8Array(await file.slice(0, Math.min(n, file.size)).arrayBuffer());
     try { return { h: parseHeader(bytes), bytes }; }

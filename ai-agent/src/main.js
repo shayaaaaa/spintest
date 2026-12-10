@@ -85,9 +85,10 @@ async function boot() {
     if (!c) return;
     const { toast } = await import('./ui/kit.js');
     const times = c.count > 1 ? ` This has happened ${c.count} times.` : '';
-    if (c.reserving) return toast(`iOS closed the app while loading ${c.name}, ${c.where}. The model needs more memory than iOS lets a web app use on this phone, so this file can't run here.${times} Pick a smaller one, such as Qwen3.5 4B (2.7 GB) in Studio → Models.`, 'warn', 14000);
+    const pick = c.suggest ? `, such as ${c.suggest}` : '';
+    if (c.reserving) return toast(`iOS closed the app while loading ${c.name}, ${c.where}. The model needs more memory than iOS lets a web app use on this phone, so this file can't run here.${times} Pick a smaller model${pick} in Studio → Models.`, 'warn', 14000);
     if (c.preparing) return toast(`The app was closed while preparing ${c.name} for this phone, ${c.where.replace(/ of preparing it for this phone$/, '')}. That step shouldn't need much memory: please tap Copy details on it in Studio → Models and send the report.${times}`, 'warn', 14000);
-    toast(`The app was closed while loading ${c.name}${c.where ? ', ' + c.where : ''}. It most likely needs more memory than iOS gives a web app.${times} Try a smaller version of this model (a 4B model, or a 3-bit file). Copy details on it in Studio → Models has more.`, 'warn', 14000);
+    toast(`The app was closed while loading ${c.name}${c.where ? ', ' + c.where : ''}. It most likely needs more memory than iOS gives a web app.${times} Pick a smaller model${pick}. Copy details on it in Studio → Models has more.`, 'warn', 14000);
   }).catch(() => {});
   // Downloads the app was closed under continue where they stopped.
   import('./models/downloader.js').then(d => d.restorePending({ resumeInterrupted: true })).then(async (names) => {

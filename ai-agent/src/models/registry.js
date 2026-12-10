@@ -141,8 +141,16 @@ export async function checkLoadCrash() {
       for (const f of await vfs.list(m.dir).catch(() => [])) if (/-\d{5}-of-\d{5}\.gguf$/i.test(f.name) && !keep.has(f.name)) await vfs.rm(`${m.dir}/${f.name}`, { silent: true }).catch(() => {});
     }
     await refreshModels();
+    // iOS closed the app for memory (not while starting the engine or splitting the file): models needing this much
+    // don't fit on this device.
+    if (m.engine === 'gguf' && !/^(Preparing this model|Starting)/.test(v.at || '')) {
+      const { noteModelMemory } = await import('../core/platform.js');
+      noteModelMemory(await memNeedFor(manifestFor(v.ref) || m).catch(() => 0), false);
+    }
   }
-  return { ...v, where: crashWhere(v.at), count, preparing: /^Preparing/.test(v.at || ''), reserving: /^Reserving/.test(v.at || '') };
+  const { suggestSmaller } = await import('./catalog.js');
+  const { modelMemoryGB } = await import('../core/platform.js');
+  return { ...v, suggest: suggestSmaller(modelMemoryGB(), v.name || ''), where: crashWhere(v.at), count, preparing: /^Preparing/.test(v.at || ''), reserving: /^Reserving/.test(v.at || '') };
 }
 
 // A model that closed the app is only loaded again after the user says so (Load → "Try anyway"), never by a
@@ -150,17 +158,34 @@ export async function checkLoadCrash() {
 const allowedAfterCrash = new Set();
 export function allowLoadAfterCrash(ref) { allowedAfterCrash.add(ref); }
 
-// Memory estimate for a local model against what iOS lets a web app use. tooBig/crashed → ask before loading.
+// What loading this model takes in memory (catalog.memNeedGB). A GGUF model's facts come from its file's header,
+// read once and kept in its manifest (gguf.mem).
+export async function memNeedFor(m) {
+  const { memNeedGB } = await import('./catalog.js');
+  if (m.engine === 'mlc' && m.mlc?.vram_required_MB) return m.mlc.vram_required_MB / 1000 + 0.35;
+  let mem = m.gguf?.mem || null;
+  if (m.engine === 'gguf' && !mem && m.gguf?.files?.length) {
+    try {
+      const { ggufMemInfo } = await import('./local/gguf-info.js');
+      mem = await ggufMemInfo(await vfs.getFile(`${m.dir}/${m.gguf.files[0]}`));
+      const man = await vfs.readJSON(`${m.dir}/manifest.json`, {});
+      if (man.gguf) await vfs.writeJSON(`${m.dir}/manifest.json`, { ...man, gguf: { ...man.gguf, mem } });
+      m.gguf.mem = mem;
+    } catch {}
+  }
+  return memNeedGB((m.bytes || 0) / 1e9, m.context || 8192, mem, m.gguf?.splitFrom || m.gguf?.files?.[0]);
+}
+
+// Memory estimate for a local model against what this device lets a model use. tooBig/crashed → ask before loading.
 export async function loadRisk(ref) {
   const m = manifestFor(ref);
   if (!m || !m.bytes || m.kind !== 'llm') return null;
-  const { memNeedGB, fitRating } = await import('./catalog.js');
-  const { memoryBudgetGB } = await import('../core/platform.js');
-  const need = memNeedGB(m.bytes / 1e9, m.context || 4096, m.params);
-  const budget = memoryBudgetGB();
-  const fit = fitRating(need, budget);
+  const { fitRating, suggestSmaller } = await import('./catalog.js');
+  const { modelMemoryGB } = await import('../core/platform.js');
+  const need = await memNeedFor(m), usable = modelMemoryGB();
+  const fit = fitRating(need, usable);
   const crashes = m.loadCrashes || (m.loadCrashed ? 1 : 0);
-  return { name: m.name || m.id, needGB: need, usableGB: budget * 0.5, tooBig: fit.cls === 'err', crashed: !!m.loadCrashed, crashes, crashWhere: crashWhere(m.lastCrash?.at), crashReserving: /^Reserving/.test(m.lastCrash?.at || ''), fit };
+  return { name: m.name || m.id, needGB: need, usableGB: usable, tooBig: fit.cls === 'err', crashed: !!m.loadCrashed, crashes, crashWhere: crashWhere(m.lastCrash?.at), crashReserving: /^Reserving/.test(m.lastCrash?.at || ''), fit, suggest: suggestSmaller(usable, m.name || m.id) };
 }
 
 // The engine being loaded right now, so the Cancel button can stop it.
@@ -229,6 +254,7 @@ export async function getEngine(ref) {
   try {
     const engine = await loading;
     if (active.loading === loading) { active = { ref, engine, loading: null }; modelsStore.set({ loaded: ref }); setStatus({ state: 'ready', ref }); }
+    if (m.engine === 'gguf') memNeedFor(m).then(async (gb) => (await import('../core/platform.js')).noteModelMemory(gb, true)).catch(() => {});
     return engine;
   } catch (e) {
     if (active.loading === loading) active = { ref: null, engine: null, loading: null };

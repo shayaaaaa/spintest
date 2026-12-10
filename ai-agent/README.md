@@ -45,10 +45,14 @@ panes and a single pane.
 sizes** lists every file in that model's repository (3-bit to 16-bit) with its size and how well it fits the phone.
 Sizes are in 1000-based GB, like iOS and Hugging Face.
 
-**Model size on iPhone.** iOS lets one web app use roughly half the phone's memory. Studio rates each model
-(*Runs great* … *Probably too big*) and asks before loading one that's likely too big. GGUF models up to about 3 GB
-run anywhere. Bigger ones need the GPU (the browser's CPU side tops out at 4 GB), and a 9B model at 4 bits (5–6 GB)
-is more than iOS gives a web app: pick a 4B model such as **Qwen3.5 4B** (2.7 GB) or Qwen3 4B Instruct. Safari's version of
+**Model size on iPhone.** iOS lets a web app use far less than the phone's memory: an iPhone Duo (12 GB) closed
+the app at about 4 GB. A model needs more than its file: llama.cpp in the browser keeps two more copies of the
+vocabulary table (one on the CPU, one passing through a read buffer), plus the KV cache for the context. So Qwen3.5 4B
+(a 248k-word vocabulary, 1 GB of extra copies) needs about 4.4–4.6 GB and Qwen3 4B about 4.7 GB at 8k context: too
+much. **Qwen3.5 2B** (1.3 GB file, about 2.6 GB in memory) is the Qwen3.5 that fits. Studio rates every model and file
+against this (*Runs great* … *Probably too big*, from each file's header), marks the one to *Start here*, asks before
+loading one that's likely too big, and suggests models that fit. The budget adjusts to the phone: a model that loads
+raises it, one that closes the app lowers it. Safari's version of
 llama.cpp is 32-bit and can't read past 2 GB into one file, so on iPhone a GGUF file over 2 GB is handed to it as
 ~1 GB parts made on the fly from that file (nothing is copied, and it takes no time). While a model loads, the bar
 shows how much of it has been read. If loading fails you get a plain explanation. If iOS closes the app mid-load, the

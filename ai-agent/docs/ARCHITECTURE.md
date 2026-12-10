@@ -121,6 +121,23 @@ cached at the current hash, so after an update it re-fetches just the changed fi
 
 ### Loading large GGUF models (wllama)
 
+- **Memory a model needs** (`catalog.memNeedGB`; seen on an iPhone Duo: Qwen3.5 4B UD-Q4_K_XL, 2.91 GB, read to the
+  end with all 33 layers on the GPU, then iOS closed the app): the GPU holds the whole file (2.90 GB of WebGPU
+  buffers); llama.cpp keeps the input layer's vocabulary table on the CPU (0.50 GB); with tied embeddings the output
+  layer is a second copy of that table on the GPU, read through a `read_buf` of its size (0.52 GB of WebAssembly
+  memory, which never shrinks). So a model needs the file + `extraGB` (2× the table when tied, else the biggest GPU
+  tensor) + the KV cache (full-attention layers × KV heads × (key + value length) × 2 bytes per token of context, plus
+  a window's worth for sliding-window layers) + 0.35 GB. `models/local/gguf-info.js` reads these from a file's header
+  (kept in the manifest as `gguf.mem`); the catalog carries them for its files (`mem`, measured from their headers),
+  scaled by the table's quantization for a repo's other files. llama.cpp's compute buffer is small (36 MiB for
+  Qwen3 0.6B at the default 512-token batch), so the batch size isn't changed. No wllama setting moves the table
+  (no tensor overrides), so the copies stay until the engine itself changes.
+- **Memory a model gets** (`platform.modelMemoryGB`): 4.0 GB on iOS (the Duo closed the app between about 3.4 and
+  4.6 GB), half of `deviceMemory` on other touch devices, `deviceMemory` (8+) on desktops. A load that succeeds raises
+  it to that model's need; one that closed the app (not while starting the engine or splitting a file) lowers it to
+  just under that model's need, by a quarter at most (`aia.modelMemory`). `catalog.fitRating` rates against it
+  (≤ 60 % *Runs great*, ≤ 85 % *Runs well*, ≤ 100 % *Tight fit*), `catalog.startHere` marks the first agent model that
+  runs well, and messages about a model that's too big name ones that fit (`catalog.suggestSmaller`).
 - **Reading the file:** wllama resolves `loadModel()` even when llama.cpp fails (for example "unable to allocate CPU
   buffer"). `WllamaEngine.load` therefore captures llama.cpp's log, turns failures into plain messages, and tracks
   progress through the model file's `Blob.slice` reads. Files are streamed in chunks (async file reads), never copied
