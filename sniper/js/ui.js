@@ -681,6 +681,9 @@ export class UI {
     const block = portrait && this.isTouch && !this.portraitOk;
     $('rotate').hidden = !block;
     if (block && this.g?.state === 'playing') this.pause();
+    // In portrait the cash shares the wall bar's row (there's no room beside the pause button); landscape keeps it there.
+    const cash = $('cash'), home = document.querySelector(matchMedia('(orientation: portrait)').matches ? '#hud .tc' : '#hud .tr');
+    if (cash.parentNode !== home) home.prepend(cash);
   }
 
   // ---------------------------------------------------------- per frame

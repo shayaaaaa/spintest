@@ -395,8 +395,18 @@ input[type=range] { width: 180px; accent-color: var(--brass); touch-action: pan-
   #menu .title { max-width: 100%; margin-top: 18vh; }
   #menu .stack { position: static; transform: none; width: 100%; margin-top: 20px; }
   .showcase { min-height: 180px; }
-  .tc { width: 44vw; }
   #radar { width: 104px; height: 66px; }
+  /* top row: radar | wall bar + cash | pause. Boss bar spans the row below. */
+  .tc { left: calc(122px + var(--sal)); right: calc(62px + var(--sar)); width: auto; transform: none; grid-template-columns: 1fr auto; column-gap: 8px; align-items: center; }
+  #wallBar { grid-column: 1; grid-row: 1; }
+  #bossBar { grid-column: 1 / -1; }
+  .tc #cash { grid-column: 2; grid-row: 1; font-size: 18px; line-height: 1; }
+  #objective { justify-self: start; }
+  /* weapons as a 2x2 block under the items, clear of the Send Wave pill on the left */
+  #wbar { display: grid; grid-template-columns: repeat(2, 46px); top: calc(116px + var(--sat)); }
+  /* kill feed low on the left, away from the top HUD and the HEADSHOT text */
+  #feed { position: fixed; left: calc(10px + var(--sal)); bottom: calc(215px + var(--sab)); justify-items: start; max-width: calc(100vw - 20px - var(--sal) - var(--sar)); }
+  #feed div { white-space: normal; }
 }
 @media (prefers-reduced-motion: reduce) {
   #rotate svg { animation: none; }
