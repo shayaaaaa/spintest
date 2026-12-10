@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Resonance finder</title>
+<meta name="claude:search" content="A tone generator and resonance finder. Set any frequency from 1 Hz to 20 kHz on a long logarithmic scale, sweep through a range, mark where things buzz, and read the strongest peak in a live spectrum or a recording. Looks like a bench signal generator with a black frequency counter readout and an orange pointer. Also called a frequency generator, test tone app, sine sweep or tap test tool.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0c0d0e">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Resonance">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<style>
+/* VOICE everyday bench tool: exact and quiet, nothing decorative
+   IDEA a bench signal generator: a black frequency-counter window and a long printed dial
+   PICTURE one long log scale, 10 Hz to 20 kHz, carrying the orange pointer, the measured response, the live spectrum, peaks and saved marks
+   COLOUR aluminium #e9eaec, black display and ink, orange #ff4f00 pointer; night #141517
+   TYPE Geist 600 + Geist, Geist Mono for every number
+   LAYOUT laptop: counter beside the output controls, the scale across the full width, mode panel beside saved list; phone: title, counter, scale, controls */
+@font-face{font-family:Geist;src:url(fonts/geist-sans-latin-400-normal.woff2) format('woff2');font-weight:400;font-display:swap}
+@font-face{font-family:Geist;src:url(fonts/geist-sans-latin-600-normal.woff2) format('woff2');font-weight:600;font-display:swap}
+@font-face{font-family:'Geist Mono';src:url(fonts/geist-mono-latin-500-normal.woff2) format('woff2');font-weight:500;font-display:swap}
+:root{color-scheme:light;--bg:#e9eaec;--plate:#f8f8f9;--ink:#111214;--muted:#585b61;--line:#c9cbcf;--soft:#e1e3e6;--lcd:#0c0d0e;--lcdink:#f3f3f3;--lcdmut:#9b9ea4;--acc:#ff4f00;--sans:Geist,system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;--mono:'Geist Mono',ui-monospace,'SF Mono',Menlo,Consolas,monospace}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#141517;--plate:#1c1d20;--ink:#e9eaec;--muted:#9da1a9;--line:#34363c;--soft:#25272b;--lcd:#070809}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#141517;--plate:#1c1d20;--ink:#e9eaec;--muted:#9da1a9;--line:#34363c;--soft:#25272b;--lcd:#070809}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+html{-webkit-text-size-adjust:100%;scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 var(--sans);overflow-x:clip}
+body::before{content:"";position:fixed;left:0;right:0;top:0;height:env(safe-area-inset-top,0px);background:var(--lcd);z-index:25}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.app{max-width:1240px;margin:0 auto;padding:calc(env(safe-area-inset-top,0px) + 20px) max(16px,3vw,env(safe-area-inset-right,0px)) calc(env(safe-area-inset-bottom,0px) + 40px) max(16px,3vw,env(safe-area-inset-left,0px));display:grid;gap:14px;grid-template-columns:minmax(0,1fr);grid-template-areas:"top" "lcd" "scale" "ctl" "tabs" "work" "off"}
+@media(min-width:760px){.app{gap:16px;grid-template-columns:minmax(0,1.6fr) minmax(290px,1fr);grid-template-areas:"top top" "lcd ctl" "scale scale" "tabs tabs" "work work" "off off"}}
+.top{grid-area:top;display:flex;flex-wrap:wrap;align-items:center;gap:4px 20px}
+h1{margin:0 auto 0 0;font-size:32px;line-height:1.05;letter-spacing:-.02em;font-weight:600}
+.cl{display:flex;align-items:center;gap:8px;--claude-font-family:var(--sans);--claude-radius:10px;--claude-height:40px}
+.status{margin:0;color:var(--muted);font-size:15px;min-height:1.5em}
+.lcd{grid-area:lcd;background:var(--lcd);color:var(--lcdink);border-radius:16px;padding:18px 20px 16px;display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"num scope" "sub sub";gap:12px 20px;align-items:center;box-shadow:inset 0 0 0 1px rgba(255,255,255,.08)}
+.lcd-num{grid-area:num;display:flex;align-items:baseline;gap:10px;white-space:nowrap}
+.hz{font:500 clamp(46px,8.2vw,92px)/1 var(--mono);letter-spacing:-.04em;font-variant-numeric:tabular-nums}
+.unit{font:500 clamp(20px,2.6vw,28px)/1 var(--mono);color:var(--acc)}
+.scope{grid-area:scope;width:clamp(120px,17vw,200px);height:78px;display:block}
+.lcd-sub{grid-area:sub;display:flex;flex-wrap:wrap;gap:4px 24px;margin:0;font:500 15px/1.4 var(--mono)}
+.lcd-sub div{display:flex;gap:8px}
+.lcd-sub dt{color:var(--lcdmut);font:400 14px/1.5 var(--sans)}
+.lcd-sub dd{margin:0;white-space:nowrap}
+@media(max-width:520px){.lcd{grid-template-columns:minmax(0,1fr);grid-template-areas:"num" "scope" "sub";padding:16px}.scope{width:100%;height:44px}}
+.ctl{grid-area:ctl;background:var(--plate);border:1px solid var(--line);border-radius:16px;padding:14px;display:grid;gap:10px;align-content:start;grid-template-areas:"play" "vol" "wave" "chan" "warn"}
+@media(max-width:759px){.ctl{grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);grid-template-areas:"play vol" "wave wave" "chan chan" "warn warn";align-items:end}}
+.play{grid-area:play;display:flex;align-items:center;justify-content:center;gap:10px;min-height:60px;border:0;border-radius:12px;background:var(--acc);color:#111214;font-weight:600;font-size:20px;box-shadow:inset 0 -3px 0 rgba(0,0,0,.18)}
+.play:active{transform:translateY(1px)}
+.play[aria-pressed=true]{background:var(--ink);color:var(--bg);box-shadow:none}
+.ic{width:22px;height:22px;fill:currentColor;flex:none}
+.vol{grid-area:vol}
+#wave{grid-area:wave}
+#chan{grid-area:chan}
+.fine-print{grid-area:warn;margin:0;font-size:13px;color:var(--muted)}
+.field{display:grid;gap:2px}
+.field>label,.lbl{font-size:14px;color:var(--muted)}
+.field output{color:var(--ink);font:500 14px var(--mono);float:right}
+input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:40px;background:none;margin:0;--p:50%;cursor:pointer}
+input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:3px;background:linear-gradient(90deg,var(--ink) var(--p),var(--line) var(--p))}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:26px;height:26px;margin-top:-10px;border-radius:50%;background:var(--plate);border:2px solid var(--ink);box-shadow:0 1px 2px rgba(0,0,0,.25)}
+input[type=range]::-moz-range-track{height:6px;border-radius:3px;background:var(--line)}
+input[type=range]::-moz-range-progress{height:6px;border-radius:3px;background:var(--ink)}
+input[type=range]::-moz-range-thumb{width:22px;height:22px;border-radius:50%;background:var(--plate);border:2px solid var(--ink)}
+.seg{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:2px;padding:3px;border-radius:12px;background:var(--soft)}
+.seg button{min-height:42px;border:0;border-radius:9px;background:none;font-size:15px;color:var(--muted);padding:0 6px;white-space:nowrap}
+.seg button[aria-pressed=true]{background:var(--plate);color:var(--ink);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.14),inset 0 0 0 1px var(--line)}
+.scale{grid-area:scale;background:var(--plate);border:1px solid var(--line);border-radius:16px;overflow:hidden}
+.scale-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 16px;padding:10px 14px 0;min-height:44px}
+.legend{margin:0;font-size:14px;color:var(--muted);display:flex;flex-wrap:wrap;gap:2px 16px;align-items:center}
+.legend span{white-space:nowrap}
+.legend span.long{white-space:normal}
+.sw{display:inline-block;width:14px;height:10px;border-radius:2px;margin-right:6px;vertical-align:0}
+.sw.fill{background:color-mix(in srgb,var(--ink) 22%,transparent);box-shadow:inset 0 2px 0 var(--ink)}
+.sw.line{height:2px;vertical-align:3px;background:var(--ink)}
+.sw.dash{height:0;vertical-align:4px;border-top:2px dashed var(--muted);border-radius:0}
+.sw.dot{width:10px;height:10px;border-radius:50%;background:var(--acc)}
+.fig{position:relative;height:clamp(230px,36vh,340px)}
+.fig>canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:pan-y;cursor:ew-resize}
+.tabrow{grid-area:tabs;display:flex;align-items:end;justify-content:space-between;gap:8px 16px;border-bottom:1px solid var(--line);flex-wrap:wrap;margin-top:6px}
+.tabs{display:flex;gap:2px}
+.tabs button{min-height:48px;padding:0 18px;border:0;background:none;font-size:17px;font-weight:600;color:var(--muted);border-bottom:3px solid transparent;margin-bottom:-1px}
+.tabs button[aria-selected=true]{color:var(--ink);border-bottom-color:var(--acc)}
+.tabs button:hover{color:var(--ink)}
+.keys{display:none;margin:0 0 12px;font-size:13px;color:var(--muted)}
+@media(hover:hover) and (pointer:fine) and (min-width:900px){.keys{display:block}}
+.work{grid-area:work;display:grid;gap:16px;grid-template-columns:minmax(0,1fr);align-items:start}
+@media(min-width:900px){.work{grid-template-columns:minmax(0,1.5fr) minmax(300px,1fr)}.marks{position:sticky;top:76px}}
+.panel{background:var(--plate);border:1px solid var(--line);border-radius:16px;padding:18px clamp(16px,2vw,22px) 20px}
+.panel h2{margin:0 0 12px;font-size:20px;line-height:1.2;font-weight:600;letter-spacing:-.01em}
+.panel h3{margin:24px 0 8px;font-size:16px;font-weight:600}
+.hint{margin:6px 0 0;font-size:14px;color:var(--muted)}
+.inp{min-height:46px;width:100%;padding:0 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);font:500 17px var(--mono)}
+.inp:focus{border-color:var(--ink)}
+.inp:disabled{opacity:.55}
+.btn{min-height:44px;padding:0 14px;border:1px solid var(--line);border-radius:10px;background:var(--bg);font-size:15px;font-weight:600;white-space:nowrap;display:inline-flex;align-items:center;justify-content:center;gap:8px}
+.btn:hover{border-color:var(--ink)}
+.btn:active{background:var(--soft)}
+.btn:disabled{opacity:.45;cursor:default;border-color:var(--line)}
+.btn.pri{background:var(--ink);color:var(--plate);border-color:var(--ink)}
+.btn.big{min-height:52px;font-size:17px;flex:1 1 140px}
+.btn.on{background:var(--acc);border-color:var(--acc);color:#111214}
+.setrow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:end}
+.nudge{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:6px;margin-top:14px}
+.nudge .btn{padding:0;font:500 15px var(--mono)}
+@media(max-width:560px){.nudge{grid-template-columns:repeat(4,minmax(0,1fr))}}
+.fine{position:relative;height:56px;margin-top:2px;border:1px solid var(--line);border-radius:10px;cursor:ew-resize;touch-action:pan-y;user-select:none;-webkit-user-select:none;overflow:hidden;background:repeating-linear-gradient(90deg,var(--ink) 0 1.5px,transparent 1.5px 50px) 0 100%/100% 40% repeat-x,repeating-linear-gradient(90deg,var(--line) 0 1px,transparent 1px 10px) 0 0/100% 100%,var(--bg)}
+.fine::after{content:"";position:absolute;left:50%;top:0;bottom:0;width:3px;margin-left:-1.5px;background:var(--acc)}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{min-height:44px;padding:0 13px;border:1px solid var(--line);border-radius:22px;background:var(--bg);font-size:15px;display:inline-flex;align-items:center;gap:7px;white-space:nowrap}
+.chip b{font:500 15px var(--mono)}
+.chip span{color:var(--muted);font-size:14px}
+.chip:hover{border-color:var(--ink)}
+.room{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) minmax(0,1.1fr);gap:8px;align-items:end;margin:10px 0}
+@media(max-width:480px){.room{grid-template-columns:repeat(3,minmax(0,1fr))}.room .seg{grid-column:1/-1}}
+.trio{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:10px}
+.check{display:flex;align-items:center;gap:10px;min-height:44px;font-size:16px;cursor:pointer;margin-top:8px}
+.check input{width:22px;height:22px;accent-color:var(--acc);margin:0;flex:none}
+.go{display:flex;gap:8px;margin-top:14px;flex-wrap:wrap}
+.prog{display:flex;align-items:center;gap:12px;margin-top:12px;min-height:24px}
+.bar{flex:1;height:8px;border-radius:4px;background:var(--soft);overflow:hidden}
+.bar i{display:block;height:100%;width:0;background:var(--acc)}
+.prog span{font:500 15px var(--mono);white-space:nowrap;min-width:7.5em;text-align:right}
+.warn{margin:10px 0 0;padding:10px 12px;border-radius:10px;background:var(--soft);background:color-mix(in srgb,var(--acc) 13%,var(--plate));font-size:14px}
+.peaks{list-style:none;margin:0;padding:0}
+.peaks li{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:2px 12px;align-items:center;padding:8px 0;border-top:1px solid var(--line)}
+.peaks li.empty{grid-template-columns:minmax(0,1fr);color:var(--muted);font-size:15px}
+.peaks .pf{font:500 17px var(--mono);white-space:nowrap}
+.peaks .pn{color:var(--muted);font-size:14px}
+.peaks .pa{display:flex;gap:6px}
+@media(max-width:480px){.peaks li{grid-template-columns:minmax(0,1fr) auto}.peaks .pn{grid-column:1;grid-row:2}.peaks .pa{grid-row:1/3;grid-column:2}}
+.strong{display:grid;gap:2px;margin:16px 0 4px;padding:14px 16px;border-radius:12px;background:var(--lcd);color:var(--lcdink)}
+.strong .lbl{color:var(--lcdmut)}
+.strong b{font:500 clamp(34px,6vw,48px)/1.1 var(--mono);white-space:nowrap}
+.strong #lsNote{font:500 15px var(--mono);color:var(--lcdmut)}
+.strong .go{margin-top:10px}
+.strong .btn{background:transparent;border-color:rgba(255,255,255,.28);color:var(--lcdink)}
+.strong .btn:hover{border-color:var(--lcdink)}
+.file{position:relative}
+.file:focus-within{outline:2px solid var(--acc);outline-offset:2px}
+.mk-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:6px}
+.mk-head h2{margin:0}
+.mk-list{list-style:none;margin:0;padding:0}
+.mk{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:6px;align-items:center;padding:6px 0;border-top:1px solid var(--line)}
+.mk-f{display:grid;text-align:left;border:0;background:none;padding:4px 6px 4px 0;min-height:44px;border-radius:8px}
+.mk-f b{font:500 17px var(--mono);white-space:nowrap}
+.mk-f span{font-size:13px;color:var(--muted);white-space:nowrap}
+.mk-f:hover b{color:var(--acc)}
+.mk-n{min-height:40px;border:1px solid transparent;border-radius:8px;background:none;padding:0 8px;font-size:16px;width:100%}
+.mk-n:hover{border-color:var(--line)}
+.mk-n:focus{border-color:var(--ink);background:var(--bg)}
+.x{width:44px;height:44px;border:0;background:none;border-radius:10px;color:var(--muted);font-size:22px;line-height:1}
+.x:hover{background:var(--soft);color:var(--ink)}
+.empty{color:var(--muted);font-size:15px;margin:8px 0 0}
+.mini{position:fixed;left:0;right:0;top:0;z-index:20;display:flex;align-items:center;gap:14px;padding:calc(env(safe-area-inset-top,0px) + 6px) max(16px,env(safe-area-inset-right,0px)) 6px max(16px,env(safe-area-inset-left,0px));background:var(--lcd);color:var(--lcdink);box-shadow:0 1px 0 rgba(0,0,0,.35)}
+.mini b{font:500 22px var(--mono);white-space:nowrap}
+.mini span{color:var(--lcdmut);font:500 14px var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mini button{margin-left:auto;width:44px;height:44px;flex:none;border-radius:50%;border:0;background:var(--acc);color:#111214;display:grid;place-items:center}
+.mini button[aria-pressed=true]{background:var(--lcdink)}
+.toast{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 16px);transform:translateX(-50%);z-index:30;display:flex;align-items:center;gap:12px;padding:6px 6px 6px 16px;border-radius:12px;background:var(--ink);color:var(--bg);max-width:calc(100vw - 32px);box-shadow:0 4px 14px rgba(0,0,0,.25)}
+.toast .btn{background:transparent;color:var(--bg);border-color:var(--muted)}
+.off{grid-area:off;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:8px 32px;align-items:start;margin-top:8px;padding-top:20px;border-top:1px solid var(--line)}
+.off h2{margin:0 0 6px;font-size:20px;line-height:1.2;font-weight:600}
+.off p,.off ol{margin:0 0 8px;font-size:15px}
+.off ol{padding-left:1.3em}
+.off li{margin-bottom:4px}
+.pill{display:inline-flex;align-items:center;gap:8px;min-height:32px;padding:4px 12px;border-radius:16px;background:var(--soft);font-size:15px;font-weight:600}
+.pill i{width:10px;height:10px;border-radius:50%;background:var(--muted);flex:none}
+.pill.ok i{background:#1f9d55}
+.pill.wait i{background:var(--acc)}
+@media(max-width:700px){.off{grid-template-columns:minmax(0,1fr)}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="top">
+    <h1>Resonance finder</h1>
+    <p class="status" id="status" role="status">Pick a frequency and press Play. Start quiet and turn it up slowly.</p>
+    <div class="cl"><claude-people></claude-people><claude-comment></claude-comment><claude-share></claude-share></div>
+  </header>
+
+  <section class="lcd" id="lcd" aria-label="Frequency readout">
+    <div class="lcd-num"><span id="hz" class="hz">440.00</span><span class="unit">Hz</span></div>
+    <canvas id="scope" class="scope" aria-hidden="true"></canvas>
+    <dl class="lcd-sub">
+      <div><dt>Note</dt><dd id="note">A4 +0¢</dd></div>
+      <div><dt>Period</dt><dd id="period">2.27 ms</dd></div>
+      <div><dt>Wavelength</dt><dd id="lambda">78.0 cm</dd></div>
+    </dl>
+  </section>
+
+  <section class="ctl" aria-label="Output">
+    <button id="play" class="play" type="button" aria-pressed="false"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path class="playIc" d="M7 4.5v15l13-7.5z"/></svg><span id="playTx">Play</span></button>
+    <div class="field vol">
+      <label for="vol">Volume <output id="volOut" for="vol">−31 dB</output></label>
+      <input type="range" id="vol" min="0" max="100" step="1" value="35">
+    </div>
+    <div class="seg" id="wave" role="group" aria-label="Waveform">
+      <button type="button" data-v="sine">Sine</button><button type="button" data-v="triangle">Triangle</button><button type="button" data-v="square">Square</button><button type="button" data-v="sawtooth">Saw</button>
+    </div>
+    <div class="seg" id="chan" role="group" aria-label="Speaker">
+      <button type="button" data-v="left">Left</button><button type="button" data-v="both">Both</button><button type="button" data-v="right">Right</button>
+    </div>
+    <p class="fine-print">Sine is the cleanest test; the others add harmonics. Loud tones at the very low and high ends can harm hearing and speakers even when they sound quiet.</p>
+  </section>
+
+  <section class="scale" aria-label="Frequency scale">
+    <div class="scale-head">
+      <p id="legend" class="legend"></p>
+      <button id="zoom" class="btn" type="button" aria-pressed="false" hidden>Zoom</button>
+    </div>
+    <div class="fig" id="fig"><canvas id="plot" role="img" aria-label="Logarithmic frequency scale. Drag along it to set the tone."></canvas></div>
+  </section>
+
+  <div class="tabrow">
+    <div class="tabs" role="tablist" aria-label="Mode">
+      <button type="button" role="tab" id="t-tone" data-m="tone" aria-controls="p-tone">Tone</button>
+      <button type="button" role="tab" id="t-sweep" data-m="sweep" aria-controls="p-sweep">Sweep</button>
+      <button type="button" role="tab" id="t-listen" data-m="listen" aria-controls="p-listen">Listen</button>
+    </div>
+    <p class="keys">Space play or stop · ← → 1 Hz, with Shift 10 Hz · , and . 0.1 Hz · ↑ ↓ semitone · M save</p>
+  </div>
+
+  <div class="work">
+    <section class="panel" id="p-tone" role="tabpanel" aria-labelledby="t-tone">
+      <h2>Tune by hand</h2>
+      <div class="setrow">
+        <div class="field"><label for="freqIn">Frequency in Hz</label><input class="inp" id="freqIn" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" enterkeyhint="done"></div>
+        <button class="btn pri" id="saveTone" type="button">Save</button>
+      </div>
+      <p class="hint">Type a number, 1.5k, or a note such as A4 or C#3.</p>
+      <div class="nudge" id="nudge">
+        <button class="btn" type="button" data-op="half" aria-label="Down one octave">÷2</button>
+        <button class="btn" type="button" data-op="-10">−10</button>
+        <button class="btn" type="button" data-op="-1">−1</button>
+        <button class="btn" type="button" data-op="-0.1">−0.1</button>
+        <button class="btn" type="button" data-op="0.1">+0.1</button>
+        <button class="btn" type="button" data-op="1">+1</button>
+        <button class="btn" type="button" data-op="10">+10</button>
+        <button class="btn" type="button" data-op="double" aria-label="Up one octave">×2</button>
+      </div>
+      <h3>Fine tune <output id="fineOut" class="mono" style="color:var(--muted);font-weight:500"></output></h3>
+      <div id="fine" class="fine" tabindex="0" role="slider" aria-label="Fine tune in cents" aria-valuemin="-1200" aria-valuemax="1200" aria-valuenow="0"></div>
+      <p class="hint">Drag sideways slowly while it plays: half a cent per pixel. Arrow keys move one cent.</p>
+      <h3>Reference tones</h3>
+      <div class="chips" id="presets"></div>
+      <h3>Room modes</h3>
+      <p class="hint">Standing waves between parallel walls, where rooms boom. Play one and walk around: it swells near walls and corners and fades in between.</p>
+      <div class="room">
+        <div class="field"><label for="rL">Length</label><input class="inp" id="rL" type="text" inputmode="decimal" autocomplete="off"></div>
+        <div class="field"><label for="rW">Width</label><input class="inp" id="rW" type="text" inputmode="decimal" autocomplete="off"></div>
+        <div class="field"><label for="rH">Height</label><input class="inp" id="rH" type="text" inputmode="decimal" autocomplete="off"></div>
+        <div class="seg" id="rUnit" role="group" aria-label="Room units"><button type="button" data-v="m">Metres</button><button type="button" data-v="ft">Feet</button></div>
+      </div>
+      <div class="chips" id="modes"></div>
+      <p class="hint">L, W and H are length, width and height; the number is the mode, so L2 is the second along the length.</p>
+    </section>
+
+    <section class="panel" id="p-sweep" role="tabpanel" aria-labelledby="t-sweep" hidden>
+      <h2>Sweep through a range</h2>
+      <div class="trio">
+        <div class="field"><label for="swFrom">From, Hz</label><input class="inp" id="swFrom" type="text" inputmode="decimal" autocomplete="off"></div>
+        <div class="field"><label for="swTo">To, Hz</label><input class="inp" id="swTo" type="text" inputmode="decimal" autocomplete="off"></div>
+        <div class="field"><label for="swDur">Seconds</label><input class="inp" id="swDur" type="text" inputmode="decimal" autocomplete="off"></div>
+      </div>
+      <div class="seg" id="swCurve" role="group" aria-label="Sweep spacing"><button type="button" data-v="log">Even per octave</button><button type="button" data-v="lin">Even per Hz</button></div>
+      <h3>Ranges</h3>
+      <div class="chips" id="swPresets"></div>
+      <label class="check" id="swMicRow"><input type="checkbox" id="swMic"> Measure with the microphone</label>
+      <p class="hint" id="swMicHint">Keep the phone or laptop still, close to what you're testing. Peaks in the curve are resonances.</p>
+      <p class="warn micmsg" hidden></p>
+      <div class="go">
+        <button class="btn pri big" id="swGo" type="button">Start sweep</button>
+        <button class="btn big" id="swMark" type="button" disabled>Mark now</button>
+      </div>
+      <div class="prog"><div class="bar"><i id="swFill"></i></div><span id="swNow"></span></div>
+      <p class="hint">Press Mark now, or M, the moment something buzzes, rattles or booms. The mark lands in Saved frequencies; fine-tune it on the Tone tab.</p>
+      <h3>Peaks found</h3>
+      <ol class="peaks" id="peaks"></ol>
+      <div class="go"><button class="btn" id="clearResp" type="button" hidden>Clear curves</button></div>
+    </section>
+
+    <section class="panel" id="p-listen" role="tabpanel" aria-labelledby="t-listen" hidden>
+      <h2>Listen for the ring</h2>
+      <p class="hint">Start listening, then tap, flick or knock the object close to the microphone. Its strongest peak is usually the resonance.</p>
+      <p class="warn micmsg" hidden></p>
+      <div class="go">
+        <button class="btn pri big" id="lsGo" type="button" aria-pressed="false">Start listening</button>
+        <button class="btn big" id="lsClear" type="button">Clear</button>
+      </div>
+      <label class="check"><input type="checkbox" id="lsHold"> Hold peaks until cleared</label>
+      <div class="strong" aria-live="polite">
+        <span class="lbl" id="lsSrc">Strongest peak</span>
+        <b id="lsPeak">—</b>
+        <span id="lsNote">Nothing measured yet</span>
+        <div class="go"><button class="btn" id="lsPlay" type="button" disabled>Play it</button><button class="btn" id="lsSave" type="button" disabled>Save</button></div>
+      </div>
+      <ol class="peaks" id="lsPeaks"></ol>
+      <h3>Analyze a recording</h3>
+      <p class="hint">Record the tap with any voice recorder, then open the file here.</p>
+      <div class="go"><label class="btn file"><input type="file" id="lsFile" class="vh" accept="audio/*,.wav,.mp3,.m4a,.aac,.ogg,.flac,.webm">Choose a recording</label></div>
+    </section>
+
+    <aside class="panel marks" aria-labelledby="mkH">
+      <div class="mk-head"><h2 id="mkH">Saved frequencies</h2><button class="btn" id="mkCopy" type="button">Copy list</button></div>
+      <ul class="mk-list" id="marks"></ul>
+      <p class="empty" id="mkEmpty">Nothing saved yet. Press Save or M when something rings, buzzes or rattles. Tap a saved frequency to play it again.</p>
+    </aside>
+  </div>
+
+  <section class="off" aria-labelledby="offH">
+    <div>
+      <h2 id="offH">Use it offline</h2>
+      <p><span class="pill" id="offState"><i></i><span id="offTx">Checking…</span></span></p>
+      <p class="hint" id="offNote">Everything runs on this device. Saved frequencies stay here too.</p>
+    </div>
+    <div id="offHow">
+      <ol>
+        <li><b>iPhone or iPad:</b> open this page in Safari, tap Share, then Add to Home Screen.</li>
+        <li><b>Android or a computer:</b> in Chrome or Edge, choose Install app from the menu or the address bar.</li>
+        <li>Open it once while you're online. After that it starts with no connection, microphone included.</li>
+      </ol>
+      <p class="hint">No sound on iPhone? Some iOS versions mute web audio while the ring/silent switch is on silent. Flip the switch and try again.</p>
+    </div>
+  </section>
+</div>
+
+<div class="mini" id="mini" hidden>
+  <b id="miniHz">440.00 Hz</b><span id="miniNote">A4 +0¢</span>
+  <button id="miniPlay" type="button" aria-pressed="false" aria-label="Play"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path class="playIc" d="M7 4.5v15l13-7.5z"/></svg></button>
+</div>
+<div class="toast" id="toast" role="status" hidden><span id="toastTx"></span><button class="btn" id="toastUndo" type="button">Undo</button></div>
+
+<script src="app.js"></script>
+</body>
+</html>

@@ -72,22 +72,25 @@ export const WEAPONS = [
 ];
 export const RIFLES = WEAPONS;
 
+// Price curve: base * growth^level, rounded.
+const curve = (base, growth, n, round = 50) => Array.from({ length: n }, (_, i) => Math.round(base * Math.pow(growth, i) / round) * round);
+
 export const UPGRADES = [
-  { key: 'dmg', max: 5, cost: [300, 650, 1150, 1900, 2900] },
-  { key: 'mag', max: 3, cost: [400, 900, 1600] },
-  { key: 'rel', max: 3, cost: [350, 800, 1400] },
-  { key: 'stb', max: 3, cost: [300, 700, 1300] },
+  { key: 'dmg', max: 15, cost: curve(250, 1.22, 15) },
+  { key: 'mag', max: 10, cost: curve(300, 1.25, 10) },
+  { key: 'rel', max: 10, cost: curve(280, 1.25, 10) },
+  { key: 'stb', max: 10, cost: curve(250, 1.25, 10) },
 ];
 
 // Upgrade names, descriptions and level caps depend on the weapon class.
 export function upgradeInfo(cls, key) {
   const t = {
-    dmg: ['Damage', '+12% damage per level', 5],
-    mag: cls === 'rocket' ? ['Rockets', '+1 rocket per load', 2]
-      : cls === 'sniper' ? ['Magazine', '+1 round per level (+2 on semi-autos)', 3] : ['Magazine', '+20% rounds per level', 3],
-    rel: ['Reload', '13% faster reload per level', 3],
-    stb: cls === 'rocket' ? ['Blast radius', '+10% blast radius per level', 3]
-      : cls === 'sniper' ? ['Stability', 'Less scope sway and recoil', 3] : ['Control', 'Less recoil and bullet spread', 3],
+    dmg: ['Damage', '+7% damage per level', 15],
+    mag: cls === 'rocket' ? ['Rockets', '+1 rocket per load about every 3 levels', 10]
+      : cls === 'sniper' ? ['Magazine', '+1 round every 2 levels (every level on semi-autos)', 10] : ['Magazine', '+8% rounds per level', 10],
+    rel: ['Reload', '5% faster reload per level', 10],
+    stb: cls === 'rocket' ? ['Blast radius', '+4% blast radius per level', 10]
+      : cls === 'sniper' ? ['Stability', 'Less scope sway and recoil', 10] : ['Control', 'Less recoil and bullet spread', 10],
   }[key];
   return { name: t[0], info: t[1], max: t[2] };
 }
@@ -105,17 +108,18 @@ export function upgradeCost(id, key, level) {
 export function weaponStats(id, upg = {}) {
   const w = weaponById(id);
   const dmgL = upg.dmg || 0, magL = upg.mag || 0, relL = upg.rel || 0, stbL = upg.stb || 0;
-  const magStep = w.cls === 'sniper' ? (w.semi ? 2 : 1) : w.cls === 'rocket' ? 1 : Math.max(2, Math.round(w.mag * 0.2));
+  const magBonus = w.cls === 'sniper' ? (w.semi ? magL : Math.floor(magL / 2))
+    : w.cls === 'rocket' ? Math.round(magL * 0.3) : Math.round(w.mag * 0.08 * magL);
   return {
     sway: 1, hs: 1, heat: 0, spreadMax: 0, cool: 1, falloff: null, swap: 0.55,
     ...w,
-    dmg: Math.round(w.dmg * (1 + 0.12 * dmgL)),
-    mag: w.mag + magL * magStep,
-    reload: +(w.reload * Math.pow(0.87, relL)).toFixed(2),
-    sway: (w.sway ?? 1) * (1 - 0.2 * stbL),
-    recoil: w.recoil * (1 - 0.12 * stbL),
-    spreadMax: (w.spreadMax || 0) * (1 - 0.15 * stbL),
-    blast: w.blast ? +(w.blast * (1 + 0.1 * stbL)).toFixed(1) : 0,
+    dmg: Math.round(w.dmg * (1 + 0.07 * dmgL)),
+    mag: w.mag + magBonus,
+    reload: +(w.reload * Math.pow(0.95, relL)).toFixed(2),
+    sway: (w.sway ?? 1) * (1 - 0.065 * stbL),
+    recoil: w.recoil * (1 - 0.04 * stbL),
+    spreadMax: (w.spreadMax || 0) * (1 - 0.05 * stbL),
+    blast: w.blast ? +(w.blast * (1 + 0.04 * stbL)).toFixed(1) : 0,
   };
 }
 export const rifleStats = weaponStats;
@@ -126,14 +130,11 @@ export const ITEMS = [
   { key: 'repair', name: 'Repair Kit',   price: 350, desc: 'Restores 40% of the wall instantly.' },
 ];
 
-export const WALL_LEVELS = [
-  { hp: 1000, cost: 0 },
-  { hp: 1300, cost: 900 },
-  { hp: 1650, cost: 1800 },
-  { hp: 2050, cost: 3200 },
-  { hp: 2500, cost: 5200 },
-  { hp: 3000, cost: 8000 },
-];
+// 12 reinforcement levels: +175 wall strength each.
+export const WALL_LEVELS = Array.from({ length: 13 }, (_, L) => ({
+  hp: 1000 + 175 * L,
+  cost: L === 0 ? 0 : Math.round(450 * Math.pow(1.28, L - 1) / 50) * 50,
+}));
 
 export const ZOMBIES = {
   walker:  { name: 'Walker',  hp: 100,  speed: 1.3,  scale: 1.0,  dps: 6,  cash: 15,  headMult: 3 },
@@ -228,7 +229,7 @@ export const HORDE_UNITS = [
   { key: 'brute',   cost: 50,  cd: 2.5, unlock: 250, factor: 1.5, desc: 'Slow and very tough. Hits the wall hard.' },
   { key: 'boss',    cost: 180, cd: 0,   unlock: 900, factor: 2,   once: true, desc: 'The Butcher. One per siege.' },
 ];
-export const MUTATION = { max: 5, cost: [60, 110, 180, 280, 420], hp: 0.15, speed: 0.05, wall: 0.12 };
+export const MUTATION = { max: 15, cost: curve(40, 1.2, 15, 10), hp: 0.07, speed: 0.025, wall: 0.06 };
 export function mutationCost(unitKey, level) {
   const u = HORDE_UNITS.find(x => x.key === unitKey);
   if (!u || level >= MUTATION.max) return null;
@@ -236,16 +237,16 @@ export function mutationCost(unitKey, level) {
 }
 
 export const HORDE_ABILITIES = [
-  { key: 'fog',    name: 'Fog',    unlock: 0,   max: 3, cost: [150, 300, 500], cd: 26, cdPer: -2,
-    dur: 6, durPer: 1, desc: 'Smoke rolls over the field. Defenders aim slower and miss far more.' },
-  { key: 'roar',   name: 'Roar',   unlock: 180, max: 3, cost: [150, 300, 500], cd: 24, cdPer: -2,
-    dur: 5, durPer: 1, desc: 'Your whole horde runs 60% faster.' },
-  { key: 'burrow', name: 'Burrow', unlock: 350, max: 3, cost: [200, 380, 600], cd: 32, cdPer: -3,
-    n: 3, nPer: 1, desc: 'Your next zombies dig up right in front of the wall.' },
+  { key: 'fog',    name: 'Fog',    unlock: 0,   max: 10, cost: curve(120, 1.25, 10, 10), cd: 26, cdPer: -0.7,
+    dur: 6, durPer: 0.4, desc: 'Smoke rolls over the field. Defenders aim slower and miss far more.' },
+  { key: 'roar',   name: 'Roar',   unlock: 180, max: 10, cost: curve(120, 1.25, 10, 10), cd: 24, cdPer: -0.7,
+    dur: 5, durPer: 0.4, desc: 'Your whole horde runs 60% faster.' },
+  { key: 'burrow', name: 'Burrow', unlock: 350, max: 10, cost: curve(160, 1.25, 10, 10), cd: 32, cdPer: -1,
+    n: 3, nPer: 0.3, desc: 'Your next zombies dig up right in front of the wall.' },
 ];
 
-export const HIVE = { key: 'income', name: 'Brain hunger', max: 5, cost: [120, 220, 360, 540, 780], per: 0.1, base: 6, start: 80,
-  desc: 'You earn brains 10% faster per level.' };
+export const HIVE = { key: 'income', name: 'Brain hunger', max: 12, cost: curve(100, 1.25, 12, 10), per: 0.05, base: 6, start: 80,
+  desc: 'You earn brains 5% faster per level.' };
 
 // Defender slots around the outpost: the tower top, a scaffold, and two nests behind the wall.
 export const DEFENDER_SLOTS = {

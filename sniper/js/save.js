@@ -1,10 +1,14 @@
 // Persistent progress stored in localStorage (works offline, stays on this device).
+// Every save writes a main copy and a backup copy; loading falls back to the backup if the main one is unreadable.
+import { weaponById } from './data.js';
 
 const KEY = 'deadeye-outpost-save-v1';
+const BACKUP = KEY + '-backup';
 
 function defaults() {
   return {
     v: 1,
+    upgV: 2,                     // upgrade-level scale (2 = the longer 10-15 level tracks)
     cash: 300,
     unlocked: 0,                 // highest campaign mission index that can be played
     stars: [],                   // stars[i] = best stars for mission i
@@ -34,18 +38,46 @@ function merge(base, over) {
   return base;
 }
 
+// Saves from before the longer upgrade tracks: convert each level so the player keeps at least the same power.
+function migrateLevels(m) {
+  const cap = (x, n) => Math.max(0, Math.min(n, x));
+  for (const [id, u] of Object.entries(m.upg || {})) {
+    const w = weaponById(id);
+    const mg = u.mag || 0;
+    u.dmg = cap(Math.ceil((u.dmg || 0) * 1.72), 15);
+    u.rel = cap(Math.ceil((u.rel || 0) * 2.72), 10);
+    u.stb = cap(Math.ceil((u.stb || 0) * 3.08), 10);
+    u.mag = cap(w.cls === 'rocket' ? ([0, 2, 5][mg] ?? 5) : w.cls === 'sniper' ? mg * 2 : Math.ceil(mg * 2.6), 10);
+  }
+  m.wall = [0, 2, 4, 6, 9, 12][m.wall] ?? cap(m.wall, 12);
+  const H = m.horde;
+  for (const k of Object.keys(H.mut || {})) H.mut[k] = cap(Math.ceil(H.mut[k] * 2.15), 15);
+  for (const k of Object.keys(H.abil || {})) { const l = H.abil[k]; if (l > 1) H.abil[k] = cap(1 + Math.ceil((l - 1) * 2.86), 11); }
+  H.income = cap(Math.ceil((H.income || 0) * 2), 12);
+  m.upgV = 2;
+}
+
+function read(key) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const s = JSON.parse(raw);
+    return s && s.v === 1 ? s : null;
+  } catch (e) { return null; }
+}
+
 function load() {
   try {
-    const raw = localStorage.getItem(KEY);
-    if (raw) {
-      const s = JSON.parse(raw);
-      if (s && s.v === 1) {
+    const s = read(KEY) || read(BACKUP);
+    if (s) {
+      {
         const m = merge(defaults(), s);
         // saves from before weapon classes had a single equipped rifle
         if (!s.loadout && s.equipped) m.loadout.sniper = s.equipped;
         delete m.equipped;
         m.owned.service = true;
         if (!m.loadout.pistol) m.loadout.pistol = 'service';
+        if (!s.upgV) migrateLevels(m);
         return m;
       }
     }
@@ -56,7 +88,12 @@ function load() {
 export const save = load();
 
 export function persist() {
-  try { localStorage.setItem(KEY, JSON.stringify(save)); } catch (e) { /* ignore */ }
+  try {
+    save.savedAt = Date.now();
+    const json = JSON.stringify(save);
+    localStorage.setItem(KEY, json);
+    localStorage.setItem(BACKUP, json);
+  } catch (e) { /* storage full or unavailable */ }
 }
 
 export function resetSave() {
