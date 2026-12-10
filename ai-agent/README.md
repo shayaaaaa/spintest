@@ -43,7 +43,9 @@ panes and a single pane.
 **Model size on iPhone.** iOS lets one web app use roughly half the phone's memory. Studio rates each model
 (*Runs great* … *Probably too big*) and asks before loading one that's likely too big. GGUF models up to about 3 GB
 run anywhere. Bigger ones need the GPU (the browser's CPU side tops out at 4 GB), and a 9B model at 4 bits is
-right at the limit: prefer a 4B model or a 3-bit file. While a model loads, the bar shows how much of it has been
+right at the limit: prefer a 4B model or a 3-bit file. On iPhone, a GGUF file over 4 GB is rewritten once, the first time you load it, into ~1 GB parts that Safari's
+version of llama.cpp can read. This takes a few minutes and briefly needs that much free space. While a model loads,
+the bar shows how much of it has been
 read. If loading fails you get a plain explanation. If iOS closes the app mid-load, the next launch tells you and
 marks that model.
 

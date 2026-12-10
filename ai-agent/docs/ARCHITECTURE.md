@@ -117,6 +117,14 @@ cached at the current hash, so after an update it re-fetches just the changed fi
   engine abort that mentions Memory64 sets `globalThis.__wllamaNoMemory64` (remembered in `aia.wllama.hints`) and
   retries with the compat build. Engine aborts ("Aborted(…)") fail the attempt at once instead of waiting for the
   watchdog.
+- **GGUF files over 4 GB on Safari:** the compat build is 32-bit, and llama.cpp's GGUF reader sums a file's tensor
+  sizes in a `size_t`. One file with more than 4 GB of tensor data fails ("tensor … size overflow, cannot accumulate
+  size"). Before loading such a file with the compat build, `WllamaEngine.splitIfNeeded` rewrites it once with
+  `models/local/gguf-split.js` into llama.cpp's gguf-split format: parts named `name-00001-of-0000N.gguf` of about
+  1 GB each. The first part carries all metadata; every part carries `split.no`, `split.count` and
+  `split.tensors.count`, with tensor offsets rebased to the part. The manifest's `gguf.files` becomes the part list,
+  `gguf.splitFrom` records the original name, and the original is deleted only after every part has been written and
+  size-checked. Cancel, or running out of space, removes the parts and keeps the original.
 - **Safari's compat build** reserves shared WebAssembly memory with a 4 GB maximum. `patchCompat` rewrites the glue to
   fall back to 2 GB, then 1 GB, if that reservation fails.
 - **Copy details** (model card, after a failed or stopped load): `registry.loadReport` combines the model, what the

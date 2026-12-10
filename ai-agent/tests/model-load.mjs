@@ -258,6 +258,45 @@ const cache = await page.evaluate(async () => {
 check('a stale cached engine is replaced after an update', cache.v1Gone && cache.staleGone && cache.fresh && cache.recachedWithHash, JSON.stringify(cache));
 check('up-to-date cached engine files are kept', cache.goodKept, JSON.stringify(cache));
 
+// 12. Safari's 32-bit engine can't read one GGUF over 4 GB ("size overflow"), so the app splits such a file once into
+// gguf-split parts. Here the limits are scaled down (split over 100 MB, ~120 MB parts) to do it with the 0.6B model.
+const splitCase = (cancelAt) => page.evaluate(async (cancelAt) => {
+  const validate = WebAssembly.validate;
+  WebAssembly.validate = (b) => (b && b.length === 13 && b[11] === 4) ? false : validate(b); // the iPhone: no Memory64
+  globalThis.__aiaSplitOver = 100e6; globalThis.__aiaSplitPart = 120e6;
+  const reg = await import('./src/models/registry.js');
+  const vfs = await import('./src/core/vfs.js');
+  await reg.refreshModels();
+  const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B'); m.gpu = true;
+  const dir = '/models/llm/' + m.id;
+  const texts = [];
+  const off = reg.modelsStore.subscribe(s => {
+    const t = s.status?.text; if (t && texts.at(-1) !== t) texts.push(t);
+    if (cancelAt && /Preparing this model/.test(t || '') && (s.status?.progress || 0) > 0.01 + 0.04 * cancelAt) reg.cancelLoad();
+  });
+  const out = {};
+  try {
+    const eng = await reg.getEngine(m.ref);
+    const c = await reg.chat(m.ref, { messages: [{ role: 'user', content: 'What is the capital of France? One word.' }], maxTokens: 12, temperature: 0, thinking: 'off' });
+    out.reply = c.content.map(b => b.text || '').join('');
+    out.compat = eng.loadLog.some(l => /compat\/wllama\.wasm/.test(l));
+    await reg.unloadLocal();
+  } catch (e) { out.err = e.message; out.cancelled = !!e.cancelled; }
+  off();
+  out.split = texts.some(t => /Preparing this model/.test(t));
+  out.files = (await vfs.list(dir)).map(f => f.name).filter(n => n.endsWith('.gguf')).sort();
+  out.manifest = (await vfs.readJSON(dir + '/manifest.json', {})).gguf?.files;
+  WebAssembly.validate = validate; delete globalThis.__aiaSplitOver; delete globalThis.__aiaSplitPart;
+  return out;
+}, cancelAt);
+const sc = await splitCase(0.3);
+check('stopping a split keeps the original file and leaves no parts', sc.cancelled && sc.files.length === 1 && !/-of-/.test(sc.files[0]) && sc.manifest?.length === 1, JSON.stringify(sc));
+const s1 = await splitCase(0);
+check('a big GGUF is split once into parts for the 32-bit engine', s1.split && s1.files.length >= 3 && s1.files.every(f => /-\d{5}-of-\d{5}\.gguf$/.test(f)) && JSON.stringify(s1.manifest) === JSON.stringify(s1.files), JSON.stringify(s1.files));
+check('…and the split model loads in that engine and answers', s1.compat && /paris/i.test(s1.reply || ''), s1.reply || s1.err);
+const s2 = await splitCase(0);
+check('…later loads use the parts without splitting again', !s2.split && /paris/i.test(s2.reply || ''), JSON.stringify({ split: s2.split, reply: s2.reply, err: s2.err }));
+
 const errs = logs.filter(l => /pageerror/.test(l));
 if (errs.length) console.log(errs.slice(0, 5).join('\n'));
 console.log(fails ? `${fails} failed` : 'all passed');

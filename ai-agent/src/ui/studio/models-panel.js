@@ -92,7 +92,7 @@ function Catalog() {
     ${tab === 'recommended' && GGUF_CATALOG.map(m => html`<div class="mcard"><div class="mi"><${Icon} name=${m.tags.includes('vision') ? 'image' : m.tags.includes('code') ? 'code' : 'cpu'} /></div><div class="grow">
       <div class="mt">${m.name}<${FitTag} sizeGB=${m.sizeGB} context=${m.context} params=${m.params} />${m.tags.includes('recommended') ? html`<span class="tag accent">Start here</span>` : ''}</div>
       <div class="ms">${m.sizeGB} GB · ${m.params} · llama.cpp (GGUF)</div><div class="mb">${m.blurb}</div>
-      <div class="acts">${dlBtn(() => installGGUF(m), have(x => x.source?.repo === m.repo && x.gguf?.files?.includes(m.file)))}</div></div></div>`)}
+      <div class="acts">${dlBtn(() => installGGUF(m), have(x => x.source?.repo === m.repo && (x.gguf?.files?.includes(m.file) || x.gguf?.splitFrom === m.file.split('/').pop())))}</div></div></div>`)}
     ${tab === 'voice' && ONNX_CATALOG.map(m => html`<div class="mcard"><div class="mi"><${Icon} name=${{ speech: 'mic', tts: 'speaker', embeddings: 'database', vision: 'image', llm: 'cpu' }[m.kind]} /></div><div class="grow">
       <div class="mt">${m.name}<span class="tag">${m.kind}</span></div><div class="ms">${m.sizeGB < 1 ? Math.round(m.sizeGB * 1000) + ' MB' : m.sizeGB + ' GB'} · ONNX</div><div class="mb">${m.blurb}</div>
       <div class="acts">${dlBtn(() => installONNX(m), have(x => x.source?.repo === m.repo && x.status === 'ready'))}</div></div></div>`)}

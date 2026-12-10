@@ -16,6 +16,7 @@ export async function createWllama(logSink, { onCrash } = {}) {
   const { Wllama } = await load();
   const text = (x) => typeof x === 'string' ? x
     : x && typeof x === 'object' && 'message' in x ? `${x.message || 'worker error'}${x.filename ? ` (${String(x.filename).split('/').pop()}:${x.lineno})` : ''}`
+    : x && typeof x === 'object' ? (() => { try { return JSON.stringify(x).slice(0, 300); } catch { return String(x); } })()
     : String(x);
   const fwd = (lvl) => (...a) => logSink(lvl, a.map(text).join(' '));
   const isCrash = (a) => a.some(x => x && typeof x === 'object' && ('filename' in x || x instanceof Error));
@@ -58,6 +59,10 @@ export async function engineReport() {
   return out.join('\n');
 }
 
+// Safari's build is 32-bit (no Memory64). It can't read a single GGUF over 4 GB, so such files get split first.
+const MEM64_PROBE = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 5, 3, 1, 4, 1]);
+export const usesCompatBuild = () => !WebAssembly.Suspending || !!globalThis.__wllamaNoMemory64 || !!hints().noMemory64 || !WebAssembly.validate(MEM64_PROBE);
+
 const HINTS_KEY = 'aia.wllama.hints';
 const hints = () => { try { return JSON.parse(localStorage.getItem(HINTS_KEY) || '{}'); } catch { return {}; } };
 const setHint = (k, v) => { try { localStorage.setItem(HINTS_KEY, JSON.stringify({ ...hints(), [k]: v })); } catch {} };
@@ -84,10 +89,14 @@ const gb = (n) => fmtBytes(n);
 function explainLoadFailure(lines, { name, bytes, gpu }) {
   const text = lines.join('\n');
   const onCpu = /assigned to device CPU|unable to allocate CPU buffer|CPU buffer/i.test(text);
+  if (lines.some(l => /webgpu/i.test(l) && /fail|unable|error|out of memory/i.test(l) && /alloc|buffer|memory/i.test(l))) {
+    return `${name} (${gb(bytes)}) didn't fit in the memory the phone gives its GPU to a web app. Pick a smaller version (a 4B model, or a 3-bit file of this one).`;
+  }
   if (/insufficient memory|unable to allocate|failed to allocate|out of memory|OOM/i.test(text)) {
     if (onCpu && bytes > CPU_MODEL_LIMIT) return `${name} (${gb(bytes)}) is too big to run here: ${gpu ? "the GPU couldn't be used for it, and" : ''} the browser's CPU memory for models is limited to about 4 GB. Pick a smaller version (a 4B model, or a 3-bit file of this one).`;
     return `Not enough memory to load ${name} (${gb(bytes)}). Pick a smaller version (a 4B model, or a 3-bit file of this one), or close other apps and try again.`;
   }
+  if (/size overflow/i.test(text)) return `${name} is stored as one file over 4 GB, which this browser's version of llama.cpp (32-bit) can't read. The file itself is fine. Try loading it again so the app can split it into smaller files, or pick a file under 4 GB.`;
   if (/unknown model architecture|unsupported/i.test(text)) return `${name} uses a model type this version of llama.cpp doesn't support.`;
   return `${name} could not be loaded: the file looks incomplete or damaged, or isn't a model llama.cpp can read. Delete it and download it again, or pick another file.`;
 }
@@ -120,12 +129,40 @@ export class WllamaEngine {
   // Stops a load in progress (the Cancel button). The engine's worker is terminated.
   cancel() { this.cancelled = true; this.kick?.(); }
 
+  // Safari's 32-bit engine can't read one GGUF file over 4 GB. Rewrite such a file once as ~1 GB parts
+  // (gguf-split format, which llama.cpp loads as one model). The original is deleted only after the parts are written.
+  async splitIfNeeded(dir, onProgress) {
+    const g = this.m.gguf;
+    if (g.splitFrom && !g.files.includes(g.splitFrom)) await vfs.rm(`${dir}/${g.splitFrom}`, { silent: true }).catch(() => {});
+    if (g.files.length !== 1 || !usesCompatBuild()) return;
+    const { splitGGUF, SPLIT_OVER } = await import('./gguf-split.js');
+    const name = g.files[0];
+    if ((await vfs.getFile(`${dir}/${name}`)).size <= (globalThis.__aiaSplitOver || SPLIT_OVER)) return;
+    const say = (f) => onProgress?.({ text: `Preparing this model for this phone (one time, a few minutes)… ${Math.round(f * 100)}%`, progress: 0.01 + 0.04 * f });
+    say(0);
+    const parts = await splitGGUF(dir, name, { partBytes: globalThis.__aiaSplitPart || undefined, shouldStop: () => this.cancelled, onProgress: say });
+    if (!parts) return;
+    const man = await vfs.readJSON(`${dir}/manifest.json`, {});
+    const gguf = { ...(man.gguf || g), files: parts, splitFrom: name };
+    await vfs.writeJSON(`${dir}/manifest.json`, { ...man, gguf });
+    this.m.gguf = gguf;
+    await vfs.rm(`${dir}/${name}`, { silent: true }).catch(() => {});
+    import('../registry.js').then(r => r.refreshModels()).catch(() => {});
+  }
+
   async load(onProgress, { embeddings = false, nCtx } = {}) {
     const dir = `/models/${this.m.kind}/${this.m.id}`;
+    const name = this.m.name || this.m.id;
+    const gpuOk = !!navigator.gpu && this.m.gpu !== false;
+    const sizeOf = async (list) => { let n = 0; for (const f of list) n += (await vfs.getFile(`${dir}/${f}`)).size; return n; };
+    if (!gpuOk && await sizeOf(this.m.gguf.files) > CPU_MODEL_LIMIT) {
+      const b = await sizeOf(this.m.gguf.files);
+      throw new Error(`${name} (${gb(b)}) needs the GPU, which isn't available here, and is too big for the browser's CPU memory (about 4 GB). Pick a smaller version.`);
+    }
+    await this.splitIfNeeded(dir, onProgress);
     const files = [];
     for (const f of this.m.gguf.files) files.push(await vfs.getFile(`${dir}/${f}`));
     if (this.m.gguf.mmproj) files.push(await vfs.getFile(`${dir}/${this.m.gguf.mmproj}`));
-    const name = this.m.name || this.m.id;
     const bytes = files.reduce((a, f) => a + f.size, 0);
     // Real progress: llama.cpp reads the model through Blob.slice, so track how far into the files it has got.
     // (wllama first peeks at the first 128 KB itself; that isn't counted.)
@@ -212,8 +249,7 @@ export class WllamaEngine {
     };
 
     onProgress?.({ text: 'Starting the model engine…', progress: 0.05 });
-    const gpu = !!navigator.gpu && this.m.gpu !== false;
-    if (!gpu && bytes > CPU_MODEL_LIMIT) throw new Error(`${name} (${gb(bytes)}) needs the GPU, which isn't available here, and is too big for the browser's CPU memory (about 4 GB). Pick a smaller version.`);
+    const gpu = gpuOk;
     let layers = gpu ? (this.m.gpuLayers ?? 99999) : 0;
     let threads = hints().singleThread ? 1 : undefined;
     if (hints().noMemory64) globalThis.__wllamaNoMemory64 = true;

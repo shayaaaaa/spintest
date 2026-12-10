@@ -1,8 +1,8 @@
 {
- "version": "1a17e33ecf45",
- "built": "2026-12-10T00:47:15.766Z",
+ "version": "4aebdd477919",
+ "built": "2026-12-10T01:37:09.890Z",
  "bytes": {
-  "core": 2631921,
+  "core": 2643057,
   "engines": 65546092
  },
  "core": [
@@ -60,6 +60,7 @@
   "src/models/downloader.js",
   "src/models/embeddings.js",
   "src/models/hf.js",
+  "src/models/local/gguf-split.js",
   "src/models/local/hub-cache.js",
   "src/models/local/tjs.js",
   "src/models/local/toolcall.js",
