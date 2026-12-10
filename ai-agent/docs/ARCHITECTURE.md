@@ -147,6 +147,21 @@ cached at the current hash, so after an update it re-fetches just the changed fi
   lines. Each stage shows elapsed seconds. A worker error fails the load at once. No engine start within 45 s, or no
   progress past opening the model within 2 min, also fails it. Fallbacks: one thread, with no pthread workers
   (remembered in `aia.wllama.hints` once it works), then the CPU if the model fits. Cancel terminates the worker.
+- **No GPU after all** (seen on the iPhone: Qwen3.5 4B, 2.91 GB, "CPU model buffer size = 2766 MiB" with no layers
+  offloaded, then iOS closed the app 2 GB into reading the weights; earlier loads had "offloaded 33/33 layers"):
+  - when the GPU was asked for but llama.cpp lists a CPU buffer of half the model or more and no "offloaded N/M
+    layers to GPU" line, it got no GPU device. A model over the CPU limit is stopped right there, before its weights
+    are read ("llama.cpp couldn't use the phone's GPU this time …"), after one more try on the GPU;
+  - that second try runs the Safari engine without `GPU_TRACE`. If the GPU works then, the trace was in its way:
+    `noGpuTrace` is remembered in `aia.wllama.hints` and the trace stays off on that device;
+  - the CPU limit is 1.4 GB on Safari's engine (`cpuModelLimit()`; 3.2 GB elsewhere), also for the CPU fallback
+    after a failed GPU load, which used to load a 2.9 GB model on the CPU and get the app closed;
+  - `GPU_TRACE` also logs whether the engine got a GPU: "[aia] GPU adapter found" / "[aia] GPU device ready", or
+    "[aia] GPU adapter: none" / "… request failed: …" (that reason goes into the message);
+  - reports keep the key lines (attempts, GPU, buffers, warnings) from before the last 120 lines, and the crash
+    marker keeps them too ("Key engine lines:"): the last 25 lines alone were the tokenizer's.
+  - This test browser's Safari engine finds an adapter but never requests a device, so `tests/model-load.mjs`
+    covers the stop and the untraced retry there, but not a working GPU.
 - **A load that stops moving** (seen on the iPhone: 72% for minutes while a download ran): wllama reads the model on
   the page with `File.slice().arrayBuffer()` and hands the bytes to the engine, so a read that never answers, or an
   engine waiting on a GPU that is gone, freezes the load without an error. Now:
