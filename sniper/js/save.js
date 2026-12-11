@@ -8,7 +8,7 @@ const BACKUP = KEY + '-backup';
 function defaults() {
   return {
     v: 1,
-    upgV: 2,                     // upgrade-level scale (2 = the longer 10-15 level tracks)
+    upgV: 3,                     // upgrade-level scale (2 = 10-15 level tracks, 3 = 40-50 level tracks)
     cash: 300,
     unlocked: 0,                 // highest campaign mission index that can be played
     stars: [],                   // stars[i] = best stars for mission i
@@ -57,6 +57,22 @@ function migrateLevels(m) {
   m.upgV = 2;
 }
 
+// Saves from the 10-15 level tracks: move each level onto the 40-50 level scale without losing any power.
+// Damage, wall, mutations and brain income keep the same step per level, so only the others change.
+function migrateV3(m) {
+  const cap = (x, n) => Math.max(0, Math.min(n, x));
+  const up = (x, k) => Math.ceil((x || 0) * k - 1e-9);
+  for (const [id, u] of Object.entries(m.upg || {})) {
+    const w = weaponById(id);
+    u.mag = cap(up(u.mag, 2), 40);
+    u.rel = cap(up(u.rel, 2.2), 40);
+    u.stb = cap(up(u.stb, w.cls === 'rocket' ? 2 : 3.4), 40);
+  }
+  const H = m.horde;
+  for (const k of Object.keys(H.abil || {})) { const l = H.abil[k]; if (l > 1) H.abil[k] = cap(1 + (l - 1) * 3, 41); }
+  m.upgV = 3;
+}
+
 function read(key) {
   try {
     const raw = localStorage.getItem(key);
@@ -78,6 +94,7 @@ function load() {
         m.owned.service = true;
         if (!m.loadout.pistol) m.loadout.pistol = 'service';
         if (!s.upgV) migrateLevels(m);
+        if (m.upgV < 3) migrateV3(m);
         return m;
       }
     }

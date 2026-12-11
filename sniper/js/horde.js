@@ -2,7 +2,7 @@
 // Brains (earned over time) pay for zombies during a siege; DNA (earned per siege) pays for the Lab.
 import * as THREE from './three.module.min.js';
 import { BASE_FOV, WALL_Z, WALL_HALF, ZOMBIES, HORDE_UNITS, HORDE_ABILITIES, HORDE_LEVELS, HORDE_UNLOCK_MISSION,
-  HIVE, MUTATION, DEFENDER_SLOTS, hordeRound, weaponStats } from './data.js';
+  HIVE, MUTATION, ABIL_STEP, DEFENDER_SLOTS, hordeRound, weaponStats } from './data.js';
 import { save, persist } from './save.js';
 import { buildHumanoid, buildWeapon, lam, BOX } from './models.js';
 
@@ -21,14 +21,14 @@ export const hordeOpen = () => save.unlocked >= HORDE_UNLOCK_MISSION;
 export const unitDef = key => HORDE_UNITS.find(u => u.key === key);
 export function unitMult(key) {
   const L = save.horde.mut[key] || 0;
-  return { level: L, hp: 1 + MUTATION.hp * L, speed: 1 + MUTATION.speed * L, wall: 1 + MUTATION.wall * L };
+  return { level: L, hp: 1 + MUTATION.hp * L, speed: 1 + MUTATION.speed * Math.min(L, MUTATION.speedLevels), wall: 1 + MUTATION.wall * L };
 }
 // Ability level 0 = locked, 1 = unlocked, each further level is one upgrade.
 export function abilityStats(key) {
   const A = HORDE_ABILITIES.find(a => a.key === key), lvl = save.horde.abil[key] || 0;
   if (!A || !lvl) return null;
-  const up = lvl - 1;
-  return { ...A, up, cd: Math.round(A.cd + A.cdPer * up), dur: +((A.dur || 0) + (A.durPer || 0) * up).toFixed(1), n: Math.round((A.n || 0) + (A.nPer || 0) * up) };
+  const up = lvl - 1, e = up / ABIL_STEP;
+  return { ...A, up, cd: Math.round(A.cd + A.cdPer * e), dur: +((A.dur || 0) + (A.durPer || 0) * e).toFixed(1), n: Math.round((A.n || 0) + (A.nPer || 0) * e) };
 }
 export const brainIncome = () => HIVE.base * (1 + HIVE.per * (save.horde.income || 0));
 export const fmtTime = s => `${Math.floor(s / 60)}:${String(Math.max(0, Math.floor(s % 60))).padStart(2, '0')}`;
