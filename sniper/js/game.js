@@ -12,6 +12,8 @@ const V1 = new THREE.Vector3(), V2 = new THREE.Vector3();
 const rand = (a, b) => a + Math.random() * (b - a);
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 const pick = arr => arr[Math.floor(Math.random() * arr.length)];
+// Survival: cash each infected still left (spawned or still to come) adds to the pot when you send the next wave early.
+const POT_PER_LEFT = 12;
 function lerpAngle(a, b, t) {
   let d = b - a;
   while (d > Math.PI) d -= Math.PI * 2;
@@ -635,7 +637,7 @@ export class Game {
     this.begin(mapIndex);
     this.wave = 0;
     this.clearedWave = 0;
-    this.pot = 0; this.potStreak = 0; this.potLost = 0;
+    this.pot = 0; this.potLost = 0;
     this.nextSurvivalWave();
   }
 
@@ -657,7 +659,6 @@ export class Game {
     this.pendingBonus = W.bonus;     // clear bonuses owed once the field is empty
     this.wavesInClear = 1;           // waves fought since the last clear (more if some were sent early)
     this.pot = 0;                    // cash at stake from waves sent early, banked when the field is clear
-    this.potStreak = 0;                // waves sent early since the last clear
     this.waveBreak = 2.5;
     if (this.bankedPot) {
       this.ui.banner(`BANKED +$${this.bankedPot.toLocaleString('en-US')}`, `Wave ${this.wave} next · wave bonus +$${this.waveBonus}`);
@@ -681,7 +682,7 @@ export class Game {
     this.stats = { kills: 0, heads: 0, shots: 0, hits: 0, earned: 0, saved: 0, lost: 0, friendly: 0 };
     this.banked = { cash: 0, kills: 0, heads: 0, shots: 0, hits: 0 };
     this.extra = [];
-    this.pot = 0; this.potStreak = 0; this.potLost = 0;
+    this.pot = 0; this.potLost = 0;
     this.committed = false; this.pendingResult = null;
     this.streak = 0;
     this.spawnT = 2.5; this.waveBreak = 0; this.waveNum = 1;
@@ -843,18 +844,17 @@ export class Game {
     return b;
   }
 
-  // Survival: what sending the next wave early adds to the pot. The 1st wave sent since the last clear adds
-  // half its clear bonus, the 2nd its full clear bonus, the 3rd 1.5x, and so on. The pot is paid when the
-  // field is clear and lost if the wall falls first.
+  // Survival: what sending the next wave early adds to the pot: $12 for every infected still left (the
+  // "N LEFT" count, spawned or still to come). Sending into a full field pays well; sending with one left
+  // pays almost nothing. The pot is paid when the field is clear and lost if the wall falls first.
   nextPotAdd() {
-    return Math.round(survivalWave(this.wave + 1).bonus * 0.5 * (this.potStreak + 1));
+    return POT_PER_LEFT * this.remainingCount();
   }
 
   // Survival: start the next wave immediately, on top of whatever is still on the field.
   sendNextWave() {
     if (this.mode !== 'survival' || this.state !== 'playing' || this.ending) return;
     const add = this.nextPotAdd();
-    this.potStreak++;
     this.pot += add;
     this.wave++;
     const { W, q } = this.survivalQueue(this.wave);
