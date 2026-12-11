@@ -146,8 +146,8 @@ cached at the current hash, so after an update it re-fetches just the changed fi
   the page until the GPU process takes it (`RemoteQueueProxy.cpp`), which the test avoids by filling on the GPU.
   `measuredMemory` picks: a limit the GPU test found (smallest of its last three), else one the CPU test found (unless
   a GPU run already got further), else the biggest early stop as a floor.
-- **Memory a model gets** (`platform.modelMemoryGB`): the memory test's result when there is one; otherwise 4.0 GB on
-  iOS (the Duo closed the app loading a model that needs 4.6 GB), half of `deviceMemory` on other touch devices,
+- **Memory a model gets** (`platform.modelMemoryGB`): the memory test's result when there is one; otherwise 3.4 GB on
+  iOS (what the memory test measured on an iPhone Duo with 12 GB; most iPhones allow less), half of `deviceMemory` on other touch devices,
   `deviceMemory` (8+) on desktops. A memory test that finds the limit clears what crashes had taught. A load that succeeds raises
   it to that model's need; one that closed the app (not while starting the engine or splitting a file) lowers it to
   just under that model's need, by a quarter at most (`aia.modelMemory`). `catalog.fitRating` rates against it
@@ -155,8 +155,19 @@ cached at the current hash, so after an update it re-fetches just the changed fi
   runs well, and messages about a model that's too big name ones that fit (`catalog.suggestSmaller`).
 - **Reading the file:** wllama resolves `loadModel()` even when llama.cpp fails (for example "unable to allocate CPU
   buffer"). `WllamaEngine.load` therefore captures llama.cpp's log, turns failures into plain messages, and tracks
-  progress through the model file's `Blob.slice` reads. Files are streamed in chunks (async file reads), never copied
-  whole into WebAssembly memory.
+  progress through the model file's `Blob.slice` reads. Files are read with async reads, never copied whole into
+  WebAssembly memory.
+- **Temporary memory on Safari** (`LOAD_HELPERS`, put before the Safari engine's code by `patchCompat`): iOS counts
+  everything the page holds against one limit, and loads were closed by copies that only existed for a moment.
+  llama.cpp reads each tensor in one call and wllama passed each read as one buffer, so the vocabulary table
+  (0.4–1 GB) took that much again: `__aiaRead` asks for it in 16 MB pieces. Safari copies every `writeBuffer` upload
+  for its GPU process until that has used it: uploads are split into 32 MB pieces, and once more than 64 MB waits,
+  the next read first awaits `queue.onSubmittedWorkDone()`. The load asks for one sequence (`n_parallel: 1`; wllama's
+  default is 4) and 2 context checkpoints, which each hold a copy of a Qwen3.5-style model's recurrent state
+  (Qwen3.5 2B: 19 MiB per sequence). What stays: the table on the CPU for the input, a copy on the GPU for the
+  output, and llama.cpp's read buffer, as big as the biggest tensor (that same table); only a rebuilt engine can drop
+  those. Seen on the iPhone Duo before this: Qwen3.5 2B Q4_K_XL (1.34 GB) closed while preparing its context, 4B
+  files two thirds into uploading.
 - **Where the weights go:** on the GPU they live in WebGPU buffers. Without a usable GPU device they all go on the
   CPU side, which WebAssembly caps at 4 GB, so files over ~3.2 GB never retry on the CPU.
 - **When iOS closes the app mid-load:** `registry.getEngine` keeps a marker in `localStorage` (`aia.loadingModel`)

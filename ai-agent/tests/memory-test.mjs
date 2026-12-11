@@ -120,7 +120,7 @@ await test('which result the budget uses', async () => {
   assert(r.ignored === null, 'stopped / interrupted / left runs say nothing: ' + r.ignored);
 });
 
-await test('on an iPhone the measurement replaces the 4 GB guess and what crashes had taught', async () => {
+await test('on an iPhone the measurement replaces the 3.4 GB guess and what crashes had taught', async () => {
   const r = await page.evaluate(async () => {
     const p = await import('./src/core/platform.js'), t = await import('./src/core/mem-test.js');
     localStorage.removeItem('aia.memTest');
@@ -134,7 +134,7 @@ await test('on an iPhone the measurement replaces the 4 GB guess and what crashe
     p.env.set({ ios: false });
     return { before, after, seen, crashAfter };
   });
-  assert(Math.abs(r.before - 4.0) < 1e-9, 'guess with an older crash: ' + r.before);
+  assert(Math.abs(r.before - 3.4) < 1e-9, 'guess with an older crash: ' + r.before);
   assert(Math.abs(r.after - 5.2) < 1e-9 && !('crash' in r.seen), 'measured, crash learning cleared: ' + JSON.stringify(r));
   assert(Math.abs(r.crashAfter - 4.85) < 1e-9, 'a crash after the test still lowers it: ' + r.crashAfter);
 });

@@ -59,8 +59,27 @@ const rd=GPUAdapter.prototype.requestDevice;GPUAdapter.prototype.requestDevice=f
 // which JavaScript reads as signed, so anything past 2 GB came out negative. A model held in CPU memory past 2 GB then
 // stalled at that point (a 2.9 GB model stopped at 72%). Read them as unsigned.
 const READ_FROM = 'await _wllama_js_file_read(UTF8ToString(Number(path_ptr)),Number(offset),Number(req_size),Number(out_ptr))';
-const READ_TO = 'await _wllama_js_file_read(UTF8ToString(Number(path_ptr)>>>0),Number(offset)>>>0,Number(req_size)>>>0,Number(out_ptr)>>>0)';
-export function patchCompat(code, { trace = true } = {}) { return (trace ? GPU_TRACE : '') + code.replace(MEM_FROM, MEM_TO).replace(READ_FROM, READ_TO); }
+// Reads go through LOAD_HELPERS' __aiaRead (in pieces, after the GPU has taken earlier uploads).
+const READ_TO = 'await __aiaRead(UTF8ToString(Number(path_ptr)>>>0),Number(offset)>>>0,Number(req_size)>>>0,Number(out_ptr)>>>0)';
+// Safari's engine loads a model with as little temporary memory as it can: iOS counts everything a page holds,
+// GPU memory included, against one limit (3.4 GB on an iPhone Duo), and a load used to be closed by copies that
+// only existed for a moment.
+// - llama.cpp asks for each tensor in one read, and wllama passes each read as one buffer. The vocabulary table is
+//   0.4-1 GB, so reading it took that much again. Reads go in 16 MB pieces instead.
+// - Safari copies the data of every GPU upload (writeBuffer) for its GPU process and frees the copy once that has
+//   used it. Uploads are split into 32 MB pieces, and before reading on, the engine waits for the GPU to take what
+//   was uploaded (once more than 64 MB waits), so the copies can't pile up while the file is read.
+export const LOAD_HELPERS = `var __aiaRead=(()=>{const G=globalThis;
+try{if(typeof GPUQueue!="undefined"&&!GPUQueue.prototype.__aiaSplit){GPUQueue.prototype.__aiaSplit=1;const wb=GPUQueue.prototype.writeBuffer,CH=33554432;
+GPUQueue.prototype.writeBuffer=function(b,o,data,dOff,size){const ta=ArrayBuffer.isView(data)&&data.BYTES_PER_ELEMENT,bpe=ta||1,off=dOff||0,n=size!=null?size:(ta?data.length:data.byteLength)-off;
+G.__aiaUpQueue=this;G.__aiaUpPending=(G.__aiaUpPending||0)+n*bpe;if(n*bpe<=CH)return wb.apply(this,arguments);
+const step=CH/bpe;for(let i=0;i<n;i+=step)wb.call(this,b,o+i*bpe,data,off+i,Math.min(step,n-i))}}}catch(e){}
+return async(path,offset,size,ptr)=>{let done=0;while(done<size){const q=G.__aiaUpQueue;
+if(q&&G.__aiaUpPending>67108864){G.__aiaUpPending=0;try{await Promise.race([q.onSubmittedWorkDone(),new Promise(r=>setTimeout(r,10000))])}catch(e){}}
+const n=Math.min(16777216,size-done),got=Number(await _wllama_js_file_read(path,offset+done,n,ptr+done));done+=got;if(got<n)break}
+return typeof toSizeT=="function"?toSizeT(done):done}})();
+`;
+export function patchCompat(code, { trace = true } = {}) { return (trace ? GPU_TRACE : '') + LOAD_HELPERS + code.replace(MEM_FROM, MEM_TO).replace(READ_FROM, READ_TO); }
 
 // What this browser offers the engine; included in the "Copy details" report.
 export async function engineReport() {
@@ -367,6 +386,9 @@ export class WllamaEngine {
       }, 1000);
       const params = { n_ctx: nCtx || this.m.context || 4096, jinja: true, embeddings, n_gpu_layers: gpuLayers, warmup: false, log_level: 2 };
       if (threads) params.n_threads = threads;
+      // Safari (the iPhone): one conversation slot instead of wllama's 4, and 2 context checkpoints, which each hold a
+      // copy of a Qwen3.5-style model's recurrent state. The app runs one request at a time anyway.
+      if (usesCompatBuild()) Object.assign(params, { n_parallel: 1, n_ctx_checkpoints: 2 });
       if (this.m.adapter) params.lora_adapters = [{ path: this.m.adapter, scale: 1 }];
       log.push(`--- attempt: ${gpuLayers ? 'GPU' : 'CPU'}, ${threads === 1 ? 'one thread' : 'default threads'}, ${gb(bytes)}${parts ? ` as ${parts} parts of one file` : files.length > 1 ? ` in ${files.length} files` : ''}${usesCompatBuild() && !withTrace ? ', without the GPU trace' : ''} ---`);
       let err = null;

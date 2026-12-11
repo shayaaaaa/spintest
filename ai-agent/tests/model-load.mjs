@@ -63,7 +63,7 @@ const mem = await page.evaluate(async () => {
   const out = { info, saved, catalog: cat.GGUF_CATALOG.find(x => x.name === 'Qwen3 0.6B').mem, need: risk.needGB, kvMiB: +(/KV buffer size =\s*([\d.]+) MiB/.exec(kvLine)?.[1] || 0), usable, xl,
     xlFit: cat.fitRating(xl, usable).label, twoFit: cat.fitRating(cat.memNeedGB(two.sizeGB, two.context, two.mem, two.file), usable).label,
     start: cat.startHere(usable)?.name, suggest: cat.suggestSmaller(usable, 'Qwen3.5-4B-UD-Q4_K_XL') };
-  plat.noteModelMemory(3.6, false); out.afterCrash = plat.modelMemoryGB();
+  plat.noteModelMemory(3.2, false); out.afterCrash = plat.modelMemoryGB();
   plat.noteModelMemory(1.0, false); out.afterTinyCrash = plat.modelMemoryGB();
   plat.noteModelMemory(4.3, true); out.afterLoad = plat.modelMemoryGB();
   localStorage.removeItem('aia.modelMemory'); plat.env.set({ ios: wasIos });
@@ -71,9 +71,9 @@ const mem = await page.evaluate(async () => {
 });
 check('a GGUF header gives the extra memory of its vocabulary table and its KV cache per token, as in the catalog', mem.info.tied && mem.info.embP === mem.catalog.embP && Math.abs(mem.info.extraGB - mem.catalog.extraGB) < 0.005 && mem.info.kv === mem.catalog.kv && JSON.stringify(mem.saved) === JSON.stringify(mem.info), JSON.stringify({ info: mem.info, catalog: mem.catalog, saved: mem.saved }));
 check('…its KV cache estimate matches what llama.cpp reserves', mem.kvMiB > 0 && Math.abs(mem.info.kv * 8192 / 2 ** 20 - mem.kvMiB) / mem.kvMiB < 0.02, `${(mem.info.kv * 8192 / 2 ** 20).toFixed(0)} MiB estimated, ${mem.kvMiB} MiB in the log; need ${mem.need?.toFixed(2)} GB`);
-check('on an iPhone the Qwen3.5 4B file that closed the app is rated too big (about 4.6 GB for 4 GB)', mem.usable === 4 && mem.xl > 4.4 && mem.xl < 4.75 && mem.xlFit === 'Probably too big', JSON.stringify({ usable: mem.usable, xl: mem.xl, fit: mem.xlFit }));
+check('on an iPhone the Qwen3.5 4B file that closed the app is rated too big (about 4.6 GB for 3.4 GB)', mem.usable === 3.4 && mem.xl > 4.4 && mem.xl < 4.75 && mem.xlFit === 'Probably too big', JSON.stringify({ usable: mem.usable, xl: mem.xl, fit: mem.xlFit }));
 check('…Qwen3.5 2B runs well there, starts the list, and is what the app suggests instead', mem.twoFit === 'Runs well' && mem.start === 'Qwen3.5 2B' && /^Qwen3\.5 2B \(1\.3 GB\)/.test(mem.suggest), JSON.stringify({ two: mem.twoFit, start: mem.start, suggest: mem.suggest }));
-check('a crash lowers the budget (by a quarter at most), a model that loaded raises it', Math.abs(mem.afterCrash - 3.492) < 0.01 && mem.afterTinyCrash === 3 && mem.afterLoad === 4.3, JSON.stringify({ afterCrash: mem.afterCrash, tiny: mem.afterTinyCrash, afterLoad: mem.afterLoad }));
+check('a crash lowers the budget (by a quarter at most), a model that loaded raises it', Math.abs(mem.afterCrash - 3.104) < 0.01 && Math.abs(mem.afterTinyCrash - 2.55) < 1e-9 && mem.afterLoad === 4.3, JSON.stringify({ afterCrash: mem.afterCrash, tiny: mem.afterTinyCrash, afterLoad: mem.afterLoad }));
 
 // 2. A broken model file: llama.cpp fails, and the app must say so instead of showing "Ready".
 const bad = await page.evaluate(async () => {
@@ -238,17 +238,22 @@ const iphone = await page.evaluate(async () => {
   WebAssembly.validate = (b) => (b && b.length === 13 && b[11] === 4) ? false : validate(b);
   const reg = await import('./src/models/registry.js');
   const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B'); m.gpu = true;
+  // The biggest single read of the model file (its vocabulary table alone is about 130 MB).
+  const slice = Blob.prototype.slice; let maxRead = 0;
+  Blob.prototype.slice = function (a, b, c) { if (this.size > 1e8 && b - a > maxRead) maxRead = b - a; return slice.call(this, a, b, c); };
   let out = {};
   try {
     const eng = await reg.getEngine(m.ref);
     const r = await reg.chat(m.ref, { messages: [{ role: 'user', content: 'Say hi' }], maxTokens: 8, temperature: 0, thinking: 'off' });
-    out = { compat: eng.loadLog.some(l => /compat\/wllama\.wasm/.test(l)), reply: r.content.map(b => b.text || '').join('') };
+    out = { compat: eng.loadLog.some(l => /compat\/wllama\.wasm/.test(l)), reply: r.content.map(b => b.text || '').join(''), maxRead, seqs: eng.loadLog.find(l => /n_seq_max/.test(l)) };
   } catch (e) { out = { err: e.message }; }
+  Blob.prototype.slice = slice;
   await reg.unloadLocal();
   WebAssembly.validate = validate;
   return out;
 });
 check('Safari without Memory64 gets the compat engine and it answers', iphone.compat && iphone.reply?.length > 0, JSON.stringify(iphone));
+check('…reading the model in pieces of at most 16 MB, with one conversation slot', iphone.maxRead > 0 && iphone.maxRead <= 16777216 && /n_seq_max\s+=\s+1\b/.test(iphone.seqs || ''), JSON.stringify(iphone));
 
 // 7c. If the 64-bit engine still fails to compile ("Memory64 is not enabled"), switch builds at once and remember it.
 const mem64 = await page.evaluate(async () => {
@@ -350,6 +355,60 @@ check('the Safari engine says whether it got a GPU', JSON.stringify(gpuTrace.lin
 check('…logs the GPU memory it reserves and uploads', gpuTrace.prefixed && JSON.stringify(gpuTrace.lines.slice(2, 5)) === JSON.stringify(['[aia] GPU buffer 67 MB, 67 MB so far', '[aia] GPU buffer 101 MB, 168 MB so far', '[aia] GPU upload 134 MB of 168 MB']), JSON.stringify(gpuTrace.lines));
 check('…and a GPU that goes away', gpuTrace.lines.length === 6 && /^\[aia\] GPU device lost: destroyed/.test(gpuTrace.lines[5]), JSON.stringify(gpuTrace.lines));
 check('…and in the engine worker those lines reach the app the way the engine log does', JSON.stringify(gpuTrace.fromWorker) === JSON.stringify(['[aia] GPU adapter found', '[aia] GPU device ready', '[aia] GPU buffer 34 MB, 34 MB so far'].map(t => ({ verb: 'console.log', args: [t] }))), JSON.stringify(gpuTrace.fromWorker));
+
+// 9c. Safari's engine uploads to the GPU in pieces of at most 32 MB (exactly the same bytes arrive), and reads the
+// file in 16 MB pieces, waiting for the GPU to take earlier uploads before reading on.
+const helpers = await page.evaluate(async () => {
+  const { LOAD_HELPERS } = await import('./src/models/local/wllama.js');
+  const MB = 1048576, out = {};
+  const proto = GPUQueue.prototype, before = proto.writeBuffer;
+  let calls = [];
+  proto.writeBuffer = function (b, o, d, dOff, size) { calls.push(size); return before.apply(this, arguments); };
+  const reads = [];
+  const fakeRead = async (path, offset, size, ptr) => { reads.push([path, offset, size, ptr]); return Math.max(0, Math.min(size, 1000 * MB - offset)); }; // a 1000 MB file
+  const read = new Function('_wllama_js_file_read', 'toSizeT', LOAD_HELPERS + 'return __aiaRead;')(fakeRead, (n) => n);
+  try {
+    const dev = await (await navigator.gpu.requestAdapter()).requestDevice();
+    const check = async (data, dOff, size, bpe) => {
+      calls = [];
+      const buf = dev.createBuffer({ size: size * bpe + 8, usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
+      dev.queue.writeBuffer(buf, 4, data, dOff, size);
+      const back = dev.createBuffer({ size: size * bpe + 8, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+      const enc = dev.createCommandEncoder(); enc.copyBufferToBuffer(buf, 0, back, 0, size * bpe + 8); dev.queue.submit([enc.finish()]);
+      await back.mapAsync(GPUMapMode.READ);
+      const got = new Uint8Array(back.getMappedRange()), want = new Uint8Array(data.buffer, data.byteOffset + dOff * bpe, size * bpe);
+      let same = got[0] === 0 && got[size * bpe + 4] === 0;
+      for (let i = 0; same && i < want.length; i++) if (got[i + 4] !== want[i]) same = false;
+      back.unmap(); buf.destroy(); back.destroy();
+      return { same, calls: [...calls] };
+    };
+    const u8 = new Uint8Array(84 * MB); for (let i = 0; i < u8.length; i++) u8[i] = (i * 7 + (i >> 12)) & 255;
+    out.bytes = await check(u8, 3, 80 * MB, 1);
+    const u32 = new Uint32Array(21 * MB); for (let i = 0; i < u32.length; i++) u32[i] = i * 2654435761;
+    out.words = await check(u32, 1, 20 * MB, 4);
+    out.small = await check(u8, 0, 4 * MB, 1);
+    // Reads: in 16 MB pieces, each into the right place, and a short read (end of file) ends it.
+    out.r1 = await read('m.gguf', 100, 40 * MB, 5000);
+    out.reads1 = reads.splice(0).map(r => r.slice(1));
+    // More than 64 MB of uploads waiting: the next read waits for the GPU first.
+    let waited = 0;
+    globalThis.__aiaUpQueue = { onSubmittedWorkDone: async () => { waited++; } };
+    globalThis.__aiaUpPending = 70 * MB;
+    out.r2 = await read('m.gguf', 0, 1 * MB, 0);
+    out.waited = waited; out.pendingAfter = globalThis.__aiaUpPending;
+    out.r3 = await read('m.gguf', 990 * MB, 30 * MB, 0);
+    out.reads3 = reads.splice(0).slice(1).map(r => r.slice(1));
+    dev.destroy();
+  } finally { proto.writeBuffer = before; delete proto.__aiaSplit; delete globalThis.__aiaUpQueue; delete globalThis.__aiaUpPending; }
+  return out;
+});
+{
+  const MB = 1048576, h = helpers;
+  check('Safari\'s engine uploads big data to the GPU in 32 MB pieces, the same bytes arriving', h.bytes?.same && JSON.stringify(h.bytes.calls) === JSON.stringify([32 * MB, 32 * MB, 16 * MB]) && h.words?.same && JSON.stringify(h.words.calls) === JSON.stringify([8 * MB, 8 * MB, 4 * MB]) && h.small?.same && JSON.stringify(h.small.calls) === JSON.stringify([4 * MB]), JSON.stringify(h).slice(0, 400));
+  check('…reads the model file in 16 MB pieces', h.r1 === 40 * MB && JSON.stringify(h.reads1) === JSON.stringify([[100, 16 * MB, 5000], [100 + 16 * MB, 16 * MB, 5000 + 16 * MB], [100 + 32 * MB, 8 * MB, 5000 + 32 * MB]]), JSON.stringify(h.reads1));
+  check('…waits for the GPU to take earlier uploads before reading on', h.waited === 1 && h.pendingAfter === 0 && h.r2 === MB, JSON.stringify(h));
+  check('…and stops at the end of the file', h.r3 === 10 * MB && h.reads3.length === 1, JSON.stringify(h));
+}
 
 // 11. Engine updates reach phones that already cached the engine. A phone had the old (unpatched) vendor/wllama.mjs
 // in its engine cache, which was never refreshed. After an update, stale engine files are dropped and fetched anew.

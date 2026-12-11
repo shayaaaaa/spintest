@@ -54,12 +54,14 @@ cap a web page at 2 GB (GPU memory included); iPads and some phones only have th
 matters most there. Model ratings use the smallest of the last three results, since free memory varies with what
 else is running (Apple Intelligence loads its own model now and then).
 
-**Model size on iPhone.** iOS lets a web app use far less than the phone's memory: without a memory test the app
-assumes about 4 GB (an iPhone Duo with 12 GB closed the app loading a model that needs 4.6 GB). A model needs more
-than its file: llama.cpp in the browser keeps two more copies of the
+**Model size on iPhone.** iOS lets a web app use far less than the phone's memory: the memory test measured 3.4 GB
+on an iPhone Duo (12 GB), GPU memory included, and without a test the app assumes that much on an iPhone. A model
+needs more than its file: llama.cpp in the browser keeps two more copies of the
 vocabulary table (one on the CPU, one passing through a read buffer), plus the KV cache for the context. So Qwen3.5 4B
 (a 248k-word vocabulary, 1 GB of extra copies) needs about 4.4–4.6 GB and Qwen3 4B about 4.7 GB at 8k context: too
-much. **Qwen3.5 2B** (1.3 GB file, about 2.6 GB in memory) is the Qwen3.5 that fits. Studio rates every model and file
+much. **Qwen3.5 2B** (1.3 GB file, about 2.6 GB in memory) is the Qwen3.5 that fits. On Safari the engine also loads
+with as little temporary memory as it can: it reads the file in 16 MB pieces, lets the GPU take each upload before
+reading on, and keeps one conversation slot. Studio rates every model and file
 against this (*Runs great* … *Probably too big*, from each file's header), marks the one to *Start here*, asks before
 loading one that's likely too big, and suggests models that fit. The budget is the memory test's result when it has
 run, and adjusts to the phone: a model that loads raises it, one that closes the app lowers it. Safari's version of

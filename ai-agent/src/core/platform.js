@@ -77,14 +77,15 @@ export function memoryBudgetGB() {
 
 // Memory a model may use here before the system closes the app (catalog.fitRating rates models against it).
 // Measured by the memory test (Studio → Memory, core/mem-test.js) when it has run on this device. Otherwise a guess:
-// iOS about 4 GB (an iPhone Duo with 12 GB closed the app loading a model that needs 4.6 GB, see catalog.memNeedGB);
+// iOS about 3.4 GB (what the memory test measured on an iPhone Duo with 12 GB, the most an iPhone has; most iPhones
+// allow less);
 // other phones half their memory; computers 8 GB or more. What loads do here moves it: a model that loaded raises it
 // to that model's need, one that closed the app lowers it below that (by a quarter at most: an app can also be closed
 // for other reasons, such as other apps using memory). A memory test that finds the limit clears what crashes taught.
 const memSeen = () => { try { return JSON.parse(localStorage.getItem(MODEL_MEMORY_KEY) || '{}'); } catch { return {}; } };
 export function modelMemory() {
   const dm = navigator.deviceMemory;
-  const guess = env.get().ios ? 4.0 : env.get().touch ? (dm || 4) * 0.5 : (dm ? Math.max(dm, 8) : 8);
+  const guess = env.get().ios ? 3.4 : env.get().touch ? (dm || 4) * 0.5 : (dm ? Math.max(dm, 8) : 8);
   const measured = measuredMemory();
   const base = measured ? (measured.exact ? measured.gb : Math.max(guess, measured.gb)) : guess;
   let gb = base;
