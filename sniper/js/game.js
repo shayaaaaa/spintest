@@ -865,7 +865,7 @@ export class Game {
     this.pendingBonus += W.bonus;
     this.wavesInClear++;
     this.speedMult = W.speedMult;
-    this.maxAlive = Math.min(30, this.maxAlive + Math.ceil(W.maxAlive * 0.8));
+    this.maxAlive += Math.ceil(W.maxAlive * 0.8);   // each wave sent adds room for its own infected; no upper limit
     this.waveBonus = W.bonus;
     this.waveBreak = 0;
     this.ui.banner(`WAVE ${this.wave} SENT EARLY`, this.pot > 0 ? `Pot $${this.pot.toLocaleString('en-US')} · clear the field to bank it` : 'Nothing added to the pot');
