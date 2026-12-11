@@ -578,7 +578,9 @@ export class UI {
       ${r.mode === 'campaign' && r.win ? `<div class="stars">${[1, 2, 3].map(i => STAR(r.stars >= i)).join('')}</div>` : ''}
       <div class="tally"><div><b>${st.kills}</b><span>KILLS</span></div><div><b>${st.heads}</b><span>HEADSHOTS</span></div><div><b>${acc}%</b><span>ACCURACY</span></div>${fourth}</div>
       <div class="payout">
-        <div class="row"><span>Kills and bonuses</span><b>${fmt(st.earned)}</b></div>
+        <div class="row"><span>Kills and bonuses</span><b>${fmt(st.earned - (st.potBanked || 0))}</b></div>
+        ${st.potBanked ? `<div class="row"><span>Pots banked</span><b>${fmt(st.potBanked)}</b></div>` : ''}
+        ${r.potLost ? `<div class="row" style="color:#ff6a5a"><span>Pot lost when the wall fell</span><b>${fmt(r.potLost)}</b></div>` : ''}
         ${r.mode === 'campaign' ? `<div class="row"><span>Mission reward${r.win && !r.first ? ' (replay)' : ''}</span><b>${fmt(r.bonus)}</b></div>` : ''}
         <div class="row tot"><span>Total earned</span><b>${fmt(r.total)}</b></div>
       </div>
@@ -679,6 +681,9 @@ export class UI {
     const block = portrait && this.isTouch && !this.portraitOk;
     $('rotate').hidden = !block;
     if (block && this.g?.state === 'playing') this.pause();
+    // In portrait the cash shares the wall bar's row (there's no room beside the pause button); landscape keeps it there.
+    const cash = $('cash'), home = document.querySelector(matchMedia('(orientation: portrait)').matches ? '#hud .tc' : '#hud .tr');
+    if (cash.parentNode !== home) home.prepend(cash);
   }
 
   // ---------------------------------------------------------- per frame
@@ -714,7 +719,13 @@ export class UI {
     set('objective', this.objectiveText());
     const nw = g.mode === 'survival' && g.state === 'playing' && !g.ending;
     if (c.nw !== nw) { c.nw = nw; $('btnNextWave').hidden = !nw; }
-    if (nw) set('nwLabel', `SEND WAVE ${g.wave + 1} · +$${g.earlyWaveReward()}`);
+    if (nw) set('nwLabel', g.potOpen() ? `SEND WAVE ${g.wave + 1} · +$${g.nextPotAdd().toLocaleString('en-US')} TO POT` : `SEND WAVE ${g.wave + 1} · NO POT · <5 LEFT`);
+    const pot = g.mode === 'survival' && g.pot > 0 ? g.pot : 0;
+    if (c.pot !== pot) {
+      c.pot = pot;
+      $('potLine').hidden = !pot;
+      if (pot) $('potLine').innerHTML = `AT STAKE <b>$${pot.toLocaleString('en-US')}</b> · CLEAR TO BANK`;
+    }
     const r = g.rifle;
     const ammoKey = r.id + ':' + g.ammo + '/' + r.mag;
     if (c.ammo !== ammoKey) {

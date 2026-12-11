@@ -12,6 +12,10 @@ const V1 = new THREE.Vector3(), V2 = new THREE.Vector3();
 const rand = (a, b) => a + Math.random() * (b - a);
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 const pick = arr => arr[Math.floor(Math.random() * arr.length)];
+// Survival: sending the next wave early adds this much to the pot for each infected on the field at that moment,
+// but only while at least POT_MIN_LEFT are left in total (on the field plus still to spawn).
+const POT_PER_INFECTED = 12;
+const POT_MIN_LEFT = 5;
 function lerpAngle(a, b, t) {
   let d = b - a;
   while (d > Math.PI) d -= Math.PI * 2;
@@ -635,7 +639,7 @@ export class Game {
     this.begin(mapIndex);
     this.wave = 0;
     this.clearedWave = 0;
-    this.lastWaveCash = 0;
+    this.pot = 0; this.potLost = 0;
     this.nextSurvivalWave();
   }
 
@@ -656,10 +660,12 @@ export class Game {
     this.extra = [];                 // waves sent early, each spawning in parallel with this one
     this.pendingBonus = W.bonus;     // clear bonuses owed once the field is empty
     this.wavesInClear = 1;           // waves fought since the last clear (more if some were sent early)
-    this.waveEarnStart = this.stats.earned;
-    this.earlyEarned = 0;
+    this.pot = 0;                    // cash at stake from waves sent early, banked when the field is clear
     this.waveBreak = 2.5;
-    this.ui.banner(`WAVE ${this.wave}`, this.wave === 1 ? 'Hold out as long as you can' : `Wave bonus +$${this.waveBonus}`);
+    if (this.bankedPot) {
+      this.ui.banner(`BANKED +$${this.bankedPot.toLocaleString('en-US')}`, `Wave ${this.wave} next · wave bonus +$${this.waveBonus}`);
+      this.bankedPot = 0;
+    } else this.ui.banner(`WAVE ${this.wave}`, this.wave === 1 ? 'Hold out as long as you can' : `Wave bonus +$${this.waveBonus}`);
     this.audio.horn();
   }
 
@@ -678,6 +684,7 @@ export class Game {
     this.stats = { kills: 0, heads: 0, shots: 0, hits: 0, earned: 0, saved: 0, lost: 0, friendly: 0 };
     this.banked = { cash: 0, kills: 0, heads: 0, shots: 0, hits: 0 };
     this.extra = [];
+    this.pot = 0; this.potLost = 0;
     this.committed = false; this.pendingResult = null;
     this.streak = 0;
     this.spawnT = 2.5; this.waveBreak = 0; this.waveNum = 1;
@@ -786,8 +793,14 @@ export class Game {
         this.stats.earned += this.pendingBonus;
         this.ui.feed(this.wavesInClear > 1 ? `WAVES ${this.wave - this.wavesInClear + 1}-${this.wave} CLEARED  +$${this.pendingBonus}`
           : `WAVE ${this.wave} CLEARED  +$${this.pendingBonus}`, 'gold');
-        // cash per wave from this clear (kills and clear bonuses, not early-send rewards), for the next early-send reward
-        this.lastWaveCash = (this.stats.earned - this.waveEarnStart - this.earlyEarned) / this.wavesInClear;
+        if (this.pot > 0) {
+          this.stats.earned += this.pot;
+          this.stats.potBanked = (this.stats.potBanked || 0) + this.pot;
+          this.bankedPot = this.pot;   // announced by the next wave's banner
+          this.ui.feed(`POT BANKED  +$${this.pot.toLocaleString('en-US')}`, 'gold');
+          this.audio.chime(); this.audio.buy();
+          this.pot = 0;
+        }
         this.clearedWave = this.wave;
         this.bankProgress(true);
         this.nextSurvivalWave();
@@ -833,31 +846,31 @@ export class Game {
     return b;
   }
 
-  // Survival: what sending the next wave early pays right now (1/8 of the cash earned per wave last clear).
-  earlyWaveReward() {
-    const base = this.lastWaveCash || survivalWave(this.wave).bonus;
-    return Math.max(10, Math.round(base / 8 / 5) * 5);
+  // Survival: what sending the next wave early adds to the pot: $12 for every infected on the field right now
+  // (not the ones still to spawn), and nothing once fewer than 5 are left in total. The pot is paid when the
+  // field is clear and lost if the wall falls first.
+  potOpen() { return this.remainingCount() >= POT_MIN_LEFT; }
+  nextPotAdd() {
+    return this.potOpen() ? POT_PER_INFECTED * this.aliveCount() : 0;
   }
 
   // Survival: start the next wave immediately, on top of whatever is still on the field.
   sendNextWave() {
     if (this.mode !== 'survival' || this.state !== 'playing' || this.ending) return;
-    const reward = this.earlyWaveReward();
-    this.stats.earned += reward;
-    this.earlyEarned += reward;
+    const add = this.nextPotAdd();
+    this.pot += add;
     this.wave++;
     const { W, q } = this.survivalQueue(this.wave);
     this.extra.push({ q, spawnT: 0, n: this.wave });
     this.pendingBonus += W.bonus;
     this.wavesInClear++;
     this.speedMult = W.speedMult;
-    this.maxAlive = Math.min(30, this.maxAlive + Math.ceil(W.maxAlive * 0.8));
+    this.maxAlive += Math.ceil(W.maxAlive * 0.8);   // each wave sent adds room for its own infected; no upper limit
     this.waveBonus = W.bonus;
     this.waveBreak = 0;
-    this.ui.banner(`WAVE ${this.wave} SENT EARLY`, `+$${reward}`);
-    this.ui.feed(`WAVE ${this.wave} SENT EARLY  +$${reward}`, 'gold');
+    this.ui.banner(`WAVE ${this.wave} SENT EARLY`, this.pot > 0 ? `Pot $${this.pot.toLocaleString('en-US')} · clear the field to bank it` : 'Nothing added to the pot');
+    this.ui.feed(add > 0 ? `WAVE ${this.wave} SENT  +$${add.toLocaleString('en-US')} TO POT` : `WAVE ${this.wave} SENT  NO POT`, add > 0 ? 'gold' : 'dim');
     this.audio.horn();
-    this.bankProgress(true);
   }
 
   // ------------------------------------------------------------ events
@@ -1309,7 +1322,8 @@ export class Game {
       return;
     }
     if (this.wallHp <= 0) {
-      this.ui.banner('WALL BREACHED', 'The outpost has fallen');
+      if (this.mode === 'survival' && this.pot > 0) { this.potLost = this.pot; this.pot = 0; }
+      this.ui.banner('WALL BREACHED', this.potLost ? `Pot of $${this.potLost.toLocaleString('en-US')} lost` : 'The outpost has fallen');
       this.audio.lose();
       this.ending = { win: false, t: 2.4, reason: 'The infected broke through the wall.' };
       return;
@@ -1382,7 +1396,7 @@ export class Game {
     const st = this.stats, R = this.pendingResult;
     const best = this.mode === 'survival' && (this.clearedWave || 0) > (this.bestAtStart || 0);
     this.ui.showResult({ win: R.win, mode: this.mode, level: this.level, stats: st, stars: R.stars, bonus: R.bonus,
-      total: st.earned + R.bonus, reason: R.reason, first: R.first, wave: (this.clearedWave || 0) + 1, best });
+      total: st.earned + R.bonus, reason: R.reason, first: R.first, wave: (this.clearedWave || 0) + 1, best, potLost: this.potLost || 0 });
   }
 
   quitToMenu() {

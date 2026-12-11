@@ -211,7 +211,7 @@ export function survivalWave(n) {
     comp,
     hpMult: 1 + n * 0.06,
     speedMult: 1 + Math.min(0.4, n * 0.015),
-    maxAlive: Math.min(18, 5 + n),
+    maxAlive: 5 + n,   // most infected on the field at once in this wave; no upper limit
     boss: n % 10 === 0 ? { hpMult: 0.6 + n * 0.04, name: 'Butcher' } : null,
     bonus: 100 + n * 40,
   };
