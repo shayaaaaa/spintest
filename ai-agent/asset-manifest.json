@@ -1,8 +1,8 @@
 {
- "version": "32ede6370013",
- "built": "2026-12-11T05:59:04.249Z",
+ "version": "0a01abfc842c",
+ "built": "2026-12-11T16:26:47.326Z",
  "bytes": {
-  "core": 2719870,
+  "core": 2731404,
   "engines": 65546092
  },
  "core": [
@@ -73,6 +73,7 @@
   "src/models/providers.js",
   "src/models/registry.js",
   "src/models/speech.js",
+  "src/probe/fills.js",
   "src/probe/memory-test.js",
   "src/rag/rag.js",
   "src/runtimes/git.js",

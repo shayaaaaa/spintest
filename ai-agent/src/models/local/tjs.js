@@ -104,6 +104,8 @@ export class ONNXEngine {
 
 // ---------- Embeddings ----------
 const pipes = new Map();
+// The small models (embeddings, speech, vision) kept in memory: model load reports list them.
+export const loadedPipelines = () => [...pipes.keys()].map(k => String(k).split('|')[1]?.split('/').pop() || String(k));
 async function pipe(task, repo, kind, opts = {}) {
   const key = task + '|' + repo;
   if (pipes.has(key)) return pipes.get(key);

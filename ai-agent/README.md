@@ -52,14 +52,21 @@ page, and Safari opens it again, so the result appears when the page is back. Ev
 computer measures itself (results stay in its browser, and **Copy results** lets you compare devices). Most iPhones
 cap a web page at 2 GB (GPU memory included); iPads and some phones only have the overall per-app limit, so the test
 matters most there. Model ratings use the smallest of the last three results, since free memory varies with what
-else is running (Apple Intelligence loads its own model now and then).
+else is running (Apple Intelligence loads its own model now and then). **More tests** find out where memory goes
+when a model loads: *Inside the app* runs the GPU test in the app itself, with everything it has running (the
+difference is what the app holds); *GPU uploads* fills GPU memory the way the model engine does, by uploads from its
+memory (the difference is what uploading costs); *Engine memory* fills the engine's kind of memory, a shared
+WebAssembly memory (compare it with the CPU test). Model ratings use only the GPU and CPU tests. A load report
+(**Copy details**) after a crash also says what else was in memory while the model loaded.
 
 **Model size on iPhone.** iOS lets a web app use far less than the phone's memory: the memory test measured 3.4 GB
 on an iPhone Duo (12 GB), GPU memory included, and without a test the app assumes that much on an iPhone. A model
 needs more than its file: llama.cpp in the browser keeps two more copies of the
 vocabulary table (one on the CPU, one passing through a read buffer), plus the KV cache for the context. So Qwen3.5 4B
 (a 248k-word vocabulary, 1 GB of extra copies) needs about 4.4–4.6 GB and Qwen3 4B about 4.7 GB at 8k context: too
-much. **Qwen3.5 2B** (1.3 GB file, about 2.6 GB in memory) is the Qwen3.5 that fits. On Safari the engine also loads
+much. **Qwen3.5 2B** (1.3 GB file, about 2.6 GB in memory) is the Qwen3.5 that should fit, yet iOS still closed
+the app while loading it on the iPhone Duo, so something holds about 1 GB more than the estimate: the tests under
+**More tests** are there to find it. On Safari the engine also loads
 with as little temporary memory as it can: it reads the file in 16 MB pieces, lets the GPU take each upload before
 reading on, and keeps one conversation slot. Studio rates every model and file
 against this (*Runs great* … *Probably too big*, from each file's header), marks the one to *Start here*, asks before
@@ -153,7 +160,7 @@ suites; `--all` adds the slow ones that download real models (about an hour on a
 | `smoke.mjs` | service worker, cross-origin isolation, OPFS, tabs, panes |
 | `models.mjs` | Hugging Face GGUF download (pause/resume), llama.cpp tool calling, embeddings |
 | `downloads.mjs` | big files over 4 connections, resume after the app is killed, servers without Range, cancel |
-| `memory-test.mjs` | memory test: GPU and CPU runs, Stop, a run the system ends (renderer crashed mid-test), the result in model ratings and Studio → Memory |
+| `memory-test.mjs` | memory test: GPU, CPU, GPU upload and engine memory runs, the test inside the app, Stop, a run the system ends (renderer crashed mid-test), the result in model ratings and Studio → Memory |
 | `big-model.mjs` | a real 2.9 GB GGUF on Safari's 32-bit engine: fails read whole past 2 GB, loads read as parts |
 | `agent.mjs` | agent loop with a real local model, permission prompts |
 | `forge-kernels.mjs` | every WebGPU kernel against a JS reference |

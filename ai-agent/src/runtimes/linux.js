@@ -11,6 +11,8 @@ export const linuxStore = createStore({ state: 'off', progress: 0, text: '', ver
 const vendor = (p) => new URL('../../vendor/v86/' + p, import.meta.url).href;
 
 let emu = null, booting = null, queue = Promise.resolve();
+// The VM is in memory (running or starting): model load reports list it.
+export const linuxRunning = () => !!(emu || booting);
 const serialListeners = new Set();
 export const onSerial = (fn) => { serialListeners.add(fn); return () => serialListeners.delete(fn); };
 const setState = (patch) => linuxStore.set(patch);

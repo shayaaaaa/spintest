@@ -33,6 +33,7 @@ const good = await page.evaluate(async () => {
   return { pcts, state: reg.modelsStore.get().status?.state, reply: r.content.map(b => b.text || '').join(''), marker: localStorage.getItem('aia.loadingModel'), seenMarker, seenReserve, texts };
 });
 check('while loading, the app records how far it got (for the notice after a crash)', /^Loading model into memory… \d+% \(/.test(good.seenMarker?.at || '') && /^\S+ \S+ at /.test(good.seenMarker?.lastRead || '') && Array.isArray(good.seenMarker?.tail) && good.seenMarker.tail.length > 0, JSON.stringify(good.seenMarker)?.slice(0, 200));
+check('…and what else the app held in memory then', /^nothing else \(no Linux VM, Python, small models or setup\)$/.test(good.seenMarker?.also || ''), good.seenMarker?.also);
 check('loading shows real progress through the file', good.pcts.length >= 3 && good.pcts.at(-1) >= 90 && good.pcts.every((p, i) => i === 0 || p >= good.pcts[i - 1]), JSON.stringify(good.pcts));
 const iRes = good.texts.findIndex(t => /^Reserving \d.* of memory for the model…/.test(t)), iLoad = good.texts.findIndex(t => /^Loading model into memory… \d+%/.test(t));
 check('the step that reserves memory for the weights is shown before reading them', iRes > 0 && iLoad > iRes && /^Reserving/.test(good.seenReserve || ''), JSON.stringify(good.texts.slice(0, 8)));
@@ -583,7 +584,7 @@ const keyRep = await page.evaluate(async () => {
   const reg = await import('./src/models/registry.js');
   const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B');
   const tail = Array.from({ length: 30 }, (_, i) => `2.0s [debug] print_info: token ${i}`);
-  localStorage.setItem('aia.loadingModel', JSON.stringify({ ref: m.ref, name: m.name, bytes: 4e8, t: Date.now(), at: 'Loading model into memory… 67% (1.96 GB of 2.91 GB)', key: ['--- attempt: GPU, default threads, 2.91 GB ---', '0.1s [info] [aia] GPU device request failed: test'], tail }));
+  localStorage.setItem('aia.loadingModel', JSON.stringify({ ref: m.ref, name: m.name, bytes: 4e8, t: Date.now(), at: 'Loading model into memory… 67% (1.96 GB of 2.91 GB)', also: 'Linux VM, Python', key: ['--- attempt: GPU, default threads, 2.91 GB ---', '0.1s [info] [aia] GPU device request failed: test'], tail }));
   await reg.checkLoadCrash(); await reg.refreshModels();
   const text = await reg.loadReport(m.ref);
   const mm = reg.manifestFor(m.ref);
@@ -593,6 +594,7 @@ const keyRep = await page.evaluate(async () => {
   await vfs.writeJSON(`${mm.dir}/manifest.json`, man); await reg.refreshModels();
   return text;
 });
+check('the crash report says what else was in memory', /\nAlso in memory while it loaded: Linux VM, Python\.\nKey engine lines:/.test(keyRep), keyRep.split('\n').slice(-10).join(' | '));
 check('the crash report keeps the key engine lines', /Key engine lines:\n--- attempt: GPU.*\n.*GPU device request failed: test/.test(keyRep), keyRep.split('\n').slice(-8).join(' | '));
 
 const errs = logs.filter(l => /pageerror/.test(l));

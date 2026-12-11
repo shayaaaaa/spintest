@@ -132,12 +132,17 @@ cached at the current hash, so after an update it re-fetches just the changed fi
   scaled by the table's quantization for a repo's other files. llama.cpp's compute buffer is small (36 MiB for
   Qwen3 0.6B at the default 512-token batch), so the batch size isn't changed. No wllama setting moves the table
   (no tensor overrides), so the copies stay until the engine itself changes.
-- **Memory test** (`memory-test.html`, `src/probe/memory-test.js`, `core/mem-test.js`, Studio → Memory): a page of
-  its own (the app's engines don't count against it) fills memory in 64 MB steps: GPU storage buffers filled by a
-  compute shader, or CPU blocks of random 16 KB pages (the system compresses repeated or empty pages). Each step is
+- **Memory test** (`memory-test.html`, `src/probe/memory-test.js`, `probe/fills.js`, `core/mem-test.js`, Studio →
+  Memory): a page of its own (the app's engines don't count against it) fills memory in 64 MB steps: GPU storage
+  buffers filled by a compute shader, or CPU blocks of random 16 KB pages (the system compresses repeated or empty
+  pages). Diagnostic kinds (Studio → Memory → More tests) look for where a model load's memory goes: *upload* fills
+  GPU buffers by 32 MB `writeBuffer`s from a shared `WebAssembly.Memory`, as the engine does; *wasm* grows a shared
+  memory with a 4 GB maximum, the engine's kind; *app* runs the GPU fill inside the app (`runTest` in place, progress
+  in the panel) to show what the app itself holds. They never change model ratings; `memTestSummary` lists their
+  latest limits for load reports, and crash reports say what else was in memory (`alsoInMemory`). Each step is
   saved to localStorage before the next. Ends: *closed* (the system ended the page: the next page to open, the test
   page or the app, finds the run still marked running and finishes it with the last saved step), *refused* (an
-  out-of-memory error), *lost* (GPU device lost), *limit* (32 GB GPU / 16 GB CPU safety limit), *slow* (a step took
+  out-of-memory error), *lost* (GPU device lost), *limit* (32 GB GPU / 16 GB CPU / 4 GB engine memory safety limit), *slow* (a step took
   over 8 s), *stopped*, *left* (pagehide or hidden). The start parameter is removed from the URL before the test runs,
   so the page iOS reopens never starts another. Why it works on iOS: WebKit charges every WebGPU buffer to the page's
   WebContent process (`setOwnerWithIdentity` in `Source/WebGPU/WebGPU/Buffer.mm`), whose limit is 1.5 GB soft / 2 GB

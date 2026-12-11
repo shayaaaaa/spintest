@@ -99,7 +99,7 @@ async function boot() {
     const [{ toast }, { showTab }] = await Promise.all([import('./ui/kit.js'), import('./ui/layout.js')]);
     showTab('studio');
     setTimeout(() => bus.emit('studio-tab', 'memory'), 50);
-    toast(r.end === 'closed' ? `Memory test finished: this device lets a web page use about ${mt.fmtGB(r.bytes)}. Model ratings now use it.` : `Memory test: ${mt.runLine(r)}.`, r.end === 'closed' ? 'ok' : 'info', 9000);
+    toast(mt.finishedText(r), r.end === 'closed' ? 'ok' : 'info', 9000);
   }).catch((e) => console.warn('Finishing the memory test failed', e));
   // Downloads the app was closed under continue where they stopped.
   import('./models/downloader.js').then(d => d.restorePending({ resumeInterrupted: true })).then(async (names) => {
