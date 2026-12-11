@@ -5,7 +5,8 @@ import { confirmDialog } from './kit.js';
 export async function confirmBigModel(ref) {
   const r = await loadRisk(ref).catch(() => null);
   if (!r || (!r.tooBig && !r.crashed)) return true;
-  const need = r.needGB.toFixed(1), usable = r.usableGB.toFixed(1);
+  const need = r.needGB.toFixed(1), usable = r.usableGB.toFixed(1) + ' GB' + (r.measured ? ' (measured)' : '');
+  const measure = r.measured ? '' : 'The memory test in Studio → Memory can measure what this phone really allows. ';
   const again = r.crashes > 1 ? `It has closed the app ${r.crashes} times, so trying again will very likely close it again. ` : '';
   const smaller = (how) => r.suggest ? `A smaller model such as ${r.suggest} ${how}. ` : '';
   const ok = await confirmDialog({
@@ -13,8 +14,8 @@ export async function confirmBigModel(ref) {
     message: r.crashReserving
       ? `Last time iOS closed the app ${r.crashWhere}. That's more memory than iOS lets a web app use on this phone, so it will almost certainly close the app again. ${smaller('will work')}Try anyway?`
       : r.crashed
-      ? `Loading it made iOS close the app${r.crashWhere ? ' ' + r.crashWhere : ''}, most likely for using too much memory (it needs about ${need} GB; this phone lets a web app use about ${usable} GB). ${again}${smaller('will work much better')}Try anyway?`
-      : `It needs about ${need} GB of memory, and this phone lets a web app use about ${usable} GB, so loading it will most likely fail or make the app restart. ${smaller('runs reliably')}Load anyway?`,
+      ? `Loading it made iOS close the app${r.crashWhere ? ' ' + r.crashWhere : ''}, most likely for using too much memory (it needs about ${need} GB; this phone lets a web app use about ${usable}). ${again}${smaller('will work much better')}${measure}Try anyway?`
+      : `It needs about ${need} GB of memory, and this phone lets a web app use about ${usable}, so loading it will most likely fail or make the app restart. ${smaller('runs reliably')}${measure}Load anyway?`,
     ok: 'Load anyway', cancel: 'Cancel',
   });
   if (ok && r.crashed) allowLoadAfterCrash(ref);

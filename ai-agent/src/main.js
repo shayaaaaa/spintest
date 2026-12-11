@@ -86,10 +86,21 @@ async function boot() {
     const { toast } = await import('./ui/kit.js');
     const times = c.count > 1 ? ` This has happened ${c.count} times.` : '';
     const pick = c.suggest ? `, such as ${c.suggest}` : '';
-    if (c.reserving) return toast(`iOS closed the app while loading ${c.name}, ${c.where}. The model needs more memory than iOS lets a web app use on this phone, so this file can't run here.${times} Pick a smaller model${pick} in Studio → Models.`, 'warn', 14000);
+    const measure = c.measured ? '' : ' Studio → Memory can measure how much memory this phone really allows.';
+    if (c.reserving) return toast(`iOS closed the app while loading ${c.name}, ${c.where}. The model needs more memory than iOS lets a web app use on this phone, so this file can't run here.${times} Pick a smaller model${pick} in Studio → Models.${measure}`, 'warn', 14000);
     if (c.preparing) return toast(`The app was closed while preparing ${c.name} for this phone, ${c.where.replace(/ of preparing it for this phone$/, '')}. That step shouldn't need much memory: please tap Copy details on it in Studio → Models and send the report.${times}`, 'warn', 14000);
-    toast(`The app was closed while loading ${c.name}${c.where ? ', ' + c.where : ''}. It most likely needs more memory than iOS gives a web app.${times} Pick a smaller model${pick}. Copy details on it in Studio → Models has more.`, 'warn', 14000);
+    toast(`The app was closed while loading ${c.name}${c.where ? ', ' + c.where : ''}. It most likely needs more memory than iOS gives a web app.${times} Pick a smaller model${pick}. Copy details on it in Studio → Models has more.${measure}`, 'warn', 14000);
   }).catch(() => {});
+  // A memory test that the system ended while the app was reopened instead of the test page: show its result.
+  import('./core/mem-test.js').then(async (mt) => {
+    const r = mt.finishClosedTest();
+    if (!r) return;
+    console.info(`[aia] memory test finished at app start: ${mt.runLine(r)}`);
+    const [{ toast }, { showTab }] = await Promise.all([import('./ui/kit.js'), import('./ui/layout.js')]);
+    showTab('studio');
+    setTimeout(() => bus.emit('studio-tab', 'memory'), 50);
+    toast(r.end === 'closed' ? `Memory test finished: this device lets a web page use about ${mt.fmtGB(r.bytes)}. Model ratings now use it.` : `Memory test: ${mt.runLine(r)}.`, r.end === 'closed' ? 'ok' : 'info', 9000);
+  }).catch((e) => console.warn('Finishing the memory test failed', e));
   // Downloads the app was closed under continue where they stopped.
   import('./models/downloader.js').then(d => d.restorePending({ resumeInterrupted: true })).then(async (names) => {
     if (!names?.length) return;

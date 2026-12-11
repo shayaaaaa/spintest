@@ -132,8 +132,23 @@ cached at the current hash, so after an update it re-fetches just the changed fi
   scaled by the table's quantization for a repo's other files. llama.cpp's compute buffer is small (36 MiB for
   Qwen3 0.6B at the default 512-token batch), so the batch size isn't changed. No wllama setting moves the table
   (no tensor overrides), so the copies stay until the engine itself changes.
-- **Memory a model gets** (`platform.modelMemoryGB`): 4.0 GB on iOS (the Duo closed the app between about 3.4 and
-  4.6 GB), half of `deviceMemory` on other touch devices, `deviceMemory` (8+) on desktops. A load that succeeds raises
+- **Memory test** (`memory-test.html`, `src/probe/memory-test.js`, `core/mem-test.js`, Studio → Memory): a page of
+  its own (the app's engines don't count against it) fills memory in 64 MB steps: GPU storage buffers filled by a
+  compute shader, or CPU blocks of random 16 KB pages (the system compresses repeated or empty pages). Each step is
+  saved to localStorage before the next. Ends: *closed* (the system ended the page: the next page to open, the test
+  page or the app, finds the run still marked running and finishes it with the last saved step), *refused* (an
+  out-of-memory error), *lost* (GPU device lost), *limit* (32 GB GPU / 16 GB CPU safety limit), *slow* (a step took
+  over 8 s), *stopped*, *left* (pagehide or hidden). The start parameter is removed from the URL before the test runs,
+  so the page iOS reopens never starts another. Why it works on iOS: WebKit charges every WebGPU buffer to the page's
+  WebContent process (`setOwnerWithIdentity` in `Source/WebGPU/WebGPU/Buffer.mm`), whose limit is 1.5 GB soft / 2 GB
+  hard on most iPhones and only the overall per-process limit on iPads and some phones
+  (`Source/WebKit/UIProcess/MemoryFootprintMonitor.cpp`). Safari also copies each `writeBuffer` upload once more in
+  the page until the GPU process takes it (`RemoteQueueProxy.cpp`), which the test avoids by filling on the GPU.
+  `measuredMemory` picks: a limit the GPU test found (smallest of its last three), else one the CPU test found (unless
+  a GPU run already got further), else the biggest early stop as a floor.
+- **Memory a model gets** (`platform.modelMemoryGB`): the memory test's result when there is one; otherwise 4.0 GB on
+  iOS (the Duo closed the app loading a model that needs 4.6 GB), half of `deviceMemory` on other touch devices,
+  `deviceMemory` (8+) on desktops. A memory test that finds the limit clears what crashes had taught. A load that succeeds raises
   it to that model's need; one that closed the app (not while starting the engine or splitting a file) lowers it to
   just under that model's need, by a quarter at most (`aia.modelMemory`). `catalog.fitRating` rates against it
   (≤ 60 % *Runs great*, ≤ 85 % *Runs well*, ≤ 100 % *Tight fit*), `catalog.startHere` marks the first agent model that

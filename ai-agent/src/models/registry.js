@@ -149,8 +149,9 @@ export async function checkLoadCrash() {
     }
   }
   const { suggestSmaller } = await import('./catalog.js');
-  const { modelMemoryGB } = await import('../core/platform.js');
-  return { ...v, suggest: suggestSmaller(modelMemoryGB(), v.name || ''), where: crashWhere(v.at), count, preparing: /^Preparing/.test(v.at || ''), reserving: /^Reserving/.test(v.at || '') };
+  const { modelMemory } = await import('../core/platform.js');
+  const mm = modelMemory();
+  return { ...v, suggest: suggestSmaller(mm.gb, v.name || ''), measured: !!mm.measured?.exact, where: crashWhere(v.at), count, preparing: /^Preparing/.test(v.at || ''), reserving: /^Reserving/.test(v.at || '') };
 }
 
 // A model that closed the app is only loaded again after the user says so (Load → "Try anyway"), never by a
@@ -181,11 +182,12 @@ export async function loadRisk(ref) {
   const m = manifestFor(ref);
   if (!m || !m.bytes || m.kind !== 'llm') return null;
   const { fitRating, suggestSmaller } = await import('./catalog.js');
-  const { modelMemoryGB } = await import('../core/platform.js');
-  const need = await memNeedFor(m), usable = modelMemoryGB();
+  const { modelMemory } = await import('../core/platform.js');
+  const mm = modelMemory();
+  const need = await memNeedFor(m), usable = mm.gb;
   const fit = fitRating(need, usable);
   const crashes = m.loadCrashes || (m.loadCrashed ? 1 : 0);
-  return { name: m.name || m.id, needGB: need, usableGB: usable, tooBig: fit.cls === 'err', crashed: !!m.loadCrashed, crashes, crashWhere: crashWhere(m.lastCrash?.at), crashReserving: /^Reserving/.test(m.lastCrash?.at || ''), fit, suggest: suggestSmaller(usable, m.name || m.id) };
+  return { name: m.name || m.id, needGB: need, usableGB: usable, tooBig: fit.cls === 'err', crashed: !!m.loadCrashed, crashes, crashWhere: crashWhere(m.lastCrash?.at), crashReserving: /^Reserving/.test(m.lastCrash?.at || ''), fit, suggest: suggestSmaller(usable, m.name || m.id), measured: !!mm.measured?.exact };
 }
 
 // The engine being loaded right now, so the Cancel button can stop it.
@@ -203,12 +205,15 @@ export async function loadReport(ref) {
   const st = modelsStore.get().status;
   let env = '';
   try { env = await (await import('./local/wllama.js')).engineReport(); } catch (e) { env = 'Environment: ' + e.message; }
+  let memLine = '';
+  try { memLine = (await import('../core/mem-test.js')).memTestSummary(); } catch {}
   let version = '';
   try { version = (await (await fetch(new URL('../../asset-manifest.json', import.meta.url))).json()).version || ''; } catch {}
   return [
     `Ai Agent model load report${version ? ' (app ' + version + ')' : ''} — ${new Date().toISOString()}`,
     `Model: ${m?.name || m?.id || ref} · ${m?.bytes ? (m.bytes / 1e9).toFixed(2) + ' GB' : '?'} · ${m?.engine || ''}`,
     env,
+    ...(memLine ? [memLine] : []),
     st?.ref === ref && st.state === 'error' ? `Result: ${st.text}` : `Status: ${st?.state || 'idle'}`,
     ...(m?.lastCrash ? ['', `Last crash: iOS closed the app ${crashWhere(m.lastCrash.at) || 'while loading it'} (${m.loadCrashes || 1}× so far, ${new Date(m.lastCrash.t).toISOString()}).${m.lastCrash.lastRead ? ` Last file read: ${m.lastCrash.lastRead}.` : ''}${m.lastCrash.reads ? ` ${m.lastCrash.reads}` : ''}`, ...(m.lastCrash.key?.length ? ['Key engine lines:', ...m.lastCrash.key] : []), 'Last engine lines before it:', ...(m.lastCrash.tail?.length ? m.lastCrash.tail : ['(none)'])] : []),
     '', 'Engine log:', ...(st?.ref === ref && st.log?.length ? st.log : ['(no log)']),

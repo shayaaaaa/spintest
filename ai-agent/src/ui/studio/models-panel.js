@@ -11,7 +11,7 @@ import { GGUF_CATALOG, ONNX_CATALOG, TRAIN_CATALOG, memNeedGB, fitRating, catalo
 import { searchModels, listFiles } from '../../models/hf.js';
 import { fmtBytes, fmtDuration } from '../../core/util.js';
 import { settings, setSetting } from '../../core/settings.js';
-import { env, modelMemoryGB } from '../../core/platform.js';
+import { env, modelMemoryGB, modelMemory } from '../../core/platform.js';
 
 const ROLE_LABELS = { agent: 'Agent', chat: 'Chat', code: 'Code', complete: 'Autocomplete', subagent: 'Subagents' };
 
@@ -93,9 +93,11 @@ function Catalog() {
   const [mlc, setMlc] = useState(null);
   useEffect(() => bus.on('models-tab', (t) => setTab(t)), []);
   useEffect(() => { if (tab === 'webllm' && !mlc) import('../../models/local/webllm.js').then(m => m.webllmCatalog()).then(setMlc).catch(e => toast(e.message, 'err')); }, [tab]);
-  const start = startHere(modelMemoryGB());
+  const mm = modelMemory();
+  const start = startHere(mm.gb);
   const dlBtn = (onClick, done) => done ? html`<span class="tag ok">Downloaded</span>` : html`<button class="btn sm primary" onClick=${() => onClick().then(() => toast('Download started', 'ok')).catch(e => toast(String(e.message || e), 'err', 6000))}><${Icon} name="download" />Download</button>`;
   return html`<div class="section-title"><${Icon} name="sparkles" size=${14} />Get models</div>
+    <div class="help" style="margin:-2px 4px 10px">Fit ratings use ${mm.measured ? `the ${mm.gb.toFixed(1)} GB this device measured` : `a guess of ${mm.gb.toFixed(1)} GB for this device`}. <a href="#" onClick=${(e) => { e.preventDefault(); bus.emit('studio-tab', 'memory'); }}>${mm.measured ? 'Memory test' : 'Measure it'}</a></div>
     <${Seg} value=${tab} onChange=${setTab} options=${[{ value: 'recommended', label: 'Recommended' }, { value: 'voice', label: 'Voice & vision' }, { value: 'train', label: 'For training' }, { value: 'webllm', label: 'WebLLM' }, { value: 'search', label: 'Search HF' }]} />
     <div style="margin-top:10px">
     ${tab === 'recommended' && GGUF_CATALOG.map(m => html`<div class="mcard"><div class="mi"><${Icon} name=${m.tags.includes('vision') ? 'image' : m.tags.includes('code') ? 'code' : 'cpu'} /></div><div class="grow">
