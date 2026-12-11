@@ -28,7 +28,7 @@ Progress (cash, DNA, weapons, upgrades, stars) is saved on the device as you pla
 ## What's in it
 
 - 24 campaign missions across three maps (farmland at noon, a town at dusk, a harbor at night): defend, rescue and boss missions, rated with up to three stars.
-- Survival mode with endless waves and a boss every 10th wave. **Send next wave** (button under the objective, or N) starts the next wave right away, on top of whatever is left, and adds **$12 to a pot for every infected still left** (the "N LEFT" count): send into a full field for a big payout, while sending with one left pays almost nothing. Clear the field to bank the whole pot on top of the normal clear bonuses; if the wall falls first, the pot is lost. Your best counts only cleared waves.
+- Survival mode with endless waves and a boss every 10th wave. **Send next wave** (button under the objective, or N) starts the next wave right away, on top of whatever is left, and adds **$12 to a pot for every infected on the field at that moment** (ones still to spawn don't count). Once fewer than 5 are left in total, sending adds nothing. Clear the field to bank the whole pot on top of the normal clear bonuses; if the wall falls first, the pot is lost. Your best counts only cleared waves.
 - Four weapon classes, and you carry one of each into every mission:
   - **Snipers** (6): long range, scope zoom, headshots; magnum rounds pierce several targets.
   - **Automatics** (3): hold to fire, red-dot sight, damage falls off past 35 to 50 m, spread grows during long bursts (the crosshair shows it).

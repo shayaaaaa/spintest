@@ -719,7 +719,7 @@ export class UI {
     set('objective', this.objectiveText());
     const nw = g.mode === 'survival' && g.state === 'playing' && !g.ending;
     if (c.nw !== nw) { c.nw = nw; $('btnNextWave').hidden = !nw; }
-    if (nw) set('nwLabel', `SEND WAVE ${g.wave + 1} · +$${g.nextPotAdd().toLocaleString('en-US')} TO POT`);
+    if (nw) set('nwLabel', g.potOpen() ? `SEND WAVE ${g.wave + 1} · +$${g.nextPotAdd().toLocaleString('en-US')} TO POT` : `SEND WAVE ${g.wave + 1} · NO POT · <5 LEFT`);
     const pot = g.mode === 'survival' && g.pot > 0 ? g.pot : 0;
     if (c.pot !== pot) {
       c.pot = pot;

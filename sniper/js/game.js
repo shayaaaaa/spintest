@@ -12,8 +12,10 @@ const V1 = new THREE.Vector3(), V2 = new THREE.Vector3();
 const rand = (a, b) => a + Math.random() * (b - a);
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 const pick = arr => arr[Math.floor(Math.random() * arr.length)];
-// Survival: cash each infected still left (spawned or still to come) adds to the pot when you send the next wave early.
-const POT_PER_LEFT = 12;
+// Survival: sending the next wave early adds this much to the pot for each infected on the field at that moment,
+// but only while at least POT_MIN_LEFT are left in total (on the field plus still to spawn).
+const POT_PER_INFECTED = 12;
+const POT_MIN_LEFT = 5;
 function lerpAngle(a, b, t) {
   let d = b - a;
   while (d > Math.PI) d -= Math.PI * 2;
@@ -844,11 +846,12 @@ export class Game {
     return b;
   }
 
-  // Survival: what sending the next wave early adds to the pot: $12 for every infected still left (the
-  // "N LEFT" count, spawned or still to come). Sending into a full field pays well; sending with one left
-  // pays almost nothing. The pot is paid when the field is clear and lost if the wall falls first.
+  // Survival: what sending the next wave early adds to the pot: $12 for every infected on the field right now
+  // (not the ones still to spawn), and nothing once fewer than 5 are left in total. The pot is paid when the
+  // field is clear and lost if the wall falls first.
+  potOpen() { return this.remainingCount() >= POT_MIN_LEFT; }
   nextPotAdd() {
-    return POT_PER_LEFT * this.remainingCount();
+    return this.potOpen() ? POT_PER_INFECTED * this.aliveCount() : 0;
   }
 
   // Survival: start the next wave immediately, on top of whatever is still on the field.
@@ -865,8 +868,8 @@ export class Game {
     this.maxAlive = Math.min(30, this.maxAlive + Math.ceil(W.maxAlive * 0.8));
     this.waveBonus = W.bonus;
     this.waveBreak = 0;
-    this.ui.banner(`WAVE ${this.wave} SENT EARLY`, `Pot $${this.pot.toLocaleString('en-US')} · clear the field to bank it`);
-    this.ui.feed(`WAVE ${this.wave} SENT  +$${add.toLocaleString('en-US')} TO POT`, 'gold');
+    this.ui.banner(`WAVE ${this.wave} SENT EARLY`, this.pot > 0 ? `Pot $${this.pot.toLocaleString('en-US')} · clear the field to bank it` : 'Nothing added to the pot');
+    this.ui.feed(add > 0 ? `WAVE ${this.wave} SENT  +$${add.toLocaleString('en-US')} TO POT` : `WAVE ${this.wave} SENT  NO POT`, add > 0 ? 'gold' : 'dim');
     this.audio.horn();
   }
 
