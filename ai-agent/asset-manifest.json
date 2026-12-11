@@ -1,8 +1,8 @@
 {
- "version": "3c1a1cd16c24",
- "built": "2026-12-10T23:17:10.963Z",
+ "version": "b3a6a011186a",
+ "built": "2026-12-11T02:07:04.659Z",
  "bytes": {
-  "core": 2688109,
+  "core": 2717581,
   "engines": 65546092
  },
  "core": [
@@ -12,6 +12,7 @@
   "icons/icon-512.png",
   "icons/icon-maskable-512.png",
   "manifest.webmanifest",
+  "memory-test.html",
   "src/agent/commands.js",
   "src/agent/context.js",
   "src/agent/hooks.js",
@@ -33,6 +34,7 @@
   "src/core/hub-defaults.js",
   "src/core/hub.js",
   "src/core/markdown.js",
+  "src/core/mem-test.js",
   "src/core/net.js",
   "src/core/platform.js",
   "src/core/settings.js",
@@ -71,6 +73,7 @@
   "src/models/providers.js",
   "src/models/registry.js",
   "src/models/speech.js",
+  "src/probe/memory-test.js",
   "src/rag/rag.js",
   "src/runtimes/git.js",
   "src/runtimes/linux.js",
@@ -109,6 +112,7 @@
   "src/ui/setup-bar.js",
   "src/ui/studio/datasets-panel.js",
   "src/ui/studio/eval-panel.js",
+  "src/ui/studio/memory-panel.js",
   "src/ui/studio/models-panel.js",
   "src/ui/studio/offload-panel.js",
   "src/ui/studio/studio-view.js",

@@ -32,10 +32,16 @@ export function useStore(store, selector = (s) => s) {
   sel.current = selector;
   const val = useRef(selector(store.get()));
   val.current = selector(store.get());
-  useEffect(() => store.subscribe((s) => {
-    const next = sel.current(s);
-    if (!shallowEq(next, val.current)) { val.current = next; force(n => n + 1); }
-  }), [store]);
+  useEffect(() => {
+    const check = (s) => {
+      const next = sel.current(s);
+      if (!shallowEq(next, val.current)) { val.current = next; force(n => n + 1); }
+    };
+    const off = store.subscribe(check);
+    // The store may have changed between the render and this effect (e.g. a toast at startup): catch up.
+    check(store.get());
+    return off;
+  }, [store]);
   return val.current;
 }
 

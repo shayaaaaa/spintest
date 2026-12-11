@@ -1,6 +1,7 @@
 // Device capabilities, fold state, online state, theme application.
 import { createStore } from './store.js';
 import { settings } from './settings.js';
+import { measuredMemory, MODEL_MEMORY_KEY } from './mem-test.js';
 
 export const TWO_PANE_MIN = 600; // iPhone Duo unfolded is ~660 pt wide in portrait, folded ~470 pt
 
@@ -75,24 +76,27 @@ export function memoryBudgetGB() {
 }
 
 // Memory a model may use here before the system closes the app (catalog.fitRating rates models against it).
-// iOS: about 4 GB, measured on an iPhone Duo (12 GB), which closed the app while loading a model that needs 4.6 GB
-// (Qwen3.5 4B UD-Q4_K_XL, see catalog.memNeedGB): far less than half the phone's memory. What this device has done
-// since moves it: a model that loaded raises it to that model's need, one that closed the app lowers it below that
-// (by a quarter at most: an app can also be closed for other reasons, such as other apps using memory).
-const MEM_KEY = 'aia.modelMemory';
-const memSeen = () => { try { return JSON.parse(localStorage.getItem(MEM_KEY) || '{}'); } catch { return {}; } };
-export function modelMemoryGB() {
+// Measured by the memory test (Studio → Memory, core/mem-test.js) when it has run on this device. Otherwise a guess:
+// iOS about 4 GB (an iPhone Duo with 12 GB closed the app loading a model that needs 4.6 GB, see catalog.memNeedGB);
+// other phones half their memory; computers 8 GB or more. What loads do here moves it: a model that loaded raises it
+// to that model's need, one that closed the app lowers it below that (by a quarter at most: an app can also be closed
+// for other reasons, such as other apps using memory). A memory test that finds the limit clears what crashes taught.
+const memSeen = () => { try { return JSON.parse(localStorage.getItem(MODEL_MEMORY_KEY) || '{}'); } catch { return {}; } };
+export function modelMemory() {
   const dm = navigator.deviceMemory;
-  const base = env.get().ios ? 4.0 : env.get().touch ? (dm || 4) * 0.5 : (dm ? Math.max(dm, 8) : 8);
+  const guess = env.get().ios ? 4.0 : env.get().touch ? (dm || 4) * 0.5 : (dm ? Math.max(dm, 8) : 8);
+  const measured = measuredMemory();
+  const base = measured ? (measured.exact ? measured.gb : Math.max(guess, measured.gb)) : guess;
   let gb = base;
   const seen = memSeen();
   if (seen.crash) gb = Math.max(Math.min(gb, seen.crash * 0.97), base * 0.75);
   if (seen.ok) gb = Math.max(gb, seen.ok);
-  return Math.max(1.5, gb);
+  return { gb: Math.max(1.5, gb), measured, guess };
 }
+export function modelMemoryGB() { return modelMemory().gb; }
 export function noteModelMemory(needGB, loaded) {
   if (!(needGB > 0)) return;
   const s = memSeen();
-  if (loaded) s.ok = Math.max(s.ok || 0, needGB); else s.crash = Math.min(s.crash || Infinity, needGB);
-  try { localStorage.setItem(MEM_KEY, JSON.stringify(s)); } catch {}
+  if (loaded) s.ok = Math.max(s.ok || 0, needGB); else { s.crash = Math.min(s.crash || Infinity, needGB); s.crashAt = Date.now(); }
+  try { localStorage.setItem(MODEL_MEMORY_KEY, JSON.stringify(s)); } catch {}
 }
