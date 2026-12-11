@@ -436,16 +436,17 @@ export class UI {
     const range = st.falloff ? st.falloff[1] : 0;
     const ctrl = st.spreadMax ? Math.round((1 - st.spreadMax / 0.05) * 100) : 0;
     const rows = {
-      sniper: [['DAMAGE', st.dmg / 420, st.dmg], ['ZOOM', st.zoom / 12, st.zoom + '×'], ['FIRE RATE', (1 / st.bolt) / 3.2, rate + '/m'],
-        ['MAGAZINE', st.mag / 16, st.mag], ['RELOAD', (3.4 - st.reload) / 2.2, st.reload.toFixed(1) + 's'],
-        ['STABILITY', (1.4 - st.sway) / 1.1, Math.round((1.4 - st.sway) / 1.1 * 100)], ['PIERCE', st.pen / 3, st.pen]],
-      auto: [['DAMAGE', st.dmg / 100, st.dmg], ['FIRE RATE', rate / 800, rate + '/m'], ['MAGAZINE', st.mag / 160, st.mag],
-        ['RELOAD', (6 - st.reload) / 4.5, st.reload.toFixed(1) + 's'], ['RANGE', range / 130, range + ' m'],
+      // bar scales: a fully upgraded top weapon of the class fills the bar (upgrade tracks run to 40-50 levels)
+      sniper: [['DAMAGE', st.dmg / 700, st.dmg], ['ZOOM', st.zoom / 12, st.zoom + '×'], ['FIRE RATE', (1 / st.bolt) / 3.2, rate + '/m'],
+        ['MAGAZINE', st.mag / 30, st.mag], ['RELOAD', (3.4 - st.reload) / 2.7, st.reload.toFixed(1) + 's'],
+        ['STABILITY', (1.4 - st.sway) / 1.4, Math.round((1.4 - st.sway) / 1.4 * 100)], ['PIERCE', st.pen / 3, st.pen]],
+      auto: [['DAMAGE', st.dmg / 280, st.dmg], ['FIRE RATE', rate / 800, rate + '/m'], ['MAGAZINE', st.mag / 260, st.mag],
+        ['RELOAD', (6 - st.reload) / 5.3, st.reload.toFixed(1) + 's'], ['RANGE', range / 130, range + ' m'],
         ['CONTROL', ctrl / 100, ctrl], ['ZOOM', st.zoom / 4, st.zoom + '×']],
-      pistol: [['DAMAGE', st.dmg / 180, st.dmg], ['FIRE RATE', rate / 950, rate + '/m'], ['MAGAZINE', st.mag / 40, st.mag],
-        ['RELOAD', (2.6 - st.reload) / 2, st.reload.toFixed(1) + 's'], ['RANGE', range / 100, range + ' m'], ['CONTROL', ctrl / 100, ctrl]],
-      rocket: [['DAMAGE', st.dmg / 1100, st.dmg], ['BLAST', st.blast / 8, st.blast + ' m'], ['ROCKETS', st.mag / 6, st.mag],
-        ['RELOAD', (10 - st.reload) / 8, st.reload.toFixed(1) + 's'], ['ZOOM', st.zoom / 4, st.zoom + '×']],
+      pistol: [['DAMAGE', st.dmg / 500, st.dmg], ['FIRE RATE', rate / 950, rate + '/m'], ['MAGAZINE', st.mag / 64, st.mag],
+        ['RELOAD', (2.6 - st.reload) / 2.1, st.reload.toFixed(1) + 's'], ['RANGE', range / 100, range + ' m'], ['CONTROL', ctrl / 100, ctrl]],
+      rocket: [['DAMAGE', st.dmg / 3000, st.dmg], ['BLAST', st.blast / 11, st.blast + ' m'], ['ROCKETS', st.mag / 10, st.mag],
+        ['RELOAD', (10 - st.reload) / 8.5, st.reload.toFixed(1) + 's'], ['ZOOM', st.zoom / 4, st.zoom + '×']],
     }[st.cls];
     return rows.map(r => bar(...r)).join('');
   }
@@ -879,10 +880,10 @@ export class UI {
     const btn = (attr, cost, label) => cost === null ? '<span class="kv"><b>MAX</b></span>'
       : `<button class="btn ${H.dna >= cost ? 'primary' : ''}" ${attr} ${H.dna >= cost ? '' : 'disabled'}>${label ? label + ' · ' : ''}${cost} DNA</button>`;
     const pips = levels;
-    let left = `<div class="sectionT" style="margin-top:0">ZOMBIES</div><p class="kv" style="margin:0 0 4px">Each mutation adds ${Math.round(MUTATION.hp * 100)}% health, ${MUTATION.speed * 100}% speed and ${Math.round(MUTATION.wall * 100)}% wall damage, up to ${MUTATION.max} times.</p>`;
+    let left = `<div class="sectionT" style="margin-top:0">ZOMBIES</div><p class="kv" style="margin:0 0 4px">Each mutation adds ${Math.round(MUTATION.hp * 100)}% health, ${MUTATION.speed * 100}% speed (up to +${Math.round(MUTATION.speed * MUTATION.speedLevels * 100)}%) and ${Math.round(MUTATION.wall * 100)}% wall damage, up to ${MUTATION.max} times.</p>`;
     for (const U of HORDE_UNITS) {
       const owned = !!H.units[U.key], lvl = H.mut[U.key] || 0;
-      const boost = owned && lvl ? `<div class="ds">Now <b>+${Math.round(MUTATION.hp * lvl * 100)}% health, +${Math.round(MUTATION.speed * lvl * 1000) / 10}% speed, +${Math.round(MUTATION.wall * lvl * 100)}% wall damage</b></div>` : '';
+      const boost = owned && lvl ? `<div class="ds">Now <b>+${Math.round(MUTATION.hp * lvl * 100)}% health, +${Math.round(MUTATION.speed * Math.min(lvl, MUTATION.speedLevels) * 1000) / 10}% speed, +${Math.round(MUTATION.wall * lvl * 100)}% wall damage</b></div>` : '';
       left += `<div class="up"><div class="li">${zicon(U.key)}<div><div class="nm">${UNIT_NAME(U.key)} <span class="kv">· ${U.cost} brains</span></div><div class="ds">${U.desc}</div>${boost}${owned ? pips(lvl, MUTATION.max) : ''}</div></div>
         ${owned ? btn(`data-mut="${U.key}"`, mutationCost(U.key, lvl), '') : btn(`data-unit="${U.key}"`, U.unlock, 'Unlock')}</div>`;
     }
