@@ -134,7 +134,7 @@ export async function checkLoadCrash() {
   if (m) {
     const man = await vfs.readJSON(`${m.dir}/manifest.json`, {});
     count = (man.loadCrashes || (man.loadCrashed ? 1 : 0)) + 1;
-    await vfs.writeJSON(`${m.dir}/manifest.json`, { ...man, loadCrashed: Date.now(), loadCrashes: count, lastCrash: { t: v.t, at: v.at || '', lastRead: v.lastRead || '', reads: v.reads || '', key: v.key || [], tail: v.tail || [] } }).catch(() => {});
+    await vfs.writeJSON(`${m.dir}/manifest.json`, { ...man, loadCrashed: Date.now(), loadCrashes: count, lastCrash: { t: v.t, at: v.at || '', lastRead: v.lastRead || '', reads: v.reads || '', also: v.also || '', key: v.key || [], tail: v.tail || [] } }).catch(() => {});
     // Cut off while splitting the file into parts: the parts written so far aren't used, so free their space.
     if (/^Preparing/.test(v.at || '')) {
       const keep = new Set(man.gguf?.files || []);
@@ -165,10 +165,10 @@ export async function memNeedFor(m) {
   const { memNeedGB } = await import('./catalog.js');
   if (m.engine === 'mlc' && m.mlc?.vram_required_MB) return m.mlc.vram_required_MB / 1000 + 0.35;
   let mem = m.gguf?.mem || null;
-  if (m.engine === 'gguf' && !mem && m.gguf?.files?.length) {
+  if (m.engine === 'gguf' && mem?.outB == null && m.gguf?.files?.length) {
     try {
       const { ggufMemInfo } = await import('./local/gguf-info.js');
-      mem = await ggufMemInfo(await vfs.getFile(`${m.dir}/${m.gguf.files[0]}`));
+      mem = await ggufMemInfo(await Promise.all(m.gguf.files.map(f => vfs.getFile(`${m.dir}/${f}`))));
       const man = await vfs.readJSON(`${m.dir}/manifest.json`, {});
       if (man.gguf) await vfs.writeJSON(`${m.dir}/manifest.json`, { ...man, gguf: { ...man.gguf, mem } });
       m.gguf.mem = mem;
@@ -215,9 +215,19 @@ export async function loadReport(ref) {
     env,
     ...(memLine ? [memLine] : []),
     st?.ref === ref && st.state === 'error' ? `Result: ${st.text}` : `Status: ${st?.state || 'idle'}`,
-    ...(m?.lastCrash ? ['', `Last crash: iOS closed the app ${crashWhere(m.lastCrash.at) || 'while loading it'} (${m.loadCrashes || 1}× so far, ${new Date(m.lastCrash.t).toISOString()}).${m.lastCrash.lastRead ? ` Last file read: ${m.lastCrash.lastRead}.` : ''}${m.lastCrash.reads ? ` ${m.lastCrash.reads}` : ''}`, ...(m.lastCrash.key?.length ? ['Key engine lines:', ...m.lastCrash.key] : []), 'Last engine lines before it:', ...(m.lastCrash.tail?.length ? m.lastCrash.tail : ['(none)'])] : []),
+    ...(m?.lastCrash ? ['', `Last crash: iOS closed the app ${crashWhere(m.lastCrash.at) || 'while loading it'} (${m.loadCrashes || 1}× so far, ${new Date(m.lastCrash.t).toISOString()}).${m.lastCrash.lastRead ? ` Last file read: ${m.lastCrash.lastRead}.` : ''}${m.lastCrash.reads ? ` ${m.lastCrash.reads}` : ''}`, ...(m.lastCrash.also ? [`Also in memory while it loaded: ${m.lastCrash.also}.`] : []), ...(m.lastCrash.key?.length ? ['Key engine lines:', ...m.lastCrash.key] : []), 'Last engine lines before it:', ...(m.lastCrash.tail?.length ? m.lastCrash.tail : ['(none)'])] : []),
     '', 'Engine log:', ...(st?.ref === ref && st.log?.length ? st.log : ['(no log)']),
   ].join('\n');
+}
+
+// What else the app holds while a model loads (it all counts against the same limit on iOS), for crash reports.
+async function alsoInMemory() {
+  const out = [];
+  try { if ((await import('../runtimes/linux.js')).linuxRunning()) out.push('Linux VM'); } catch {}
+  try { if ((await import('../runtimes/python.js')).pythonLoaded()) out.push('Python'); } catch {}
+  try { const p = (await import('./local/tjs.js')).loadedPipelines(); if (p.length) out.push(`small models (${p.join(', ')})`); } catch {}
+  try { const st = (await import('../core/setup.js')).setupStore.get(); if (st.running) out.push(`first-run setup (${st.steps.filter(x => x.state === 'running').map(x => x.label).join(', ') || 'running'})`); } catch {}
+  return out.length ? out.join(', ') : 'nothing else (no Linux VM, Python, small models or setup)';
 }
 
 export async function getEngine(ref) {
@@ -232,8 +242,8 @@ export async function getEngine(ref) {
   // with where the load had got to and the engine's last lines. A normal reload or close fires pagehide and isn't
   // a crash; an out-of-memory kill doesn't fire it.
   // It is rewritten on every progress update, engine log line and file read, so it holds the last step before a kill.
-  let engine = null, marking = false, lastText = '';
-  const mark = () => { if (marking) try { localStorage.setItem(LOADING_KEY, JSON.stringify({ ref, name: m.name || m.id, bytes: m.bytes || 0, t: Date.now(), at: lastText.replace(/\s*·?\s*(waiting )?\d+ s$/, ''), lastRead: engine?.lastRead || '', reads: engine?.readState?.() || '', key: keyLines(engine?.loadLog), tail: engine?.loadLog?.slice(-25) || [] })); } catch {} };
+  let engine = null, marking = false, lastText = '', also = '';
+  const mark = () => { if (marking) try { localStorage.setItem(LOADING_KEY, JSON.stringify({ ref, name: m.name || m.id, bytes: m.bytes || 0, t: Date.now(), at: lastText.replace(/\s*·?\s*(waiting )?\d+ s$/, ''), lastRead: engine?.lastRead || '', reads: engine?.readState?.() || '', also, key: keyLines(engine?.loadLog), tail: engine?.loadLog?.slice(-25) || [] })); } catch {} };
   const clearMarker = () => { marking = false; try { localStorage.removeItem(LOADING_KEY); } catch {} };
   const onProgress = (p) => {
     setStatus({ state: 'loading', ref, text: p.text, progress: p.progress });
@@ -247,6 +257,7 @@ export async function getEngine(ref) {
     else if (m.engine === 'forge') { const { ForgeChatEngine } = await import('../forge/client.js'); engine = new ForgeChatEngine(m); }
     else throw new Error('Unknown engine: ' + m.engine);
     loadingEngine = engine;
+    also = await alsoInMemory().catch(() => '');
     engine.onTrace = mark;
     marking = true; lastText = 'Starting engine…'; mark();
     addEventListener('pagehide', clearMarker);
@@ -259,6 +270,14 @@ export async function getEngine(ref) {
   try {
     const engine = await loading;
     if (active.loading === loading) { active = { ref, engine, loading: null }; modelsStore.set({ loaded: ref }); setStatus({ state: 'ready', ref }); }
+    // The engine stopped while answering (WllamaEngine.answerFailure): it is dropped, and the next message loads the
+    // model again. The model's card shows why, with "Copy details"; so does the error under the answer (reportRef).
+    engine.onDead = (err) => {
+      err.reportRef = ref;
+      if (active.engine === engine) { active = { ref: null, engine: null, loading: null }; modelsStore.set({ loaded: null }); }
+      setStatus({ state: 'error', ref, text: err.message, log: err.log || null });
+      refreshModels().catch(() => {});
+    };
     if (m.engine === 'gguf') memNeedFor(m).then(async (gb) => (await import('../core/platform.js')).noteModelMemory(gb, true)).catch(() => {});
     return engine;
   } catch (e) {

@@ -52,14 +52,25 @@ page, and Safari opens it again, so the result appears when the page is back. Ev
 computer measures itself (results stay in its browser, and **Copy results** lets you compare devices). Most iPhones
 cap a web page at 2 GB (GPU memory included); iPads and some phones only have the overall per-app limit, so the test
 matters most there. Model ratings use the smallest of the last three results, since free memory varies with what
-else is running (Apple Intelligence loads its own model now and then).
+else is running (Apple Intelligence loads its own model now and then). **More tests** find out where memory goes
+when a model loads: *Inside the app* runs the GPU test in the app itself, with everything it has running (the
+difference is what the app holds); *GPU uploads* fills GPU memory the way the model engine does, by uploads from its
+memory (the difference is what uploading costs); *Engine memory* fills the engine's kind of memory, a shared
+WebAssembly memory (compare it with the CPU test). Model ratings use only the GPU and CPU tests. A load report
+(**Copy details**) after a crash also says what else was in memory while the model loaded.
 
-**Model size on iPhone.** iOS lets a web app use far less than the phone's memory: without a memory test the app
-assumes about 4 GB (an iPhone Duo with 12 GB closed the app loading a model that needs 4.6 GB). A model needs more
-than its file: llama.cpp in the browser keeps two more copies of the
-vocabulary table (one on the CPU, one passing through a read buffer), plus the KV cache for the context. So Qwen3.5 4B
-(a 248k-word vocabulary, 1 GB of extra copies) needs about 4.4–4.6 GB and Qwen3 4B about 4.7 GB at 8k context: too
-much. **Qwen3.5 2B** (1.3 GB file, about 2.6 GB in memory) is the Qwen3.5 that fits. Studio rates every model and file
+**Model size on iPhone.** iOS lets a web app use far less than the phone's memory: the memory test measured 3.4 GB
+on an iPhone Duo (12 GB), GPU memory included, and without a test the app assumes that much on an iPhone. A model
+needs more than its file: llama.cpp in the browser keeps the input layer's vocabulary table on the CPU, and when the
+output layer uses the same table (most small models), it gives the GPU a copy of its own, read through a buffer just
+as big: two more copies (1 GB for Qwen3.5 4B's 248k-word vocabulary). On an iPhone the app tells llama.cpp that the
+GPU can't hold a tensor that big, so the output layer stays in CPU memory and uses the one table there (a little
+slower per word): Qwen3.5 2B needs about 1.8 GB instead of 2.6 GB, and the 4B Q4_K_M about 3.4 GB, a tight fit.
+Qwen3 4B still needs about 4 GB at 8k context (its KV cache is big). The memory tests found that the app itself holds
+little (about 60 MB); Qwen3.5 2B still got closed after reading 1.8 GB of the file with about 1 GB unaccounted for,
+the size of the read buffers not yet freed, so each one is now freed as soon as it is copied. On Safari the engine
+also reads the file in 16 MB pieces, lets the GPU take each upload before reading on, keeps one conversation slot,
+and reports its own memory in the load log (`[aia] engine memory …`). Studio rates every model and file
 against this (*Runs great* … *Probably too big*, from each file's header), marks the one to *Start here*, asks before
 loading one that's likely too big, and suggests models that fit. The budget is the memory test's result when it has
 run, and adjusts to the phone: a model that loads raises it, one that closes the app lowers it. Safari's version of
@@ -70,6 +81,11 @@ next launch says where the load had got to (for example "when it reserved 5.56 G
 means the file is too big for the phone) and marks the model with
 how often it happened. Such a model is then only loaded when you tap Load and confirm, never by chat or code
 completion in the background, and **Copy details** on it includes the engine's last lines before the crash.
+llama.cpp's GPU code used to give the GPU 30 seconds for any piece of work and then stop the engine for good, which
+a phone's first answer can exceed (Safari prepares each GPU program the first time it runs): the app gives it 5
+minutes and logs how long the GPU worked. If the engine stops while answering anyway, the error says why in
+llama.cpp's own words, with **Copy details**, and your next message (or *Try again*) loads the model again; if the
+GPU was the cause and the model fits in CPU memory, it runs on the CPU from then on.
 
 Everything is stored on the phone in the app's private storage (OPFS) under the **Hub** folder. Back it up from
 Settings → Storage & offline → Export Hub (a .zip without API keys) and restore it with Import.
@@ -150,8 +166,9 @@ suites; `--all` adds the slow ones that download real models (about an hour on a
 | --- | --- |
 | `smoke.mjs` | service worker, cross-origin isolation, OPFS, tabs, panes |
 | `models.mjs` | Hugging Face GGUF download (pause/resume), llama.cpp tool calling, embeddings |
+| `model-load.mjs` | loading GGUF models: progress, plain errors, the notice after iOS closes the app, Safari's engine (parts of big files, one vocabulary table, GPU waits over 30 s), an answer that stops the engine (reason, Copy details, Try again on the CPU) |
 | `downloads.mjs` | big files over 4 connections, resume after the app is killed, servers without Range, cancel |
-| `memory-test.mjs` | memory test: GPU and CPU runs, Stop, a run the system ends (renderer crashed mid-test), the result in model ratings and Studio → Memory |
+| `memory-test.mjs` | memory test: GPU, CPU, GPU upload and engine memory runs, the test inside the app, Stop, a run the system ends (renderer crashed mid-test), the result in model ratings and Studio → Memory |
 | `big-model.mjs` | a real 2.9 GB GGUF on Safari's 32-bit engine: fails read whole past 2 GB, loads read as parts |
 | `agent.mjs` | agent loop with a real local model, permission prompts |
 | `forge-kernels.mjs` | every WebGPU kernel against a JS reference |

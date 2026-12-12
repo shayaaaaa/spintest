@@ -1,8 +1,8 @@
 {
- "version": "b3a6a011186a",
- "built": "2026-12-11T02:07:04.659Z",
+ "version": "bd4a213c47b9",
+ "built": "2026-12-12T04:51:22.505Z",
  "bytes": {
-  "core": 2717581,
+  "core": 2746917,
   "engines": 65546092
  },
  "core": [
@@ -73,6 +73,7 @@
   "src/models/providers.js",
   "src/models/registry.js",
   "src/models/speech.js",
+  "src/probe/fills.js",
   "src/probe/memory-test.js",
   "src/rag/rag.js",
   "src/runtimes/git.js",
@@ -103,6 +104,7 @@
   "src/ui/kit.js",
   "src/ui/layout.js",
   "src/ui/load-guard.js",
+  "src/ui/model-report.js",
   "src/ui/pickers.js",
   "src/ui/session/composer.js",
   "src/ui/session/prompts.js",

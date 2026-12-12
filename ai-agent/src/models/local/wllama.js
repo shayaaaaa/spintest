@@ -4,7 +4,7 @@ import * as vfs from '../../core/vfs.js';
 import { StreamSplitter } from './toolcall.js';
 import { blocks, toolResultText, base64ToBytes } from '../content.js';
 import { fmtBytes } from '../../core/util.js';
-import { suggestSmaller } from '../catalog.js';
+import { suggestSmaller, tableCap, sharesTableHere, GPU_FIX, gpuFailedNow } from '../catalog.js';
 import { modelMemoryGB } from '../../core/platform.js';
 
 let mod = null, compatRaw = null;
@@ -15,7 +15,7 @@ const vendorUrl = (p) => new URL('../../../vendor/' + p, import.meta.url).href;
 // wllama resolves loadModel() even when llama.cpp reports "failed to load model". onCrash(message) fires when the
 // engine's worker itself fails (wllama only logs that, and the load would otherwise wait forever).
 // trace: prefix the Safari engine with GPU_TRACE (off after a load where the engine got no GPU with it on).
-export async function createWllama(logSink, { onCrash, trace = true } = {}) {
+export async function createWllama(logSink, { onCrash, trace = true, bindCap = 0 } = {}) {
   const { Wllama } = await load();
   const text = (x) => typeof x === 'string' ? x
     : x && typeof x === 'object' && 'message' in x ? `${x.message || 'worker error'}${x.filename ? ` (${String(x.filename).split('/').pop()}:${x.lineno})` : ''}`
@@ -30,7 +30,7 @@ export async function createWllama(logSink, { onCrash, trace = true } = {}) {
   const w = new Wllama({ default: vendorUrl('wllama/wllama.wasm') }, { suppressNativeLog: !logSink, allowOffline: true, ...(logger ? { logger } : {}) });
   try {
     compatRaw ||= await (await fetch(vendorUrl('wllama/compat/wllama.js'))).text();
-    w.setCompat({ wasm: vendorUrl('wllama/compat/wllama.wasm'), worker: { code: (globalThis.__aiaCompatPrelude || '') + patchCompat(compatRaw, { trace }) } }); // prelude: tests only
+    w.setCompat({ wasm: vendorUrl('wllama/compat/wllama.wasm'), worker: { code: (globalThis.__aiaCompatPrelude || '') + patchCompat(compatRaw, { trace, bindCap }) } }); // prelude: tests only
   } catch (e) { console.warn('wllama compat assets unavailable', e); }
   return w;
 }
@@ -59,8 +59,67 @@ const rd=GPUAdapter.prototype.requestDevice;GPUAdapter.prototype.requestDevice=f
 // which JavaScript reads as signed, so anything past 2 GB came out negative. A model held in CPU memory past 2 GB then
 // stalled at that point (a 2.9 GB model stopped at 72%). Read them as unsigned.
 const READ_FROM = 'await _wllama_js_file_read(UTF8ToString(Number(path_ptr)),Number(offset),Number(req_size),Number(out_ptr))';
-const READ_TO = 'await _wllama_js_file_read(UTF8ToString(Number(path_ptr)>>>0),Number(offset)>>>0,Number(req_size)>>>0,Number(out_ptr)>>>0)';
-export function patchCompat(code, { trace = true } = {}) { return (trace ? GPU_TRACE : '') + code.replace(MEM_FROM, MEM_TO).replace(READ_FROM, READ_TO); }
+// Reads go through LOAD_HELPERS' __aiaRead (in pieces, after the GPU has taken earlier uploads).
+const READ_TO = 'await __aiaRead(UTF8ToString(Number(path_ptr)>>>0),Number(offset)>>>0,Number(req_size)>>>0,Number(out_ptr)>>>0)';
+// Safari's engine loads a model with as little memory as it can: iOS counts everything a page holds, GPU memory
+// included, against one limit (3.42 GB on an iPhone Duo), and a load used to be closed by copies that only existed
+// for a moment, or that nothing needed.
+// - llama.cpp asks for each tensor in one read, and wllama passes each read as one buffer. The vocabulary table is
+//   0.4-1 GB, so reading it took that much again. Reads go in 16 MB pieces instead.
+// - Each piece arrives in a new buffer, which Safari's garbage collector frees only later: a load had read 1.8 GB
+//   when iOS closed it with about 1 GB it couldn't account for. Each buffer is released (transfer(0)) right after
+//   wllama has copied it into the engine's memory (a timer: that copy runs in the same task as the message).
+// - Safari copies the data of every GPU upload (writeBuffer) for its GPU process and frees the copy once that has
+//   used it. Uploads are split into 32 MB pieces, and before reading on, the engine waits for the GPU to take what
+//   was uploaded (once more than 64 MB waits), so the copies can't pile up while the file is read.
+// - The vocabulary table: llama.cpp keeps the input layer's table in CPU memory, and a model with tied embeddings
+//   uses the same table as its output layer, which it gives the GPU its own copy of (read through a buffer as big
+//   as the table). With __aiaBindCap set (TABLE_SHARE), the GPU says it can't bind a tensor as big as that table,
+//   so llama.cpp keeps the output layer in CPU memory, where it reuses the input layer's table: one copy instead of
+//   three (0.8 GB less for Qwen3.5 2B). The layers' tensors are far smaller and stay on the GPU.
+// - "[aia] engine memory …" lines say how far the engine's own memory has grown.
+export const LOAD_HELPERS = `var __aiaRead=(()=>{const G=globalThis;
+const say=t=>{try{if(typeof msg=="function")return msg({verb:"console.log",args:[t]})}catch(e){}console.log(t)};
+try{if(typeof GPUQueue!="undefined"&&!GPUQueue.prototype.__aiaSplit){GPUQueue.prototype.__aiaSplit=1;const wb=GPUQueue.prototype.writeBuffer,CH=33554432;
+GPUQueue.prototype.writeBuffer=function(b,o,data,dOff,size){const ta=ArrayBuffer.isView(data)&&data.BYTES_PER_ELEMENT,bpe=ta||1,off=dOff||0,n=size!=null?size:(ta?data.length:data.byteLength)-off;
+G.__aiaUpQueue=this;G.__aiaUpPending=(G.__aiaUpPending||0)+n*bpe;if(n*bpe<=CH)return wb.apply(this,arguments);
+const step=CH/bpe;for(let i=0;i<n;i+=step)wb.call(this,b,o+i*bpe,data,off+i,Math.min(step,n-i))}}}catch(e){}
+try{if(typeof GPUAdapter!="undefined"&&!GPUAdapter.prototype.__aiaCap){GPUAdapter.prototype.__aiaCap=1;const ld=Object.getOwnPropertyDescriptor(GPUAdapter.prototype,"limits");
+if(ld&&ld.get)Object.defineProperty(GPUAdapter.prototype,"limits",{configurable:true,enumerable:true,get(){const l=ld.get.call(this),cap=G.__aiaBindCap;
+if(!cap||!(l.maxStorageBufferBindingSize>cap))return l;if(!G.__aiaCapSaid){G.__aiaCapSaid=1;say("[aia] GPU tensor limit "+Math.round(cap/1e6)+" MB (of "+Math.round(l.maxStorageBufferBindingSize/1e6)+"): the vocabulary table stays in CPU memory, one copy for input and output")}
+return new Proxy(l,{get:(t,k)=>k==="maxStorageBufferBindingSize"?cap:t[k]})}})}}catch(e){}
+try{addEventListener("message",e=>{const d=e.data,b=d&&d.verb==="fs.read_res"&&d.args&&d.args[0];if(b&&b.transfer)setTimeout(()=>{try{if(b.byteLength)b.transfer(0)}catch(e){}},0)})}catch(e){}
+return async(path,offset,size,ptr)=>{let done=0;while(done<size){const q=G.__aiaUpQueue;
+if(q&&G.__aiaUpPending>67108864){G.__aiaUpPending=0;try{await Promise.race([q.onSubmittedWorkDone(),new Promise(r=>setTimeout(r,10000))])}catch(e){}}
+const n=Math.min(16777216,size-done),got=Number(await _wllama_js_file_read(path,offset+done,n,ptr+done));done+=got;if(got<n)break}
+return typeof toSizeT=="function"?toSizeT(done):done}})();
+var __aiaGrew=(()=>{let said=0;return()=>{try{const n=wasmMemory.buffer.byteLength;if(n-said<67108864)return;said=n;const t="[aia] engine memory "+Math.round(n/1e6)+" MB";
+if(typeof msg=="function")msg({verb:"console.log",args:[t]});else console.log(t)}catch(e){}}})();
+`;
+const GROW_FROM = 'wasmMemory.grow(pages);updateMemoryViews();return 1';
+const GROW_TO = 'wasmMemory.grow(pages);updateMemoryViews();__aiaGrew();return 1';
+// llama.cpp's WebGPU backend gives the GPU 30 s for any piece of work, then stops the engine for good ("Queue wait
+// timed out after 30000 ms": wllama then answers "wllama has crashed"). On a phone, the first answer can take
+// longer than that: Safari compiles each of the GPU programs the first time it runs, and a long prompt (the
+// agent's tools) is read in batches of 512 tokens. The wait gets GPU_WAIT_LIMIT instead, and says how long the GPU
+// has been working ("[aia] GPU still working: 15 s", "[aia] GPU work took 41.2 s").
+const WAIT_FROM = 'promises[futureCount]=new Promise(resolve=>setTimeout(resolve,timeoutMS,0))';
+const WAIT_TO = 'promises[futureCount]=timeoutMS';
+const RACE_FROM = 'const firstResolvedFuture=await Promise.race(promises);';
+const RACE_TO = 'const firstResolvedFuture=await __aiaRace(promises,futureCount);';
+export const GPU_WAIT_LIMIT = 300e3;
+const WAIT_HELPER = `var __aiaRace=(()=>{const G=globalThis,say=t=>{try{if(typeof msg=="function")return msg({verb:"console.log",args:[t]})}catch(e){}console.log(t)};
+return(ps,n)=>{if(ps.length<=n)return Promise.race(ps);const ms=ps[n],t0=Date.now(),sec=()=>Math.round((Date.now()-t0)/1000);
+if(!(ms>=1000)){ps[n]=new Promise(r=>setTimeout(r,ms,0));return Promise.race(ps)}
+let to,iv;ps[n]=new Promise(r=>{to=setTimeout(()=>{say("[aia] GPU work didn't finish in "+sec()+" s");r(0)},Math.max(ms,G.__aiaGpuWaitLimit||${GPU_WAIT_LIMIT}))});
+iv=setInterval(()=>say("[aia] GPU still working: "+sec()+" s"),G.__aiaGpuBusyEvery||15000);
+return Promise.race(ps).finally(()=>{clearTimeout(to);clearInterval(iv);const s=(Date.now()-t0)/1000;if(s>=5)say("[aia] GPU work took "+s.toFixed(1)+" s")})}})();
+`;
+// bindCap: the GPU tensor limit for TABLE_SHARE (0: the GPU's own).
+export function patchCompat(code, { trace = true, bindCap = 0 } = {}) {
+  return (bindCap ? `globalThis.__aiaBindCap=${Math.floor(bindCap)};\n` : '') + (trace ? GPU_TRACE : '') + LOAD_HELPERS + WAIT_HELPER
+    + code.replace(MEM_FROM, MEM_TO).replace(READ_FROM, READ_TO).replace(GROW_FROM, GROW_TO).replace(WAIT_FROM, WAIT_TO).replace(RACE_FROM, RACE_TO);
+}
 
 // What this browser offers the engine; included in the "Copy details" report.
 export async function engineReport() {
@@ -90,6 +149,10 @@ export const usesCompatBuild = () => !WebAssembly.Suspending || !!globalThis.__w
 const HINTS_KEY = 'aia.wllama.hints';
 const hints = () => { try { return JSON.parse(localStorage.getItem(HINTS_KEY) || '{}'); } catch { return {}; } };
 const setHint = (k, v) => { try { localStorage.setItem(HINTS_KEY, JSON.stringify({ ...hints(), [k]: v })); } catch {} };
+
+// After a load, the log keeps warnings, errors, the GPU's state and llama.cpp's fatal lines (those come as plain output).
+const FATAL_LINE = /\.(c|cpp|h):\d+: \S|GGML_ASSERT|^Aborted\([^)]/;
+const AFTER_LOAD_LINE = /^\[aia\] GPU (still|work|error|device lost)|\.(c|cpp|h):\d+: \S|GGML_ASSERT|^Aborted\(|ggml_webgpu/;
 
 // Load stages, recognised from the engine's log, so a slow phone shows where it is instead of a frozen 0%.
 const STAGES = [
@@ -299,6 +362,8 @@ export class WllamaEngine {
     let cur = [];          // this attempt only: used to detect and explain a failure
     const devices = new Set();
     let onFatal = null;    // set per attempt: the engine aborted (e.g. its WebAssembly didn't compile)
+    let attemptNo = 0;     // an attempt's engine is heard only during that attempt: a stopped engine's last messages
+                           // (one GPU error can abort it several times) must not stop the next attempt
     let onGpuLost = null;  // set per attempt: the GPU went away (the engine would wait for it forever)
     let onCpuBuffer = null, offloaded = false; // per attempt: did llama.cpp put layers on the GPU?
     let gpuWhy = '';       // the GPU trace's last word on why there was no GPU
@@ -314,7 +379,15 @@ export class WllamaEngine {
       const dev = /assigned to device (\S+)/.exec(line);
       if (dev) { if (devices.has(dev[1])) return; devices.add(dev[1]); line = `load_tensors: layers assigned to device ${dev[1]}`; }
       else if (/llama_model_loader: - kv|control token|load:\s+-|is not marked as EOG/.test(line)) return;
-      if (finished && lvl !== 'warn' && lvl !== 'error') return;
+      // A fatal line from llama.cpp ("…/ggml-webgpu.cpp:509: ggml_webgpu: Queue wait timed out…") comes as plain
+      // output, before the engine stops: kept, also after the load, to say why an answer failed.
+      // The first one is the cause; GPU errors that follow are often "… is invalid due to a previous error".
+      if (FATAL_LINE.test(line) && (!this.fatal || /^Aborted\(/.test(this.fatal) && !/^Aborted\(/.test(line))) this.fatal = line.replace(/^\/source\/llama\.cpp\//, '').trim();
+      const busy = /^\[aia\] GPU still working: (\d+) s/.exec(line);
+      if (busy) this.onBusy?.(+busy[1]);
+      const gaveUp = /^\[aia\] GPU work didn't finish in (\d+) s/.exec(line);
+      if (gaveUp) this.gaveUp = +gaveUp[1];
+      if (finished && lvl !== 'warn' && lvl !== 'error' && !AFTER_LOAD_LINE.test(line)) return;
       const entry = `${((Date.now() - t0) / 1000).toFixed(1)}s [${lvl}] ${line.slice(0, 300)}`;
       log.push(entry); cur.push(entry);
       // Keep the start (how the engine started) and the most recent lines.
@@ -336,8 +409,25 @@ export class WllamaEngine {
       if (this.partsNote && !log.includes(this.partsNote)) log.push(this.partsNote);
     };
     await pickFiles();
+    // Safari's engine on an iPhone or iPad: keep the output layer in CPU memory, sharing the vocabulary table
+    // (LOAD_HELPERS, catalog.tableCap). Its size comes from the file's header, kept in the manifest.
+    let bindCap = 0;
+    if (gpuOk && usesCompatBuild() && sharesTableHere()) {
+      try {
+        let mem = this.m.gguf.mem;
+        if (mem?.outB == null) {
+          const { ggufMemInfo } = await import('./gguf-info.js');
+          mem = await ggufMemInfo(await Promise.all(this.m.gguf.files.map(f => vfs.getFile(`${dir}/${f}`))));
+          const man = await vfs.readJSON(`${dir}/manifest.json`, {});
+          if (man.gguf) await vfs.writeJSON(`${dir}/manifest.json`, { ...man, gguf: { ...man.gguf, mem } });
+          this.m.gguf.mem = mem;
+        }
+        bindCap = tableCap(bytes / 1e9, mem);
+      } catch (e) { log.push(`[aia] couldn't read the model's tensor sizes (${e.message}); the GPU keeps its own vocabulary table`); }
+    }
     const attempt = async (gpuLayers, threads, withTrace = true) => {
       read = 0; ends = new Map(); stage = null; cur = []; devices.clear(); gpuReserved = 0; buffersListed = false; readAtReserve = 0;
+      this.fatal = null;
       lastData = lastAsk = Date.now(); lastWhat = '';
       const t1 = Date.now(); stageAt = activity = t1;
       let crashed = null, fail;
@@ -353,7 +443,8 @@ export class WllamaEngine {
         stop(`${name}: llama.cpp couldn't use the phone's GPU this time${gpuWhy ? ` (${gpuWhy})` : ''}, so all ${gb(bytes)} would have to go in CPU memory, more than iOS lets a web app use (it closes the app). It was stopped before that. Close the app completely (swipe it away), open it again and load the model again. If it keeps happening, tap Copy details and send the report.`, { stage: 'nogpu', noGpu: true });
       };
       onGpuLost = (why) => stop(`${name}: the phone's GPU stopped while loading it (${why}). iOS most likely needed its memory back. Close other apps and try again, or pick a smaller file.`, { stage: 'gpu', gpuLost: true });
-      this.w = await createWllama(sink, { onCrash: (msg) => onFatal(msg), trace: withTrace });
+      const no = ++attemptNo;
+      this.w = await createWllama((lvl, line) => { if (no === attemptNo) sink(lvl, line); }, { onCrash: (msg) => { if (no === attemptNo) onFatal?.(msg); }, trace: withTrace, bindCap: gpuLayers ? bindCap : 0 });
       this.kick = () => stop('Loading stopped.', { cancelled: true });
       // Watchdog: the engine must start, then reach the weights, within a reasonable time; after that the load can
       // take as long as the phone needs (with visible progress and a Cancel button).
@@ -367,8 +458,11 @@ export class WllamaEngine {
       }, 1000);
       const params = { n_ctx: nCtx || this.m.context || 4096, jinja: true, embeddings, n_gpu_layers: gpuLayers, warmup: false, log_level: 2 };
       if (threads) params.n_threads = threads;
+      // Safari (the iPhone): one conversation slot instead of wllama's 4, and 2 context checkpoints, which each hold a
+      // copy of a Qwen3.5-style model's recurrent state. The app runs one request at a time anyway.
+      if (usesCompatBuild()) Object.assign(params, { n_parallel: 1, n_ctx_checkpoints: 2 });
       if (this.m.adapter) params.lora_adapters = [{ path: this.m.adapter, scale: 1 }];
-      log.push(`--- attempt: ${gpuLayers ? 'GPU' : 'CPU'}, ${threads === 1 ? 'one thread' : 'default threads'}, ${gb(bytes)}${parts ? ` as ${parts} parts of one file` : files.length > 1 ? ` in ${files.length} files` : ''}${usesCompatBuild() && !withTrace ? ', without the GPU trace' : ''} ---`);
+      log.push(`--- attempt: ${gpuLayers ? 'GPU' : 'CPU'}, ${threads === 1 ? 'one thread' : 'default threads'}, ${gb(bytes)}${parts ? ` as ${parts} parts of one file` : files.length > 1 ? ` in ${files.length} files` : ''}${usesCompatBuild() && !withTrace ? ', without the GPU trace' : ''}${gpuLayers && bindCap ? `, output layer in CPU memory (GPU tensor limit ${gb(bindCap)})` : ''} ---`);
       let err = null;
       try { await Promise.race([this.w.loadModel(files, params), failed]); }
       catch (e) { err = e; }
@@ -378,6 +472,9 @@ export class WllamaEngine {
       if (!err) return;
       const w = this.w; this.w = null;
       await Promise.race([w?.exit?.().catch(() => {}), new Promise(r => setTimeout(r, 3000))]);
+      // llama.cpp stopped the engine over a GPU error ("ggml_webgpu: Device error! …"): the CPU may still do.
+      // (wllama may report it first as a plain "(ABORT)".)
+      if (!err.cancelled && gpuLayers && /webgpu/i.test(this.fatal || '')) { err.gpuFault = true; err.stage = 'engine'; crashed = this.fatal.replace(/^.*?ggml_webgpu: /, '').slice(0, 240); }
       if (!err.cancelled) {
         if (err.stage === 'load') err.message = explainLoadFailure(cur, { name, bytes, gpu: gpuLayers > 0, biggest: Math.max(...files.map(f => f.size)) });
         else if (err.stage === 'engine') err.message = `${name}: the model engine stopped while starting${crashed ? ` (${crashed})` : ' (no response)'}. Tap "Copy details" for a report you can share.`;
@@ -394,6 +491,11 @@ export class WllamaEngine {
     onProgress?.({ text: 'Starting the model engine…', progress: 0.05 });
     const gpu = gpuOk;
     let layers = gpu ? (this.m.gpuLayers ?? 99999) : 0;
+    // The GPU stopped llama.cpp while this model answered (answerFailure): it runs on the CPU, if it fits there.
+    if (layers && gpuFailedNow(this.m) && bytes <= cpuModelLimit()) {
+      layers = 0; this.cpuFallback = true;
+      log.push(`[aia] the GPU stopped llama.cpp while this model answered (${this.m.gpuFailed.why}), so it runs on the CPU here`);
+    }
     let threads = hints().singleThread ? 1 : undefined, gpuRetried = false, traceOff = false;
     let useTrace = !hints().noGpuTrace;
     if (hints().noMemory64) globalThis.__wllamaNoMemory64 = true;
@@ -408,8 +510,13 @@ export class WllamaEngine {
           await pickFiles();
           continue;
         }
+        if (e.gpuFault && layers > 0 && bytes <= cpuModelLimit()) {
+          layers = 0; this.cpuFallback = true;
+          onProgress?.({ text: 'GPU load failed, using the CPU…', progress: 0.05 });
+          continue;
+        }
         // The multi-threaded engine needs extra workers; if it didn't start, try without them (and remember that).
-        if (e.stage === 'engine' && threads !== 1) {
+        if (e.stage === 'engine' && threads !== 1 && !e.gpuFault) {
           threads = 1;
           onProgress?.({ text: 'The engine didn\'t start; trying a simpler setup…', progress: 0.05 });
           continue;
@@ -433,6 +540,7 @@ export class WllamaEngine {
       }
     }
     if (threads === 1 && !hints().singleThread) setHint('singleThread', true);
+    this.onGpu = layers > 0 && offloaded; this.bytes = bytes;
     if (traceOff && offloaded) { setHint('noGpuTrace', true); log.push('[aia] the GPU worked without the GPU trace (it didn\'t with it), so the trace stays off on this device'); }
     show(true);
     finished = true;
@@ -440,7 +548,46 @@ export class WllamaEngine {
     onProgress?.({ text: 'Ready', progress: 1 });
   }
 
-  async chat({ system, messages, tools = [], maxTokens = 2048, temperature = 0.6, signal, onEvent = () => {}, thinking = 'auto' }) {
+  // A call that stops the engine (llama.cpp aborts: wllama then answers every later call with "wllama has crashed,
+  // please reload the module") leaves a dead engine. The error says why, with llama.cpp's own last word
+  // (this.fatal, e.g. "ggml_webgpu: Device error! … Error while parsing WGSL …"), the engine's worker is ended, and
+  // the registry loads the model again for the next message. If it was the GPU, the model then runs on the CPU when
+  // it fits there (gpuFailed in its manifest; GPU_FIX is bumped when an update changes the GPU path, which tries the
+  // GPU again).
+  async guard(fn) {
+    this.fatal = null; this.gaveUp = 0;
+    if (!this.w) throw new Error(`${this.m.name || this.m.id} isn't loaded. Send your message again to load it.`);
+    try { return await fn(); }
+    catch (e) { throw (await this.answerFailure(e)) || e; }
+  }
+
+  async answerFailure(e) {
+    const raw = String(e?.message || e || '');
+    if (e?.name === 'AbortError' || (!this.fatal && !/\(ABORT\)|has crashed|exit\(\d+\)|RuntimeError|unreachable/.test(raw))) return null;
+    const name = this.m.name || this.m.id, why = (this.fatal || raw.replace(/^\(ABORT\)\s*/, '') || 'no reason given').replace(/\s+/g, ' ');
+    // llama.cpp says "timed out after 30000 ms" whatever the app let it wait (WAIT_HELPER).
+    const short = /timed out/i.test(why) && this.gaveUp ? `no result from the GPU in ${this.gaveUp} s` : why.replace(/^.*?ggml_webgpu: /, '').slice(0, 240);
+    let next = 'Your next message loads it again.';
+    if (this.onGpu && /webgpu/i.test(why) && this.bytes <= cpuModelLimit()) {
+      const gpuFailed = { t: Date.now(), why: short, v: GPU_FIX };
+      this.m.gpuFailed = gpuFailed;
+      try { const dir = `/models/${this.m.kind}/${this.m.id}`; await vfs.writeJSON(`${dir}/manifest.json`, { ...await vfs.readJSON(`${dir}/manifest.json`, {}), gpuFailed }); } catch {}
+      next = 'Your next message loads it again, on the CPU this time: slower, but it doesn\'t depend on the GPU.';
+    }
+    const what = /timed out/i.test(why) ? `the phone's GPU didn't finish its work in time (${short})`
+      : /Device error|WGSL|ShaderModule|Pipeline|webgpu/i.test(why) ? `the phone's GPU reported an error (${short})`
+      : `the model engine stopped (${short})`;
+    this.loadLog?.push(`--- the engine stopped while answering: ${why.slice(0, 400)} ---`);
+    const err = Object.assign(new Error(`${name}: ${what} while answering, which stops llama.cpp. ${next} If it happens again, tap Copy details and send the report.`), { engineCrash: true, log: this.loadLog?.slice(-120) || null });
+    const w = this.w; this.w = null;
+    try { await w?.exit?.(); } catch {}
+    try { this.onDead?.(err); } catch {}
+    return err;
+  }
+
+  chat(opts) { return this.guard(() => this.answer(opts)); }
+
+  async answer({ system, messages, tools = [], maxTokens = 2048, temperature = 0.6, signal, onEvent = () => {}, thinking = 'auto' }) {
     const req = {
       messages: toOAI(system, messages, this.vision), stream: true, max_tokens: maxTokens, temperature, abortSignal: signal,
       cache_prompt: true, top_p: 0.95, top_k: 40,
@@ -450,23 +597,29 @@ export class WllamaEngine {
     const splitter = new StreamSplitter(onEvent).expectTools(tools);
     const calls = [];
     let reasoning = '', finish = null, usage = { input: 0, output: 0 };
-    const stream = await this.w.createChatCompletion(req);
-    for await (const chunk of stream) {
-      const ch = chunk.choices?.[0];
-      if (chunk.usage) usage = { input: chunk.usage.prompt_tokens, output: chunk.usage.completion_tokens };
-      if (chunk.timings?.predicted_per_second) usage.tps = chunk.timings.predicted_per_second;
-      if (!ch) continue;
-      const d = ch.delta || {};
-      if (d.reasoning_content) { reasoning += d.reasoning_content; onEvent({ type: 'thinking', text: d.reasoning_content }); }
-      if (d.content) splitter.push(d.content);
-      for (const tc of d.tool_calls || []) {
-        const i = tc.index ?? calls.length;
-        if (!calls[i]) { calls[i] = { id: tc.id || 'call_' + Math.random().toString(36).slice(2, 10), name: '', args: '' }; }
-        if (tc.function?.name) { calls[i].name += tc.function.name; onEvent({ type: 'tool_start', id: calls[i].id, name: calls[i].name }); }
-        if (tc.function?.arguments) { calls[i].args += tc.function.arguments; onEvent({ type: 'tool_delta', id: calls[i].id, partial: tc.function.arguments }); }
+    // A long wait for the GPU before the first word (the first answer on a phone) shows in the answer's status line.
+    let busy = false;
+    this.onBusy = (secs) => { busy = true; onEvent({ type: 'status', text: `GPU working on it… ${secs} s` }); };
+    try {
+      const stream = await this.w.createChatCompletion(req);
+      for await (const chunk of stream) {
+        if (busy) { busy = false; onEvent({ type: 'status', text: '' }); }
+        const ch = chunk.choices?.[0];
+        if (chunk.usage) usage = { input: chunk.usage.prompt_tokens, output: chunk.usage.completion_tokens };
+        if (chunk.timings?.predicted_per_second) usage.tps = chunk.timings.predicted_per_second;
+        if (!ch) continue;
+        const d = ch.delta || {};
+        if (d.reasoning_content) { reasoning += d.reasoning_content; onEvent({ type: 'thinking', text: d.reasoning_content }); }
+        if (d.content) splitter.push(d.content);
+        for (const tc of d.tool_calls || []) {
+          const i = tc.index ?? calls.length;
+          if (!calls[i]) { calls[i] = { id: tc.id || 'call_' + Math.random().toString(36).slice(2, 10), name: '', args: '' }; }
+          if (tc.function?.name) { calls[i].name += tc.function.name; onEvent({ type: 'tool_start', id: calls[i].id, name: calls[i].name }); }
+          if (tc.function?.arguments) { calls[i].args += tc.function.arguments; onEvent({ type: 'tool_delta', id: calls[i].id, partial: tc.function.arguments }); }
+        }
+        if (ch.finish_reason) finish = ch.finish_reason;
       }
-      if (ch.finish_reason) finish = ch.finish_reason;
-    }
+    } finally { this.onBusy = null; }
     if (signal?.aborted) throw new DOMException('Stopped', 'AbortError');
     const res = splitter.finish();
     const content = [];
@@ -482,14 +635,15 @@ export class WllamaEngine {
   }
 
   // Raw text completion (no chat template): fill-in-the-middle ghost text in the Code tab.
-  async complete({ prompt, maxTokens = 64, temperature = 0.2, stop, signal }) {
-    const r = await this.w.createCompletion({ prompt, max_tokens: maxTokens, temperature, top_p: 0.9, stream: false, cache_prompt: true, abortSignal: signal, ...(stop ? { stop } : {}) });
-    return r?.choices?.[0]?.text ?? '';
+  complete({ prompt, maxTokens = 64, temperature = 0.2, stop, signal }) {
+    return this.guard(async () => {
+      const r = await this.w.createCompletion({ prompt, max_tokens: maxTokens, temperature, top_p: 0.9, stream: false, cache_prompt: true, abortSignal: signal, ...(stop ? { stop } : {}) });
+      return r?.choices?.[0]?.text ?? '';
+    });
   }
 
-  async embed(texts) {
-    const r = await this.w.createEmbedding({ input: texts });
-    return r.data.map(d => d.embedding);
+  embed(texts) {
+    return this.guard(async () => (await this.w.createEmbedding({ input: texts })).data.map(d => d.embedding));
   }
 
   async unload() { try { await this.w?.exit(); } catch {} this.w = null; }

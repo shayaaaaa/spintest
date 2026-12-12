@@ -51,7 +51,9 @@ check('read as one 2.91 GB file, the 32-bit engine fails past 2 GB ("unexpectedl
 check('…and the message says the file is fine instead of asking to delete it', /can't read past 2 GB into one file\. The file itself is fine: don't delete it/.test(whole.err || '') && !/Delete it/.test(whole.err || ''), whole.err);
 const parts = await load(false);
 check('read as parts made on the fly, the same file loads and answers', /paris/i.test(parts.reply || '') && parts.log?.some(l => /as 3 parts made on the fly/.test(l)), JSON.stringify(parts).slice(0, 400));
-check('…and the file on disk is unchanged', JSON.stringify(parts.files) === JSON.stringify(whole.files) && parts.files.some(f => f === 'Qwen3.5-4B-UD-Q4_K_XL.gguf 2912109728'), JSON.stringify(parts.files));
+// (The model files only: the app keeps notes about loads in manifest.json.)
+const ggufs = (files) => JSON.stringify((files || []).filter(f => /\.gguf /.test(f)));
+check('…and the file on disk is unchanged', ggufs(parts.files) === ggufs(whole.files) && ggufs(parts.files) === JSON.stringify(['Qwen3.5-4B-UD-Q4_K_XL.gguf 2912109728']), JSON.stringify({ whole: whole.files, parts: parts.files }));
 
 await close(); stopServer();
 console.log(fails ? `\n${fails} failed` : '\nall passed');

@@ -5,6 +5,9 @@
 //   layer) goes through that buffer.
 // - kv: KV cache bytes per token of context (full-attention layers); swa: fixed bytes for sliding-window layers.
 // - embP, tied: the table's size in parameters, to scale the estimate to other quantizations of the same model.
+// - outB: bytes of the output layer's weights (the table itself when tied); otherB: the biggest other tensor. On the
+//   iPhone the output layer stays in CPU memory (catalog.tableCap), and then only otherB goes through that buffer.
+// A model split into part files is read from all of their headers.
 import { readHeader } from './gguf-split.js';
 
 const INT = { 0: 'getUint8', 1: 'getInt8', 2: 'getUint16', 3: 'getInt16', 4: 'getUint32', 5: 'getInt32', 6: 'getFloat32', 7: 'getUint8' };
@@ -29,21 +32,30 @@ function reader(bytes) {
   };
 }
 
-export async function ggufMemInfo(file) {
-  const { h, bytes } = await readHeader(file);
+export async function ggufMemInfo(fileOrParts) {
+  const files = Array.isArray(fileOrParts) ? fileOrParts : [fileOrParts];
+  const hdrs = [];
+  for (const f of files) hdrs.push({ f, ...(await readHeader(f)) });
+  const { h, bytes } = hdrs[0];
   const value = reader(bytes);
   const byKey = new Map(h.kvs.map(k => [k.key, k]));
   const arch = value(byKey.get('general.architecture'));
   const get = (k, d) => value(byKey.get(`${arch}.${k}`)) ?? d;
-  // Tensor sizes, from where each one's data starts to where the next one's does.
-  const sorted = [...h.tensors].sort((a, b) => a.offset - b.offset);
-  const dataBytes = file.size - h.dataStart;
-  const size = new Map(sorted.map((t, i) => [t.name, (i + 1 < sorted.length ? sorted[i + 1].offset : dataBytes) - t.offset]));
-  const emb = h.tensors.find(t => t.name === 'token_embd.weight');
+  // Tensor sizes, from where each one's data starts to where the next one's does (in its own file).
+  const size = new Map();
+  let emb = null;
+  for (const { f, h: hh } of hdrs) {
+    const sorted = [...hh.tensors].sort((a, b) => a.offset - b.offset);
+    const dataBytes = f.size - hh.dataStart;
+    sorted.forEach((t, i) => size.set(t.name, (i + 1 < sorted.length ? sorted[i + 1].offset : dataBytes) - t.offset));
+    emb ||= hh.tensors.find(t => t.name === 'token_embd.weight');
+  }
   const tied = !size.has('output.weight');
-  let extra = 0;
+  let extra = 0, otherB = 0;
+  for (const [name, b] of size) if (name !== 'token_embd.weight' && name !== 'output.weight' && b > otherB) otherB = b;
+  const outB = size.get(tied ? 'token_embd.weight' : 'output.weight') || 0;
   if (tied) extra = 2 * (size.get('token_embd.weight') || 0);
-  else for (const [name, b] of size) if (name !== 'token_embd.weight' && b > extra) extra = b;
+  else extra = Math.max(outB, otherB);
   // KV cache per token: each attention layer keeps K and V (16-bit) for its KV heads.
   const n = get('block_count', 0), heads = get('attention.head_count', 1), embd = get('embedding_length', 0);
   const kvHeads = get('attention.head_count_kv', heads);
@@ -61,6 +73,6 @@ export async function ggufMemInfo(file) {
   }
   return {
     extraGB: +(extra / 1e9).toFixed(3), embP: emb ? emb.dims.reduce((a, b) => a * b, 1) : 0, tied,
-    kv: layers.reduce((a, b) => a + b, 0), swa,
+    kv: layers.reduce((a, b) => a + b, 0), swa, outB, otherB,
   };
 }

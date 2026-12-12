@@ -63,6 +63,8 @@ export function packageNames(imports, l) {
 }
 
 let worker = null, seq = 0;
+// Python is in memory (its worker started): model load reports list it.
+export const pythonLoaded = () => !!worker;
 const waits = new Map();
 function call(msg, onStream) {
   if (!worker) {

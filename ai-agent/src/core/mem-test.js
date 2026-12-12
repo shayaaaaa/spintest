@@ -32,6 +32,10 @@ export const ENDS = {
   unsupported: 'not available in this browser',
   error: 'failed',
 };
+// What each kind of test fills (src/probe/fills.js). Model ratings use the gpu and cpu tests; the others find out
+// where memory goes when a model loads.
+export const KIND_NAMES = { gpu: 'GPU test', cpu: 'CPU test', upload: 'GPU upload test', wasm: 'engine memory test', app: 'GPU test inside the app' };
+export const kindName = (k) => KIND_NAMES[k] || `${k} test`;
 const EXACT = new Set(['closed', 'refused', 'lost']);
 const FLOOR = new Set(['limit', 'slow']);
 
@@ -98,12 +102,28 @@ export const fmtGB = (b) => `${(b / 1e9).toFixed(b >= 10e9 ? 1 : 2)} GB`;
 
 export function runLine(r) {
   const when = new Date(r.ended || r.started).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
-  return `${when} · ${r.kind === 'gpu' ? 'GPU' : 'CPU'} test · ${fmtGB(r.bytes || 0)} · ${ENDS[r.end] || r.end}${r.note ? ` (${r.note})` : ''}`;
+  return `${when} · ${kindName(r.kind)} · ${fmtGB(r.bytes || 0)} · ${ENDS[r.end] || r.end}${r.note ? ` (${r.note})` : ''}`;
+}
+
+// The latest result of each diagnostic kind that found a limit, e.g. "inside the app 2.31 GB".
+export function diagnosticLine(runs = memTests().runs) {
+  const parts = ['app', 'upload', 'wasm'].map(k => runs.find(r => r.kind === k && r.bytes > 0 && EXACT.has(r.end))).filter(Boolean)
+    .map(r => `${kindName(r.kind)} ${fmtGB(r.bytes)}`);
+  return parts.join(', ');
+}
+
+// What the app says when it opens after a test the system ended.
+export function finishedText(r) {
+  if (r.end !== 'closed') return `Memory test: ${runLine(r)}.`;
+  if (r.kind === 'app') return `Memory test inside the app finished: with the app open, there was room for about ${fmtGB(r.bytes)}.`;
+  if (r.kind === 'upload' || r.kind === 'wasm') return `Memory test finished: the ${kindName(r.kind)} held about ${fmtGB(r.bytes)} before the system closed the page.`;
+  return `Memory test finished: this device lets a web page use about ${fmtGB(r.bytes)}. Model ratings now use it.`;
 }
 
 // One line for load reports ("Copy details").
 export function memTestSummary() {
   const m = measuredMemory();
   if (!m) return 'Memory test: not run on this device (Studio → Memory)';
-  return `Memory test: ${m.exact ? 'about' : 'at least'} ${fmtGB(m.run.bytes)} (${m.run.kind === 'gpu' ? 'GPU' : 'CPU'} test, ${ENDS[m.run.end]}, ${new Date(m.at).toISOString().slice(0, 10)}; ${memTests().runs.length} run(s) saved)`;
+  const more = diagnosticLine();
+  return `Memory test: ${m.exact ? 'about' : 'at least'} ${fmtGB(m.run.bytes)} (${kindName(m.run.kind)}, ${ENDS[m.run.end]}, ${new Date(m.at).toISOString().slice(0, 10)}; ${memTests().runs.length} run(s) saved)${more ? `; ${more}` : ''}`;
 }

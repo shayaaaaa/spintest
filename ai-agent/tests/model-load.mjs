@@ -33,6 +33,7 @@ const good = await page.evaluate(async () => {
   return { pcts, state: reg.modelsStore.get().status?.state, reply: r.content.map(b => b.text || '').join(''), marker: localStorage.getItem('aia.loadingModel'), seenMarker, seenReserve, texts };
 });
 check('while loading, the app records how far it got (for the notice after a crash)', /^Loading model into memory… \d+% \(/.test(good.seenMarker?.at || '') && /^\S+ \S+ at /.test(good.seenMarker?.lastRead || '') && Array.isArray(good.seenMarker?.tail) && good.seenMarker.tail.length > 0, JSON.stringify(good.seenMarker)?.slice(0, 200));
+check('…and what else the app held in memory then', /^nothing else \(no Linux VM, Python, small models or setup\)$/.test(good.seenMarker?.also || ''), good.seenMarker?.also);
 check('loading shows real progress through the file', good.pcts.length >= 3 && good.pcts.at(-1) >= 90 && good.pcts.every((p, i) => i === 0 || p >= good.pcts[i - 1]), JSON.stringify(good.pcts));
 const iRes = good.texts.findIndex(t => /^Reserving \d.* of memory for the model…/.test(t)), iLoad = good.texts.findIndex(t => /^Loading model into memory… \d+%/.test(t));
 check('the step that reserves memory for the weights is shown before reading them', iRes > 0 && iLoad > iRes && /^Reserving/.test(good.seenReserve || ''), JSON.stringify(good.texts.slice(0, 8)));
@@ -59,11 +60,12 @@ const mem = await page.evaluate(async () => {
   localStorage.removeItem('aia.modelMemory'); plat.env.set({ ios: true });
   const usable = plat.modelMemoryGB();
   const xl = cat.memNeedGB(2.912, 8192, cat.catalogMem('unsloth/Qwen3.5-4B-GGUF', 'Qwen3.5-4B-UD-Q4_K_XL.gguf'), 'Qwen3.5-4B-UD-Q4_K_XL.gguf');
+  const xlCopies = cat.memNeedGB(2.912, 8192, cat.catalogMem('unsloth/Qwen3.5-4B-GGUF', 'Qwen3.5-4B-UD-Q4_K_XL.gguf'), 'Qwen3.5-4B-UD-Q4_K_XL.gguf', { shareTable: false });
   const two = cat.GGUF_CATALOG.find(x => x.name === 'Qwen3.5 2B');
-  const out = { info, saved, catalog: cat.GGUF_CATALOG.find(x => x.name === 'Qwen3 0.6B').mem, need: risk.needGB, kvMiB: +(/KV buffer size =\s*([\d.]+) MiB/.exec(kvLine)?.[1] || 0), usable, xl,
+  const out = { info, saved, catalog: cat.GGUF_CATALOG.find(x => x.name === 'Qwen3 0.6B').mem, need: risk.needGB, kvMiB: +(/KV buffer size =\s*([\d.]+) MiB/.exec(kvLine)?.[1] || 0), usable, xl, xlCopies,
     xlFit: cat.fitRating(xl, usable).label, twoFit: cat.fitRating(cat.memNeedGB(two.sizeGB, two.context, two.mem, two.file), usable).label,
     start: cat.startHere(usable)?.name, suggest: cat.suggestSmaller(usable, 'Qwen3.5-4B-UD-Q4_K_XL') };
-  plat.noteModelMemory(3.6, false); out.afterCrash = plat.modelMemoryGB();
+  plat.noteModelMemory(3.2, false); out.afterCrash = plat.modelMemoryGB();
   plat.noteModelMemory(1.0, false); out.afterTinyCrash = plat.modelMemoryGB();
   plat.noteModelMemory(4.3, true); out.afterLoad = plat.modelMemoryGB();
   localStorage.removeItem('aia.modelMemory'); plat.env.set({ ios: wasIos });
@@ -71,9 +73,9 @@ const mem = await page.evaluate(async () => {
 });
 check('a GGUF header gives the extra memory of its vocabulary table and its KV cache per token, as in the catalog', mem.info.tied && mem.info.embP === mem.catalog.embP && Math.abs(mem.info.extraGB - mem.catalog.extraGB) < 0.005 && mem.info.kv === mem.catalog.kv && JSON.stringify(mem.saved) === JSON.stringify(mem.info), JSON.stringify({ info: mem.info, catalog: mem.catalog, saved: mem.saved }));
 check('…its KV cache estimate matches what llama.cpp reserves', mem.kvMiB > 0 && Math.abs(mem.info.kv * 8192 / 2 ** 20 - mem.kvMiB) / mem.kvMiB < 0.02, `${(mem.info.kv * 8192 / 2 ** 20).toFixed(0)} MiB estimated, ${mem.kvMiB} MiB in the log; need ${mem.need?.toFixed(2)} GB`);
-check('on an iPhone the Qwen3.5 4B file that closed the app is rated too big (about 4.6 GB for 4 GB)', mem.usable === 4 && mem.xl > 4.4 && mem.xl < 4.75 && mem.xlFit === 'Probably too big', JSON.stringify({ usable: mem.usable, xl: mem.xl, fit: mem.xlFit }));
-check('…Qwen3.5 2B runs well there, starts the list, and is what the app suggests instead', mem.twoFit === 'Runs well' && mem.start === 'Qwen3.5 2B' && /^Qwen3\.5 2B \(1\.3 GB\)/.test(mem.suggest), JSON.stringify({ two: mem.twoFit, start: mem.start, suggest: mem.suggest }));
-check('a crash lowers the budget (by a quarter at most), a model that loaded raises it', Math.abs(mem.afterCrash - 3.492) < 0.01 && mem.afterTinyCrash === 3 && mem.afterLoad === 4.3, JSON.stringify({ afterCrash: mem.afterCrash, tiny: mem.afterTinyCrash, afterLoad: mem.afterLoad }));
+check('on an iPhone the Qwen3.5 4B file that closed the app is still rated too big (3.6 GB for 3.4 GB; 4.6 GB with the table\'s copies it had then)', mem.usable === 3.4 && mem.xl > 3.45 && mem.xl < 3.7 && mem.xlCopies > 4.4 && mem.xlCopies < 4.75 && mem.xlFit === 'Probably too big', JSON.stringify({ usable: mem.usable, xl: mem.xl, xlCopies: mem.xlCopies, fit: mem.xlFit }));
+check('…Qwen3.5 2B runs well or better there, starts the list, and is what the app suggests instead', /^Runs (great|well)$/.test(mem.twoFit) && mem.start === 'Qwen3.5 2B' && /^Qwen3\.5 2B \(1\.3 GB\)/.test(mem.suggest), JSON.stringify({ two: mem.twoFit, start: mem.start, suggest: mem.suggest }));
+check('a crash lowers the budget (by a quarter at most), a model that loaded raises it', Math.abs(mem.afterCrash - 3.104) < 0.01 && Math.abs(mem.afterTinyCrash - 2.55) < 1e-9 && mem.afterLoad === 4.3, JSON.stringify({ afterCrash: mem.afterCrash, tiny: mem.afterTinyCrash, afterLoad: mem.afterLoad }));
 
 // 2. A broken model file: llama.cpp fails, and the app must say so instead of showing "Ready".
 const bad = await page.evaluate(async () => {
@@ -238,17 +240,22 @@ const iphone = await page.evaluate(async () => {
   WebAssembly.validate = (b) => (b && b.length === 13 && b[11] === 4) ? false : validate(b);
   const reg = await import('./src/models/registry.js');
   const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B'); m.gpu = true;
+  // The biggest single read of the model file (its vocabulary table alone is about 130 MB).
+  const slice = Blob.prototype.slice; let maxRead = 0;
+  Blob.prototype.slice = function (a, b, c) { if (this.size > 1e8 && b - a > maxRead) maxRead = b - a; return slice.call(this, a, b, c); };
   let out = {};
   try {
     const eng = await reg.getEngine(m.ref);
     const r = await reg.chat(m.ref, { messages: [{ role: 'user', content: 'Say hi' }], maxTokens: 8, temperature: 0, thinking: 'off' });
-    out = { compat: eng.loadLog.some(l => /compat\/wllama\.wasm/.test(l)), reply: r.content.map(b => b.text || '').join('') };
+    out = { compat: eng.loadLog.some(l => /compat\/wllama\.wasm/.test(l)), reply: r.content.map(b => b.text || '').join(''), maxRead, seqs: eng.loadLog.find(l => /n_seq_max/.test(l)) };
   } catch (e) { out = { err: e.message }; }
+  Blob.prototype.slice = slice;
   await reg.unloadLocal();
   WebAssembly.validate = validate;
   return out;
 });
 check('Safari without Memory64 gets the compat engine and it answers', iphone.compat && iphone.reply?.length > 0, JSON.stringify(iphone));
+check('…reading the model in pieces of at most 16 MB, with one conversation slot', iphone.maxRead > 0 && iphone.maxRead <= 16777216 && /n_seq_max\s+=\s+1\b/.test(iphone.seqs || ''), JSON.stringify(iphone));
 
 // 7c. If the 64-bit engine still fails to compile ("Memory64 is not enabled"), switch builds at once and remember it.
 const mem64 = await page.evaluate(async () => {
@@ -350,6 +357,233 @@ check('the Safari engine says whether it got a GPU', JSON.stringify(gpuTrace.lin
 check('…logs the GPU memory it reserves and uploads', gpuTrace.prefixed && JSON.stringify(gpuTrace.lines.slice(2, 5)) === JSON.stringify(['[aia] GPU buffer 67 MB, 67 MB so far', '[aia] GPU buffer 101 MB, 168 MB so far', '[aia] GPU upload 134 MB of 168 MB']), JSON.stringify(gpuTrace.lines));
 check('…and a GPU that goes away', gpuTrace.lines.length === 6 && /^\[aia\] GPU device lost: destroyed/.test(gpuTrace.lines[5]), JSON.stringify(gpuTrace.lines));
 check('…and in the engine worker those lines reach the app the way the engine log does', JSON.stringify(gpuTrace.fromWorker) === JSON.stringify(['[aia] GPU adapter found', '[aia] GPU device ready', '[aia] GPU buffer 34 MB, 34 MB so far'].map(t => ({ verb: 'console.log', args: [t] }))), JSON.stringify(gpuTrace.fromWorker));
+
+// 9c. Safari's engine uploads to the GPU in pieces of at most 32 MB (exactly the same bytes arrive), and reads the
+// file in 16 MB pieces, waiting for the GPU to take earlier uploads before reading on.
+const helpers = await page.evaluate(async () => {
+  const { LOAD_HELPERS } = await import('./src/models/local/wllama.js');
+  const MB = 1048576, out = {};
+  const proto = GPUQueue.prototype, before = proto.writeBuffer;
+  let calls = [];
+  proto.writeBuffer = function (b, o, d, dOff, size) { calls.push(size); return before.apply(this, arguments); };
+  const reads = [];
+  const fakeRead = async (path, offset, size, ptr) => { reads.push([path, offset, size, ptr]); return Math.max(0, Math.min(size, 1000 * MB - offset)); }; // a 1000 MB file
+  const read = new Function('_wllama_js_file_read', 'toSizeT', LOAD_HELPERS + 'return __aiaRead;')(fakeRead, (n) => n);
+  try {
+    const dev = await (await navigator.gpu.requestAdapter()).requestDevice();
+    const check = async (data, dOff, size, bpe) => {
+      calls = [];
+      const buf = dev.createBuffer({ size: size * bpe + 8, usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
+      dev.queue.writeBuffer(buf, 4, data, dOff, size);
+      const back = dev.createBuffer({ size: size * bpe + 8, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+      const enc = dev.createCommandEncoder(); enc.copyBufferToBuffer(buf, 0, back, 0, size * bpe + 8); dev.queue.submit([enc.finish()]);
+      await back.mapAsync(GPUMapMode.READ);
+      const got = new Uint8Array(back.getMappedRange()), want = new Uint8Array(data.buffer, data.byteOffset + dOff * bpe, size * bpe);
+      let same = got[0] === 0 && got[size * bpe + 4] === 0;
+      for (let i = 0; same && i < want.length; i++) if (got[i + 4] !== want[i]) same = false;
+      back.unmap(); buf.destroy(); back.destroy();
+      return { same, calls: [...calls] };
+    };
+    const u8 = new Uint8Array(84 * MB); for (let i = 0; i < u8.length; i++) u8[i] = (i * 7 + (i >> 12)) & 255;
+    out.bytes = await check(u8, 3, 80 * MB, 1);
+    const u32 = new Uint32Array(21 * MB); for (let i = 0; i < u32.length; i++) u32[i] = i * 2654435761;
+    out.words = await check(u32, 1, 20 * MB, 4);
+    out.small = await check(u8, 0, 4 * MB, 1);
+    // Reads: in 16 MB pieces, each into the right place, and a short read (end of file) ends it.
+    out.r1 = await read('m.gguf', 100, 40 * MB, 5000);
+    out.reads1 = reads.splice(0).map(r => r.slice(1));
+    // More than 64 MB of uploads waiting: the next read waits for the GPU first.
+    let waited = 0;
+    globalThis.__aiaUpQueue = { onSubmittedWorkDone: async () => { waited++; } };
+    globalThis.__aiaUpPending = 70 * MB;
+    out.r2 = await read('m.gguf', 0, 1 * MB, 0);
+    out.waited = waited; out.pendingAfter = globalThis.__aiaUpPending;
+    out.r3 = await read('m.gguf', 990 * MB, 30 * MB, 0);
+    out.reads3 = reads.splice(0).slice(1).map(r => r.slice(1));
+    dev.destroy();
+  } finally { proto.writeBuffer = before; delete proto.__aiaSplit; delete globalThis.__aiaUpQueue; delete globalThis.__aiaUpPending; }
+  return out;
+});
+{
+  const MB = 1048576, h = helpers;
+  check('Safari\'s engine uploads big data to the GPU in 32 MB pieces, the same bytes arriving', h.bytes?.same && JSON.stringify(h.bytes.calls) === JSON.stringify([32 * MB, 32 * MB, 16 * MB]) && h.words?.same && JSON.stringify(h.words.calls) === JSON.stringify([8 * MB, 8 * MB, 4 * MB]) && h.small?.same && JSON.stringify(h.small.calls) === JSON.stringify([4 * MB]), JSON.stringify(h).slice(0, 400));
+  check('…reads the model file in 16 MB pieces', h.r1 === 40 * MB && JSON.stringify(h.reads1) === JSON.stringify([[100, 16 * MB, 5000], [100 + 16 * MB, 16 * MB, 5000 + 16 * MB], [100 + 32 * MB, 8 * MB, 5000 + 32 * MB]]), JSON.stringify(h.reads1));
+  check('…waits for the GPU to take earlier uploads before reading on', h.waited === 1 && h.pendingAfter === 0 && h.r2 === MB, JSON.stringify(h));
+  check('…and stops at the end of the file', h.r3 === 10 * MB && h.reads3.length === 1, JSON.stringify(h));
+}
+
+// 9d. Safari's engine frees each piece of the file once wllama has copied it, reports how far its own memory has
+// grown, and can tell llama.cpp a lower GPU tensor limit (so the output layer and its vocabulary table stay in CPU
+// memory, one copy instead of three).
+const share = await page.evaluate(async () => {
+  const { LOAD_HELPERS, patchCompat } = await import('./src/models/local/wllama.js');
+  const cat = await import('./src/models/catalog.js');
+  const out = {};
+  new Function('_wllama_js_file_read', 'toSizeT', LOAD_HELPERS + 'return __aiaRead;')(async () => 0, (n) => n);
+  // A read's buffer, as wllama's worker receives it (fs.read_res), is released after the message's task.
+  const ab = new ArrayBuffer(1 << 20), other = new ArrayBuffer(1 << 20);
+  dispatchEvent(new MessageEvent('message', { data: { verb: 'fs.read_res', args: [ab] } }));
+  dispatchEvent(new MessageEvent('message', { data: { verb: 'something.else', args: [other] } }));
+  out.sameTask = ab.byteLength;
+  await new Promise(r => setTimeout(r, 30));
+  out.after = ab.byteLength; out.other = other.byteLength;
+  // The engine's memory growth, in 64 MB steps.
+  const said = [], mem = new WebAssembly.Memory({ initial: 2048, maximum: 8192, shared: true });
+  const grew = new Function('wasmMemory', 'msg', LOAD_HELPERS + 'return __aiaGrew;')(mem, (m) => said.push(m.args[0]));
+  grew(); mem.grow(512); grew(); mem.grow(1024); grew();
+  out.grew = said;
+  // The GPU tensor limit.
+  const real = (await navigator.gpu.requestAdapter()).limits;
+  out.realMax = real.maxStorageBufferBindingSize; out.realBuf = real.maxBufferSize;
+  globalThis.__aiaBindCap = 200e6;
+  const lines = [], orig = console.log; console.log = (...a) => lines.push(a.join(' '));
+  try {
+    const a = await navigator.gpu.requestAdapter();
+    out.capped = a.limits.maxStorageBufferBindingSize; out.cappedBuf = a.limits.maxBufferSize;
+    const d = await a.requestDevice({ requiredLimits: { maxStorageBufferBindingSize: a.limits.maxStorageBufferBindingSize } });
+    out.device = !!d; d.destroy();
+  } finally { console.log = orig; delete globalThis.__aiaBindCap; }
+  out.capLine = lines.find(l => /tensor limit/.test(l)) || '';
+  out.uncapped = (await navigator.gpu.requestAdapter()).limits.maxStorageBufferBindingSize;
+  out.prefix = patchCompat('x', { bindCap: 123.7 }).startsWith('globalThis.__aiaBindCap=123;\n');
+  out.noPrefix = !patchCompat('x').includes('__aiaBindCap=');
+  out.grow = patchCompat(await (await fetch('./vendor/wllama/compat/wllama.js')).text()).includes('updateMemoryViews();__aiaGrew();return 1');
+  // Which models get it: the limit sits just under the output layer, and well above every other tensor.
+  const q35 = cat.GGUF_CATALOG.find(m => m.name === 'Qwen3.5 2B');
+  out.cap2b = cat.tableCap(1.34, { tied: true, outB: 417177600, otherB: 10321920 });
+  out.capSmall = cat.tableCap(0.48, { tied: true, outB: 127e6, otherB: 6e6 });
+  out.capBigLayer = cat.tableCap(3, { tied: true, outB: 400e6, otherB: 250e6 });
+  out.capCatalog = cat.tableCap(q35.sizeGB, q35.mem, q35.file);
+  out.need = [cat.memNeedGB(1.34, 8192, { ...q35.mem, outB: 417177600, otherB: 10321920 }, 'x-Q4_K_M.gguf', { shareTable: false }), cat.memNeedGB(1.34, 8192, { ...q35.mem, outB: 417177600, otherB: 10321920 }, 'x-Q4_K_M.gguf', { shareTable: true })];
+  return out;
+});
+check('Safari\'s engine frees each piece of the file once wllama has copied it', share.sameTask === 1 << 20 && share.after === 0 && share.other === 1 << 20, JSON.stringify(share));
+check('…logs how far its own memory has grown, in 64 MB steps', JSON.stringify(share.grew) === JSON.stringify(['[aia] engine memory 134 MB', '[aia] engine memory 235 MB']) && share.grow, JSON.stringify(share.grew));
+check('…can give llama.cpp a lower GPU tensor limit (and only that limit), which the GPU accepts', share.capped === 200e6 && share.cappedBuf === share.realBuf && share.device && share.uncapped === share.realMax && share.prefix && share.noPrefix, JSON.stringify(share));
+check('…and says so in the log', /^\[aia\] GPU tensor limit 200 MB \(of \d+\): the vocabulary table stays in CPU memory/.test(share.capLine), share.capLine);
+check('the limit sits just under the output layer, only for big tables and never over the layers\' own tensors', share.cap2b === 416129024 && share.capSmall === 0 && share.capBigLayer === 0 && share.capCatalog > 4e8 && share.capCatalog < 4.2e8, JSON.stringify(share));
+check('…and the iPhone estimate drops the table\'s two extra copies', share.need[0] - share.need[1] > 0.8 && share.need[0] - share.need[1] < 0.83, JSON.stringify(share.need));
+
+// 9e. End to end, on the WebGPU path of Safari's engine: with the lower limit, llama.cpp keeps the output layer in CPU
+// memory and the GPU holds the layers only. (This browser's software GPU has no f16 shaders; the engine is told it
+// has, and the shaders are turned to f32: the results are wrong, but where the tensors go is real.)
+const FAKE_F16 = `(()=>{if(typeof GPUAdapter=="undefined")return;
+const fd=Object.getOwnPropertyDescriptor(GPUAdapter.prototype,"features");Object.defineProperty(GPUAdapter.prototype,"features",{configurable:true,get(){const s=new Set(fd.get.call(this));s.add("shader-f16");return s}});
+const rd=GPUAdapter.prototype.requestDevice;GPUAdapter.prototype.requestDevice=function(d){if(d&&d.requiredFeatures)d={...d,requiredFeatures:[...d.requiredFeatures].filter(f=>f!=="shader-f16")};return rd.call(this,d)};
+const cs=GPUDevice.prototype.createShaderModule;GPUDevice.prototype.createShaderModule=function(d){return cs.call(this,{...d,code:String(d.code).replace(/enable f16;/g,"").replace(/\\bf16\\b/g,"f32")})};
+})();\n`;
+const placed = await page.evaluate(async (FAKE) => {
+  const val = WebAssembly.validate; WebAssembly.validate = (b) => (b && b.length === 13 && b[11] === 4) ? false : val(b);
+  globalThis.__aiaCompatPrelude = FAKE; globalThis.__aiaShareTableMin = 1e8;
+  const reg = await import('./src/models/registry.js');
+  const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B');
+  const out = {};
+  const MiB = (log, re) => { const l = log.find(x => re.test(x)); return l ? +/= +([\d.]+) MiB/.exec(l)[1] : null; };
+  try {
+    for (const shareOn of [false, true]) {
+      globalThis.__aiaShareTable = shareOn;
+      reg.allowLoadAfterCrash(m.ref); m.gpu = true;
+      try { await reg.unloadLocal(); } catch {}
+      let log;
+      try { log = (await reg.getEngine(m.ref)).loadLog; } catch (e) { log = e.log || []; }
+      const gpuPart = log.slice(0, Math.max(0, log.findIndex(l => /^--- attempt: CPU/.test(l))) || undefined);
+      out[shareOn ? 'on' : 'off'] = { gpu: MiB(gpuPart, /WebGPU model buffer size/), cpu: MiB(gpuPart, /CPU model buffer size/), attempt: gpuPart.find(l => /^--- attempt: GPU/.test(l)) || '', limit: gpuPart.some(l => /\[aia\] GPU tensor limit/.test(l)), mem: gpuPart.filter(l => /engine memory/.test(l)).length };
+      // It answers that way (the words are wrong here), and a long wait for the GPU shows in the answer's status.
+      if (shareOn) {
+        const status = [];
+        try { const r = await reg.chat(m.ref, { messages: [{ role: 'user', content: 'Hi' }], maxTokens: 1, temperature: 0, thinking: 'off', onEvent: (e) => { if (e.type === 'status') status.push(e.text); } }); out.answer = { ok: r.stopReason === 'max_tokens' || r.stopReason === 'end_turn', status }; }
+        catch (e) { out.answer = { err: e.message, status }; }
+      }
+      try { await reg.unloadLocal(); } catch {}
+    }
+    await reg.refreshModels();
+    out.manifest = reg.manifestFor(m.ref)?.gguf?.mem || null;
+  } finally {
+    WebAssembly.validate = val; delete globalThis.__aiaCompatPrelude; delete globalThis.__aiaShareTable; delete globalThis.__aiaShareTableMin;
+    m.gpu = false; localStorage.removeItem('aia.wllama.hints');
+  }
+  return out;
+}, FAKE_F16);
+{
+  const { off, on } = placed;
+  check('without the limit the GPU holds the vocabulary table too', off?.gpu > 300 && off.cpu > 100 && !off.limit && !/output layer in CPU/.test(off.attempt), JSON.stringify(placed));
+  check('with it the GPU holds the layers only, and the CPU the one table', on?.limit && /output layer in CPU memory \(GPU tensor limit/.test(on.attempt) && Math.abs(on.cpu - off.cpu) < 1 && Math.abs((off.gpu - on.gpu) - off.cpu) < 2, JSON.stringify(placed));
+  check('…it answers that way, and the answer\'s status says while the GPU works', placed.answer?.ok && /^GPU working on it… \d+ s$/.test(placed.answer.status[0] || '') && placed.answer.status.at(-1) === '', JSON.stringify(placed.answer));
+  check('…the engine reports its memory, and the model\'s tensor sizes are kept in its manifest', on?.mem >= 1 && placed.manifest?.outB > 1e8 && placed.manifest?.otherB > 0, JSON.stringify(placed.manifest));
+}
+
+// 9f. An answer that stops the engine. Here the GPU fails the first new program of the answer (once the model has
+// loaded, this test gives the GPU invalid code for each new matrix multiply: "Error while parsing WGSL"), and llama.cpp answers
+// a GPU error by stopping the engine; wllama then answers everything with "wllama has crashed". The Chat tab says
+// why, with llama.cpp's own words and "Copy details"; "Try again" loads the model again, on the CPU (the GPU failed
+// it), and gets an answer. (Loading on the GPU also needs more than llama.cpp's 30 s for one wait on this software
+// GPU: "GPU work took".) Then the same GPU error while loading: the load goes on on the CPU.
+const BREAK_GPU = `(()=>{if(typeof GPUDevice=="undefined")return;let on=!!globalThis.__aiaBreakNow;addEventListener("message",e=>{if(e.data&&e.data.__aiaBreak)on=true});
+const cp=GPUDevice.prototype.createComputePipeline;GPUDevice.prototype.createComputePipeline=function(d){if(on&&d&&/^mul_mat/.test(d.label||""))d={...d,compute:{...d.compute,module:this.createShaderModule({code:"not wgsl"})}};return cp.call(this,d)}})();\n`;
+const dead = await page.evaluate(async (FAKE) => {
+  const val = WebAssembly.validate; WebAssembly.validate = (b) => (b && b.length === 13 && b[11] === 4) ? false : val(b);
+  globalThis.__aiaCompatPrelude = FAKE;
+  const reg = await import('./src/models/registry.js');
+  const { newSession } = await import('./src/agent/manager.js');
+  const { showTab } = await import('./src/ui/layout.js');
+  const { settings, setSetting } = await import('./src/core/settings.js');
+  const vfs = await import('./src/core/vfs.js');
+  const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B');
+  const out = {}, maxTokens = settings.get().agent?.maxTokens, thinking = settings.get().agent?.thinking;
+  const gpuOn = () => { for (const x of reg.modelsStore.get().local) if (x.ref === m.ref) x.gpu = true; };
+  const sub = reg.modelsStore.subscribe(gpuOn);
+  try {
+    setSetting('agent.maxTokens', 8); setSetting('agent.thinking', 'off');
+    reg.allowLoadAfterCrash(m.ref); gpuOn();
+    try { await reg.unloadLocal(); } catch {}
+    const eng = await reg.getEngine(m.ref);
+    out.onGpu = eng.onGpu; out.waits = eng.loadLog.filter(l => /\[aia\] GPU work took/.test(l)).length;
+    eng.w.proxy.worker.postMessage({ __aiaBreak: 1 });
+    showTab('chat');
+    const s = newSession('chat', { model: m.ref });
+    await s.send('Say hi');
+    out.error = s.s.error; out.errorRef = s.s.errorRef;
+    const st = reg.modelsStore.get();
+    out.loaded = st.loaded; out.status = st.status?.state;
+    await new Promise(r => setTimeout(r, 300));
+    const box = document.querySelector('.chat .err-box');
+    out.buttons = box ? [...box.querySelectorAll('button')].map(b => b.textContent.trim()) : [];
+    await vfs.rm('/logs/model-load.txt', { silent: true }).catch(() => {});
+    box?.querySelector('button:last-child')?.click();
+    for (let i = 0; i < 50 && !(await vfs.exists('/logs/model-load.txt')); i++) await new Promise(r => setTimeout(r, 100));
+    out.report = (await vfs.readText('/logs/model-load.txt').catch(() => '')).split('\n').filter(l => /^Result:|stopped while answering/.test(l));
+    out.flag = reg.manifestFor(m.ref)?.gpuFailed || (await vfs.readJSON(m.dir + '/manifest.json', {})).gpuFailed || null;
+    [...(document.querySelector('.chat .err-box')?.querySelectorAll('button') || [])].find(b => /Try again/.test(b.textContent))?.click();
+    for (let i = 0; i < 1200 && (s.s.status !== 'idle' || !s.s.messages.some(x => x.role === 'assistant')) && !s.s.error; i++) await new Promise(r => setTimeout(r, 250));
+    out.error2 = s.s.error;
+    out.second = s.s.messages.filter(x => x.role === 'assistant').length;
+    const eng2 = await reg.getEngine(m.ref);
+    out.cpuLine = eng2.loadLog.some(l => /the GPU stopped llama\.cpp while this model answered/.test(l));
+    out.onGpu2 = eng2.onGpu;
+    // The same GPU error while loading (llama.cpp runs the model once at the end of a load).
+    await reg.unloadLocal();
+    const man = await vfs.readJSON(m.dir + '/manifest.json', {}); delete man.gpuFailed; await vfs.writeJSON(m.dir + '/manifest.json', man);
+    await reg.refreshModels(); gpuOn();
+    globalThis.__aiaCompatPrelude = 'globalThis.__aiaBreakNow=1;' + FAKE;
+    try { const eng3 = await reg.getEngine(m.ref); out.load3 = { cpu: eng3.cpuFallback === true && eng3.onGpu === false, attempts: eng3.loadLog.filter(l => /^--- /.test(l)) }; }
+    catch (e) { out.load3 = { err: e.message, attempts: (e.log || []).filter(l => /^--- /.test(l)) }; }
+  } finally {
+    sub();
+    setSetting('agent.maxTokens', maxTokens); setSetting('agent.thinking', thinking);
+    try { await reg.unloadLocal(); } catch {}
+    const man = await vfs.readJSON(m.dir + '/manifest.json', {}); delete man.gpuFailed; await vfs.writeJSON(m.dir + '/manifest.json', man);
+    await vfs.rm('/logs/model-load.txt', { silent: true }).catch(() => {});
+    WebAssembly.validate = val; delete globalThis.__aiaCompatPrelude; localStorage.removeItem('aia.wllama.hints');
+    await reg.refreshModels();
+  }
+  return out;
+}, FAKE_F16 + BREAK_GPU);
+check('on this software GPU, loading needs more than llama.cpp\'s 30 s for one wait, and gets it', dead.onGpu && dead.waits >= 1, JSON.stringify(dead));
+check('an answer that stops the engine says why, in llama.cpp\'s words', /the phone's GPU reported an error \(Device error! .*WGSL.*\) while answering/.test(dead.error || '') && /on the CPU this time/.test(dead.error) && !/has crashed/.test(dead.error), dead.error);
+check('…with "Try again" and "Copy details", and the report says it too', dead.errorRef && dead.buttons.join('|') === 'Try again|Copy details' && dead.report.some(l => /^Result: .*GPU reported an error/.test(l)) && dead.report.some(l => /stopped while answering: .*Device error/.test(l)), JSON.stringify({ b: dead.buttons, r: dead.report }));
+check('…the dead engine is let go, and the model is marked to run on the CPU', !dead.loaded && dead.status === 'error' && /Device error/.test(dead.flag?.why || ''), JSON.stringify({ loaded: dead.loaded, status: dead.status, flag: dead.flag }));
+check('"Try again" loads it again on the CPU and gets an answer', !dead.error2 && dead.second >= 1 && dead.cpuLine && dead.onGpu2 === false, JSON.stringify({ e: dead.error2, n: dead.second, cpu: dead.cpuLine, gpu: dead.onGpu2 }));
+check('a GPU error while loading goes on on the CPU (not again on the GPU)', dead.load3?.cpu && dead.load3.attempts.length === 3 && /^--- attempt: GPU/.test(dead.load3.attempts[0]) && /^--- failed: .*while starting \(Device error! .*WGSL/.test(dead.load3.attempts[1]) && /^--- attempt: CPU/.test(dead.load3.attempts[2]), JSON.stringify(dead.load3));
 
 // 11. Engine updates reach phones that already cached the engine. A phone had the old (unpatched) vendor/wllama.mjs
 // in its engine cache, which was never refreshed. After an update, stale engine files are dropped and fetched anew.
@@ -524,7 +758,7 @@ const keyRep = await page.evaluate(async () => {
   const reg = await import('./src/models/registry.js');
   const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B');
   const tail = Array.from({ length: 30 }, (_, i) => `2.0s [debug] print_info: token ${i}`);
-  localStorage.setItem('aia.loadingModel', JSON.stringify({ ref: m.ref, name: m.name, bytes: 4e8, t: Date.now(), at: 'Loading model into memory… 67% (1.96 GB of 2.91 GB)', key: ['--- attempt: GPU, default threads, 2.91 GB ---', '0.1s [info] [aia] GPU device request failed: test'], tail }));
+  localStorage.setItem('aia.loadingModel', JSON.stringify({ ref: m.ref, name: m.name, bytes: 4e8, t: Date.now(), at: 'Loading model into memory… 67% (1.96 GB of 2.91 GB)', also: 'Linux VM, Python', key: ['--- attempt: GPU, default threads, 2.91 GB ---', '0.1s [info] [aia] GPU device request failed: test'], tail }));
   await reg.checkLoadCrash(); await reg.refreshModels();
   const text = await reg.loadReport(m.ref);
   const mm = reg.manifestFor(m.ref);
@@ -534,6 +768,7 @@ const keyRep = await page.evaluate(async () => {
   await vfs.writeJSON(`${mm.dir}/manifest.json`, man); await reg.refreshModels();
   return text;
 });
+check('the crash report says what else was in memory', /\nAlso in memory while it loaded: Linux VM, Python\.\nKey engine lines:/.test(keyRep), keyRep.split('\n').slice(-10).join(' | '));
 check('the crash report keeps the key engine lines', /Key engine lines:\n--- attempt: GPU.*\n.*GPU device request failed: test/.test(keyRep), keyRep.split('\n').slice(-8).join(' | '));
 
 const errs = logs.filter(l => /pageerror/.test(l));

@@ -132,12 +132,17 @@ cached at the current hash, so after an update it re-fetches just the changed fi
   scaled by the table's quantization for a repo's other files. llama.cpp's compute buffer is small (36 MiB for
   Qwen3 0.6B at the default 512-token batch), so the batch size isn't changed. No wllama setting moves the table
   (no tensor overrides), so the copies stay until the engine itself changes.
-- **Memory test** (`memory-test.html`, `src/probe/memory-test.js`, `core/mem-test.js`, Studio → Memory): a page of
-  its own (the app's engines don't count against it) fills memory in 64 MB steps: GPU storage buffers filled by a
-  compute shader, or CPU blocks of random 16 KB pages (the system compresses repeated or empty pages). Each step is
+- **Memory test** (`memory-test.html`, `src/probe/memory-test.js`, `probe/fills.js`, `core/mem-test.js`, Studio →
+  Memory): a page of its own (the app's engines don't count against it) fills memory in 64 MB steps: GPU storage
+  buffers filled by a compute shader, or CPU blocks of random 16 KB pages (the system compresses repeated or empty
+  pages). Diagnostic kinds (Studio → Memory → More tests) look for where a model load's memory goes: *upload* fills
+  GPU buffers by 32 MB `writeBuffer`s from a shared `WebAssembly.Memory`, as the engine does; *wasm* grows a shared
+  memory with a 4 GB maximum, the engine's kind; *app* runs the GPU fill inside the app (`runTest` in place, progress
+  in the panel) to show what the app itself holds. They never change model ratings; `memTestSummary` lists their
+  latest limits for load reports, and crash reports say what else was in memory (`alsoInMemory`). Each step is
   saved to localStorage before the next. Ends: *closed* (the system ended the page: the next page to open, the test
   page or the app, finds the run still marked running and finishes it with the last saved step), *refused* (an
-  out-of-memory error), *lost* (GPU device lost), *limit* (32 GB GPU / 16 GB CPU safety limit), *slow* (a step took
+  out-of-memory error), *lost* (GPU device lost), *limit* (32 GB GPU / 16 GB CPU / 4 GB engine memory safety limit), *slow* (a step took
   over 8 s), *stopped*, *left* (pagehide or hidden). The start parameter is removed from the URL before the test runs,
   so the page iOS reopens never starts another. Why it works on iOS: WebKit charges every WebGPU buffer to the page's
   WebContent process (`setOwnerWithIdentity` in `Source/WebGPU/WebGPU/Buffer.mm`), whose limit is 1.5 GB soft / 2 GB
@@ -146,8 +151,8 @@ cached at the current hash, so after an update it re-fetches just the changed fi
   the page until the GPU process takes it (`RemoteQueueProxy.cpp`), which the test avoids by filling on the GPU.
   `measuredMemory` picks: a limit the GPU test found (smallest of its last three), else one the CPU test found (unless
   a GPU run already got further), else the biggest early stop as a floor.
-- **Memory a model gets** (`platform.modelMemoryGB`): the memory test's result when there is one; otherwise 4.0 GB on
-  iOS (the Duo closed the app loading a model that needs 4.6 GB), half of `deviceMemory` on other touch devices,
+- **Memory a model gets** (`platform.modelMemoryGB`): the memory test's result when there is one; otherwise 3.4 GB on
+  iOS (what the memory test measured on an iPhone Duo with 12 GB; most iPhones allow less), half of `deviceMemory` on other touch devices,
   `deviceMemory` (8+) on desktops. A memory test that finds the limit clears what crashes had taught. A load that succeeds raises
   it to that model's need; one that closed the app (not while starting the engine or splitting a file) lowers it to
   just under that model's need, by a quarter at most (`aia.modelMemory`). `catalog.fitRating` rates against it
@@ -155,8 +160,60 @@ cached at the current hash, so after an update it re-fetches just the changed fi
   runs well, and messages about a model that's too big name ones that fit (`catalog.suggestSmaller`).
 - **Reading the file:** wllama resolves `loadModel()` even when llama.cpp fails (for example "unable to allocate CPU
   buffer"). `WllamaEngine.load` therefore captures llama.cpp's log, turns failures into plain messages, and tracks
-  progress through the model file's `Blob.slice` reads. Files are streamed in chunks (async file reads), never copied
-  whole into WebAssembly memory.
+  progress through the model file's `Blob.slice` reads. Files are read with async reads, never copied whole into
+  WebAssembly memory.
+- **Temporary memory on Safari** (`LOAD_HELPERS`, put before the Safari engine's code by `patchCompat`): iOS counts
+  everything the page holds against one limit, and loads were closed by copies that only existed for a moment.
+  llama.cpp reads each tensor in one call and wllama passed each read as one buffer, so the vocabulary table
+  (0.4–1 GB) took that much again: `__aiaRead` asks for it in 16 MB pieces. Safari copies every `writeBuffer` upload
+  for its GPU process until that has used it: uploads are split into 32 MB pieces, and once more than 64 MB waits,
+  the next read first awaits `queue.onSubmittedWorkDone()`. The load asks for one sequence (`n_parallel: 1`; wllama's
+  default is 4) and 2 context checkpoints, which each hold a copy of a Qwen3.5-style model's recurrent state
+  (Qwen3.5 2B: 19 MiB per sequence). Each read's buffer (a new `ArrayBuffer` per 16 MB, from the page's
+  `blob.slice().arrayBuffer()`, transferred to the worker) is released with `transfer(0)` in a timer after wllama has
+  copied it (a `message` listener sees the same `fs.read_res`): JavaScriptCore frees them only at a later collection,
+  and a Qwen3.5 2B load was closed with about 1 GB unaccounted for after reading 1.8 GB. Seen on the iPhone Duo
+  before these: Qwen3.5 2B Q4_K_XL (1.34 GB) closed while preparing its context, 4B files two thirds into uploading.
+- **One vocabulary table** (`TABLE_SHARE` in `LOAD_HELPERS`, `catalog.tableCap`, iPhone and iPad): llama.cpp keeps
+  the input layer's table (`token_embd`) on the CPU. A model with tied embeddings uses it as the output layer too,
+  and llama.cpp makes that a separate tensor on the GPU (`TENSOR_DUPLICATED` in `llama-model-loader.cpp`), loaded
+  through a read buffer as big as the biggest GPU tensor: two more copies. `GPUAdapter.prototype.limits` is wrapped
+  in the engine's worker so `maxStorageBufferBindingSize` reads just under the output layer's size
+  (`__aiaBindCap`, from the file's header: `gguf-info.js` outB/otherB, kept in the manifest). ggml-webgpu then
+  reports the output matmul unsupported (`ggml_backend_webgpu_device_supports_op` checks tensor sizes against that
+  limit), llama.cpp falls back to the CPU buffer type for the output layer, and since the input layer's table is
+  already in that buffer type's context it reuses it instead of creating a copy. WebGPU has no `offload_op`, so the
+  weights never move back. Only models whose output layer is at least 256 MB and at least twice the biggest other
+  tensor get it (the layers must stay on the GPU). Cost: the output matmul runs on the CPU for each generated token.
+  Measured in Chromium (engine told the software GPU has f16): Qwen3.5 2B's GPU buffers 1513 → 1095 MB with the
+  same 397.85 MiB on the CPU; `tests/model-load.mjs` checks the same with Qwen3 0.6B.
+- **Engine memory** (`__aiaGrew`, hooked into the compat build's `growMemory`): `[aia] engine memory N MB` each time
+  the engine's WebAssembly memory has grown 64 MB more (reserved size; iOS counts only the pages written).
+- **GPU waits** (`WAIT_HELPER`: `__aiaRace` replaces the race in the compat build's `_emwgpuWaitAny`): ggml-webgpu
+  gives every wait on the GPU (queue done, buffer map) 30 s (`WEBGPU_RUNTIME_WAIT_TIMEOUT_MS`), then `GGML_ABORT`s:
+  "Queue wait timed out after 30000 ms", and wllama answers every later call with "wllama has crashed, please reload
+  the module". Waits of a second or more get `GPU_WAIT_LIMIT` (5 min) instead, with `[aia] GPU still working: N s`
+  every 15 s and `[aia] GPU work took N s` after 5 s. On the iPhone Duo, Qwen3.5 2B loaded and then stopped at its
+  first answer (the agent's prompt, with its tools, is read in 512-token batches, and Safari compiles each GPU
+  program on first use). In Chromium's software GPU every token takes 35 s of GPU work, so tests could never get an
+  answer on the GPU path before.
+- **An answer that stops the engine** (`WllamaEngine.guard` around `chat`, `complete` and `embed`, `answerFailure`):
+  llama.cpp's last word comes as plain output before the abort ("…/ggml-webgpu.cpp:4636: ggml_webgpu: Device error!
+  Reason: 2, Message: Error while parsing WGSL…"); the sink keeps it as `engine.fatal` and keeps such lines, the
+  GPU's state and warnings in the log after a load (other lines stop there). The error names the cause in those
+  words, the worker is ended, and `engine.onDead` (set by `registry.getEngine`) drops the engine and puts the error
+  and the log in the model's status, so the next message loads it again and **Copy details** works on the model card
+  and under the answer (`err.reportRef` → session `errorRef` → `ui/model-report.js`). When the GPU was the cause and
+  the file fits the CPU limit, the manifest gets `gpuFailed: {why, v}`, later loads use the CPU and the model card
+  says "runs on the CPU" (`v` is `catalog.GPU_FIX`, bumped when an update changes the GPU path, so the GPU is tried
+  again then). The first fatal line is
+  kept (the GPU errors after it say "… is invalid due to a previous error"); llama.cpp's "timed out after 30000
+  ms" is reported with the time the app actually waited. While the GPU works for 15 s or more before the first word,
+  the answer's status line says "GPU working on it… N s" (`engine.onBusy`, from the `[aia] GPU still working` lines).
+- **A GPU error while loading** (llama.cpp runs the model once at the end of a load): the attempt is marked
+  `gpuFault` (whichever way wllama reported the abort) and the load goes on on the CPU when the file fits there,
+  instead of retrying the GPU with one thread. Each attempt only hears its own engine (`attemptNo`): one GPU error
+  aborts an engine several times, and the stopped engine's late messages used to stop the next attempt too.
 - **Where the weights go:** on the GPU they live in WebGPU buffers. Without a usable GPU device they all go on the
   CPU side, which WebAssembly caps at 4 GB, so files over ~3.2 GB never retry on the CPU.
 - **When iOS closes the app mid-load:** `registry.getEngine` keeps a marker in `localStorage` (`aia.loadingModel`)
@@ -192,8 +249,9 @@ cached at the current hash, so after an update it re-fetches just the changed fi
     "[aia] GPU adapter: none" / "… request failed: …" (that reason goes into the message);
   - reports keep the key lines (attempts, GPU, buffers, warnings) from before the last 120 lines, and the crash
     marker keeps them too ("Key engine lines:"): the last 25 lines alone were the tokenizer's.
-  - This test browser's Safari engine finds an adapter but never requests a device, so `tests/model-load.mjs`
-    covers the stop and the untraced retry there, but not a working GPU.
+  - This test browser's Safari engine finds an adapter but never requests a device (its software GPU has no
+    shader-f16), so `tests/model-load.mjs` covers the stop and the untraced retry there. Its sections 9e and 9f tell
+    the engine the GPU has f16 and turn the shaders to f32, so the GPU path loads and answers there too.
 - **A load that stops moving** (seen on the iPhone: 72% for minutes while a download ran): wllama reads the model on
   the page with `File.slice().arrayBuffer()` and hands the bytes to the engine, so a read that never answers, or an
   engine waiting on a GPU that is gone, freezes the load without an error. Now:
@@ -238,7 +296,7 @@ cached at the current hash, so after an update it re-fetches just the changed fi
   2 GB, as on the iPhone) and once as parts (it loads and answers).
 - **Safari's compat build** reserves shared WebAssembly memory with a 4 GB maximum. `patchCompat` rewrites the glue to
   fall back to 2 GB, then 1 GB, if that reservation fails.
-- **Copy details** (model card, after a failed or stopped load): `registry.loadReport` combines the model, what the
+- **Copy details** (model card, after a failed or stopped load, and under an answer that stopped the engine): `registry.loadReport` combines the model, what the
   browser offers (isolation, threads, JSPI, shared-memory limits, WebGPU adapter and limits) and the engine log. It is
   copied to the clipboard and saved to `/logs/model-load.txt`.
 - **Crash detection:** `registry.getEngine` writes a localStorage marker while loading. A marker found at startup

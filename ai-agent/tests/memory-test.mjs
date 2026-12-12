@@ -82,7 +82,7 @@ await test('the app rates models against the measured limit, and Studio → Memo
   const mm = await page.evaluate(async () => { const p = await import('./src/core/platform.js'); const m = p.modelMemory(); return { gb: m.gb, exact: m.measured?.exact }; });
   assert(mm.exact && Math.abs(mm.gb - Math.max(1.5, closedBytes / 1e9)) < 1e-9, JSON.stringify(mm));
   await page.locator('.subtab', { hasText: 'Memory' }).click();
-  await page.getByText('This device lets a web page use about').waitFor({ timeout: 10000 });
+  await page.getByText(/^This device lets a web page use about/).waitFor({ timeout: 10000 });
   assert(await page.getByText('Used for ratings').count() === 1, 'the run used is marked');
   const line = await page.evaluate(async () => (await import('./src/core/mem-test.js')).memTestSummary());
   assert(/^Memory test: about 0\.\d\d GB \(CPU test, the system closed the page/.test(line), line);
@@ -95,7 +95,7 @@ await test('a test ended while the app itself was reopened shows the result ther
   // The toast comes early in startup: it must still show (a store hook used to miss changes before it subscribed).
   await page.reload();
   await page.getByText('Memory test finished: this device lets a web page use about 5.17 GB').waitFor({ timeout: 15000 });
-  await page.getByText('This device lets a web page use about 5.17 GB').waitFor({ timeout: 10000 });
+  await page.getByText('This device lets a web page use about 5.17 GB', { exact: true }).waitFor({ timeout: 10000 });
 });
 
 await test('which result the budget uses', async () => {
@@ -120,7 +120,7 @@ await test('which result the budget uses', async () => {
   assert(r.ignored === null, 'stopped / interrupted / left runs say nothing: ' + r.ignored);
 });
 
-await test('on an iPhone the measurement replaces the 4 GB guess and what crashes had taught', async () => {
+await test('on an iPhone the measurement replaces the 3.4 GB guess and what crashes had taught', async () => {
   const r = await page.evaluate(async () => {
     const p = await import('./src/core/platform.js'), t = await import('./src/core/mem-test.js');
     localStorage.removeItem('aia.memTest');
@@ -134,7 +134,7 @@ await test('on an iPhone the measurement replaces the 4 GB guess and what crashe
     p.env.set({ ios: false });
     return { before, after, seen, crashAfter };
   });
-  assert(Math.abs(r.before - 4.0) < 1e-9, 'guess with an older crash: ' + r.before);
+  assert(Math.abs(r.before - 3.4) < 1e-9, 'guess with an older crash: ' + r.before);
   assert(Math.abs(r.after - 5.2) < 1e-9 && !('crash' in r.seen), 'measured, crash learning cleared: ' + JSON.stringify(r));
   assert(Math.abs(r.crashAfter - 4.85) < 1e-9, 'a crash after the test still lowers it: ' + r.crashAfter);
 });
@@ -155,6 +155,85 @@ await test('Studio → Memory can start a test (capped for tests), and clear res
   await page.locator('button.danger.solid', { hasText: 'Clear' }).click();
   await page.getByText('Not measured on this device yet').waitFor({ timeout: 10000 });
   await page.evaluate(() => localStorage.removeItem('aia.memTestMaxMB'));
+});
+
+await test('the GPU upload test fills GPU memory by uploads from shared engine memory', async () => {
+  await clear(page);
+  await page.goto(base + 'memory-test.html?run=upload&maxMB=192');
+  await page.getByText('without reaching its limit').waitFor({ timeout: 60000 });
+  const r = (await state(page)).runs[0];
+  assert(r.kind === 'upload' && r.end === 'limit' && r.bytes === 3 * MB64 && r.steps === 3, JSON.stringify({ ...r, device: undefined }));
+  assert(!r.note, 'uploaded from shared memory, as the engine does: ' + r.note);
+  assert(await page.getByText('GPU upload test,').count() === 1, 'the result names the test');
+});
+
+await test('the engine memory test grows a shared memory with a 4 GB maximum', async () => {
+  await page.goto(base + 'memory-test.html?run=wasm&maxMB=256');
+  await page.getByText('without reaching its limit').waitFor({ timeout: 60000 });
+  const r = (await state(page)).runs[0];
+  assert(r.kind === 'wasm' && r.end === 'limit' && r.bytes === 4 * MB64 && r.steps === 4, JSON.stringify({ ...r, device: undefined }));
+});
+
+await test('diagnostic results never change model ratings, and are named in results and load reports', async () => {
+  const out = await page.evaluate(async () => {
+    const mt = await import('./src/core/mem-test.js');
+    const run = (kind, end, gb, ago) => ({ id: kind + end, kind, end, bytes: gb * 1e9, steps: 1, started: Date.now() - ago, ended: Date.now() - ago });
+    localStorage.setItem('aia.memTest', JSON.stringify({ runs: [run('app', 'closed', 2.1, 1), run('upload', 'closed', 2.9, 2), run('wasm', 'closed', 3.3, 3), run('gpu', 'closed', 3.42, 4)] }));
+    const m = mt.measuredMemory();
+    return {
+      used: m.run.kind, gb: m.gb, summary: mt.memTestSummary(), line: mt.runLine(mt.memTests().runs[0]),
+      app: mt.finishedText(run('app', 'closed', 2.1, 0)), up: mt.finishedText(run('upload', 'closed', 2.9, 0)), gpu: mt.finishedText(run('gpu', 'closed', 3.42, 0)),
+    };
+  });
+  assert(out.used === 'gpu' && Math.abs(out.gb - 3.42) < 1e-9, 'ratings use the GPU test only: ' + JSON.stringify(out));
+  assert(out.summary.endsWith('; GPU test inside the app 2.10 GB, GPU upload test 2.90 GB, engine memory test 3.30 GB'), out.summary);
+  assert(/ · GPU test inside the app · 2\.10 GB · the system closed the page at its limit$/.test(out.line), out.line);
+  assert(/with the app open, there was room for about 2\.10 GB/.test(out.app), out.app);
+  assert(/the GPU upload test held about 2\.90 GB/.test(out.up), out.up);
+  assert(/lets a web page use about 3\.42 GB/.test(out.gpu), out.gpu);
+  await clear(page);
+});
+
+await test('"Inside the app" runs the GPU test in the app itself, shows progress, and can be stopped', async () => {
+  await page.evaluate(() => localStorage.setItem('aia.memTestMaxMB', '192'));
+  await page.goto(base + 'index.html#studio');
+  await page.waitForFunction(() => document.querySelector('.tabbar, .rail'), null, { timeout: 30000 });
+  await page.locator('.subtab', { hasText: 'Memory' }).click();
+  await page.getByRole('button', { name: 'Inside the app' }).click();
+  await page.getByText('Start the test').click();
+  await page.getByText('Memory test inside the app:').waitFor({ timeout: 60000 });
+  assert(/index\.html#studio/.test(page.url()), 'stayed in the app: ' + page.url());
+  let r = (await state(page)).runs[0];
+  assert(r.kind === 'app' && r.end === 'limit' && r.bytes === 3 * MB64, JSON.stringify({ ...r, device: undefined }));
+  assert(await page.getByText('GPU test inside the app · 0.20 GB').count() >= 1, 'listed with the results');
+  assert(await page.getByText('Not measured on this device yet').count() === 1, 'not used for ratings');
+  // Stop, with a pause between steps so it is still running when Stop is pressed.
+  await page.evaluate(() => { localStorage.setItem('aia.memTestMaxMB', '4096'); localStorage.setItem('aia.memTestPauseMs', '400'); });
+  await page.getByRole('button', { name: 'Inside the app' }).click();
+  await page.getByText('Start the test').click();
+  await page.locator('.mem-app-held').waitFor({ timeout: 10000 });
+  await page.waitForFunction(() => (JSON.parse(localStorage.getItem('aia.memTest') || '{}').cur?.steps || 0) >= 1, null, { timeout: 20000 });
+  await page.locator('.card button', { hasText: 'Stop' }).click();
+  await page.waitForFunction(() => { const s = JSON.parse(localStorage.getItem('aia.memTest') || '{}'); return !s.cur && s.runs?.[0]?.end === 'stopped'; }, null, { timeout: 20000 });
+  await page.getByText('you stopped it').first().waitFor({ timeout: 10000 });
+  r = (await state(page)).runs[0];
+  assert(r.kind === 'app' && r.end === 'stopped' && !(await state(page)).cur, JSON.stringify({ ...r, device: undefined }));
+  assert(await page.locator('.mem-app-held').count() === 0, 'the progress card is gone');
+  await page.evaluate(() => { localStorage.removeItem('aia.memTestMaxMB'); localStorage.removeItem('aia.memTestPauseMs'); localStorage.removeItem('aia.memTest'); });
+});
+
+await test('the GPU upload and engine memory buttons open the test page', async () => {
+  await page.evaluate(() => localStorage.setItem('aia.memTestMaxMB', '128'));
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector('.tabbar, .rail'), null, { timeout: 30000 });
+  await page.locator('.subtab', { hasText: 'Memory' }).click();
+  await page.getByRole('button', { name: 'Engine memory' }).click();
+  assert(await page.getByText("Test the engine's kind of memory?").count() === 1, 'its own title');
+  await page.getByText('Start the test').click();
+  await page.waitForURL(/memory-test\.html/, { timeout: 10000 });
+  await page.getByText('without reaching its limit').waitFor({ timeout: 60000 });
+  assert((await state(page)).runs[0].kind === 'wasm', 'an engine memory run');
+  await page.evaluate(() => { localStorage.removeItem('aia.memTestMaxMB'); localStorage.removeItem('aia.memTest'); });
 });
 
 await test('no page errors', async () => {
