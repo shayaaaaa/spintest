@@ -110,10 +110,11 @@ export class UI {
     // iOS gives no warning before closing an app or when the battery dies, so save whenever the game is hidden
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) return;
+      this.resetInput();
       this.g.bankProgress(true);
       if (this.g.state === 'playing') this.pause();
     });
-    window.addEventListener('pagehide', () => this.g.bankProgress(true));
+    window.addEventListener('pagehide', () => { this.resetInput(); this.g.bankProgress(true); });
     document.addEventListener('freeze', () => this.g.bankProgress(true));
     document.addEventListener('gesturestart', e => e.preventDefault());
     document.addEventListener('dblclick', e => e.preventDefault());
@@ -123,21 +124,26 @@ export class UI {
   bindControls() {
     const g = this.g;
     const touch = $('touch');
-    let lookId = null, lx = 0, ly = 0;
+    // Fingers on the aim area. The newest one aims, so a lift iOS never reports (a busy frame, a home-bar swipe,
+    // a notification pull-down) can't leave the aim area ignoring every touch: the next touch simply takes over.
+    const aimers = new Map();
+    let lookId = null;
     touch.addEventListener('contextmenu', e => e.preventDefault());
     const pts = new Map();
     let tap = null, pinch0 = 0;
     const spread = () => { const a = [...pts.values()]; return a.length < 2 ? 0 : Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y); };
     touch.addEventListener('pointerdown', e => {
       if (g.mode === 'horde') {
+        if (e.isPrimary) { pts.clear(); pinch0 = 0; }   // no other finger is down, so anything left over is stale
         pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
         try { touch.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
         if (pts.size === 1) tap = { moved: 0 }; else { tap = null; pinch0 = spread(); }
         return;
       }
       if (e.pointerType === 'mouse' && e.button === 2) { g.toggleScope(); return; }
-      if (lookId !== null) return;
-      lookId = e.pointerId; lx = e.clientX; ly = e.clientY;
+      if (e.isPrimary) aimers.clear();
+      aimers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      lookId = e.pointerId;
       try { touch.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
     });
     touch.addEventListener('pointermove', e => {
@@ -156,9 +162,10 @@ export class UI {
         }
         return;
       }
-      if (e.pointerId !== lookId) return;
-      g.look(e.clientX - lx, e.clientY - ly);
-      lx = e.clientX; ly = e.clientY;
+      const a = aimers.get(e.pointerId);
+      if (!a) return;
+      if (e.pointerId === lookId) g.look(e.clientX - a.x, e.clientY - a.y);
+      a.x = e.clientX; a.y = e.clientY;
     });
     const endLook = e => {
       if (pts.has(e.pointerId)) {
@@ -168,7 +175,9 @@ export class UI {
         if (pts.size === 0) tap = null;
         return;
       }
-      if (e.pointerId === lookId) lookId = null;
+      aimers.delete(e.pointerId);
+      // when the aiming finger lifts, a finger still resting on the aim area carries on aiming
+      if (e.pointerId === lookId) lookId = aimers.size ? [...aimers.keys()].pop() : null;
     };
     touch.addEventListener('pointerup', endLook);
     touch.addEventListener('pointercancel', endLook);
@@ -222,6 +231,14 @@ export class UI {
     track.addEventListener('pointerup', e => { if (e.pointerId === zoomId) zoomId = null; });
     track.addEventListener('pointercancel', () => { zoomId = null; });
 
+    // Forget every finger: called whenever the game is interrupted or a screen changes, since lifts can go unreported then.
+    this.resetInput = () => {
+      aimers.clear(); lookId = null;
+      pts.clear(); tap = null; pinch0 = 0;
+      fireId = null; this.fireHeld = false; fire.classList.remove('pressed');
+      zoomId = null;
+    };
+
     window.addEventListener('keydown', e => {
       if (e.repeat) return;
       const k = e.key.toLowerCase();
@@ -249,7 +266,7 @@ export class UI {
     this.keys = new Set();
     window.addEventListener('keydown', e => this.keys.add(e.key));
     window.addEventListener('keyup', e => this.keys.delete(e.key));
-    window.addEventListener('blur', () => this.keys.clear());
+    window.addEventListener('blur', () => { this.keys.clear(); this.resetInput(); });
   }
 
   pause() {
@@ -325,6 +342,7 @@ export class UI {
     if (this.screen === 'armory' && name !== 'armory') { this.g.gun.showcase = false; this.g.refreshLoadout(); }
     for (const id of ['menu', 'campaign', 'survival', 'armory', 'settings', 'pause', 'result', 'horde']) $(id).hidden = id !== name;
     this.screen = name;
+    this.resetInput?.();
     const horde = this.g && this.g.mode === 'horde';
     $('hud').hidden = name !== null || horde;
     $('hhud').hidden = !(name === null && horde);
