@@ -585,6 +585,93 @@ check('…the dead engine is let go, and the model is marked to run on the CPU',
 check('"Try again" loads it again on the CPU and gets an answer', !dead.error2 && dead.second >= 1 && dead.cpuLine && dead.onGpu2 === false, JSON.stringify({ e: dead.error2, n: dead.second, cpu: dead.cpuLine, gpu: dead.onGpu2 }));
 check('a GPU error while loading goes on on the CPU (not again on the GPU)', dead.load3?.cpu && dead.load3.attempts.length === 3 && /^--- attempt: GPU/.test(dead.load3.attempts[0]) && /^--- failed: .*while starting \(Device error! .*WGSL/.test(dead.load3.attempts[1]) && /^--- attempt: CPU/.test(dead.load3.attempts[2]), JSON.stringify(dead.load3));
 
+// 9g. Safari on iOS gets the GPU's work one batch at a time (GPU_ONE; WebKit bug 311598: its GPU queue can stop
+// answering with more than one command buffer in flight). Once the model has loaded, only one real command buffer
+// exists at a time, batches are cut smaller when asked (here 8 steps), and the answer is the same as without it.
+// Then Safari loses the GPU, which never answers again (as on the iPhone): the answer stops at once instead of
+// waiting GPU_WAIT_LIMIT, says so, and the model is marked to run on the CPU.
+const COUNT_GPU = `(()=>{if(typeof GPUQueue=="undefined")return;const G=globalThis,Q=GPUQueue.prototype,D=GPUDevice.prototype,B=GPUBuffer.prototype,s=Q.submit,o=Q.onSubmittedWorkDone,m=B.mapAsync,ce=D.createCommandEncoder;
+let n=0,enc=0;G.__t={max:0,subs:0,encMax:0};const never=new Promise(()=>{});
+D.createCommandEncoder=function(d){enc++;if(enc>G.__t.encMax)G.__t.encMax=enc;return ce.call(this,d)};
+Q.submit=function(c){n+=c.length;enc-=c.length;G.__t.subs+=c.length;if(n>G.__t.max)G.__t.max=n;const r=s.call(this,c);o.call(this).then(()=>{n-=c.length});return r};
+Q.onSubmittedWorkDone=function(){return G.__tHang?never:o.call(this)};B.mapAsync=function(){return G.__tHang?never:m.apply(this,arguments)};
+const rd=GPUAdapter.prototype.requestDevice;GPUAdapter.prototype.requestDevice=function(){return rd.apply(this,arguments).then(d=>{G.__tDev=d;return d})};
+addEventListener("message",e=>{const d=e.data;if(d&&d.__tLose){G.__tHang=1;G.__tDev.destroy()}
+if(d&&d.__tStats){msg({verb:"console.log",args:["[aia] GPU: test "+JSON.stringify({...G.__t,on:G.__aiaOneInfo?G.__aiaOneInfo.on():null})]});if(d.reset)G.__t={max:0,subs:0,encMax:0}}})})();\n`;
+// The counts come back through the engine's log (the worker posts them when asked).
+const gpuStats = (reset) => page.evaluate(async (reset) => {
+  const reg = await import('./src/models/registry.js');
+  const eng = await reg.getEngine(reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B').ref);
+  const n = eng.loadLog.length;
+  eng.w.proxy.worker.postMessage({ __tStats: 1, reset });
+  for (let i = 0; i < 50; i++) {
+    const l = eng.loadLog.slice(n).find(x => /\[aia\] GPU: test \{/.test(x));
+    if (l) return JSON.parse(l.replace(/^.*?\[aia\] GPU: test /, ''));
+    await new Promise(r => setTimeout(r, 100));
+  }
+  return null;
+}, reset);
+const oneLoad = (one) => page.evaluate(async ({ FAKE, one }) => {
+  const val = WebAssembly.validate; WebAssembly.validate = (b) => (b && b.length === 13 && b[11] === 4) ? false : val(b);
+  globalThis.__aiaRestoreValidate = val;
+  globalThis.__aiaCompatPrelude = FAKE + 'globalThis.__aiaOneMax=8;'; globalThis.__aiaOneSubmitTest = one;
+  const reg = await import('./src/models/registry.js');
+  const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B');
+  reg.allowLoadAfterCrash(m.ref); m.gpu = true;
+  try { await reg.unloadLocal(); } catch {}
+  const eng = await reg.getEngine(m.ref);
+  return { onGpu: eng.onGpu, attempt: eng.loadLog.filter(l => /^--- attempt/.test(l)).at(-1) };
+}, { FAKE: FAKE_F16 + COUNT_GPU, one });
+const oneAsk = () => page.evaluate(async () => {
+  const reg = await import('./src/models/registry.js');
+  const eng = await reg.getEngine(reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B').ref);
+  try { return { text: await eng.complete({ prompt: 'The capital of France is', maxTokens: 2, temperature: 0 }), log: eng.loadLog.filter(l => /\[aia\] GPU(:| batch| work)/.test(l)) }; }
+  catch (e) { return { err: e.message }; }
+});
+const one = {};
+try {
+  one.plain = await oneLoad(false);
+  one.plainAsk = await oneAsk();
+  one.plainStats = await gpuStats(false);
+  one.load = await oneLoad(true);
+  await new Promise(r => setTimeout(r, 300));
+  one.loadStats = await gpuStats(true);
+  one.ask = await oneAsk();
+  one.stats = await gpuStats(false);
+  one.lost = await page.evaluate(async () => {
+    const reg = await import('./src/models/registry.js');
+    const vfs = await import('./src/core/vfs.js');
+    const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B');
+    const eng = await reg.getEngine(m.ref);
+    eng.w.proxy.worker.postMessage({ __tLose: 1 });
+    await new Promise(r => setTimeout(r, 200));
+    const t0 = Date.now(), out = {};
+    try { await reg.chat(m.ref, { messages: [{ role: 'user', content: 'Hi' }], maxTokens: 1, temperature: 0, thinking: 'off' }); out.answered = true; }
+    catch (e) { out.err = e.message; out.log = (e.log || []).filter(l => /\[aia\] GPU (device )?lost|stopped while answering/.test(l)); }
+    out.s = (Date.now() - t0) / 1000;
+    out.status = reg.modelsStore.get().status?.state; out.loaded = reg.modelsStore.get().loaded;
+    out.flag = (await vfs.readJSON(m.dir + '/manifest.json', {})).gpuFailed || null;
+    return out;
+  });
+} finally {
+  await page.evaluate(async () => {
+    const reg = await import('./src/models/registry.js');
+    const vfs = await import('./src/core/vfs.js');
+    const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B');
+    try { await reg.unloadLocal(); } catch {}
+    const man = await vfs.readJSON(m.dir + '/manifest.json', {}); delete man.gpuFailed; await vfs.writeJSON(m.dir + '/manifest.json', man);
+    if (globalThis.__aiaRestoreValidate) WebAssembly.validate = globalThis.__aiaRestoreValidate;
+    delete globalThis.__aiaRestoreValidate; delete globalThis.__aiaCompatPrelude; delete globalThis.__aiaOneSubmitTest;
+    m.gpu = false; localStorage.removeItem('aia.wllama.hints');
+    await reg.refreshModels();
+  });
+}
+check('without it, llama.cpp has several batches in flight at once on the GPU', one.plain?.onGpu && one.plainStats?.max > 1 && !/one GPU batch/.test(one.plain.attempt), JSON.stringify({ p: one.plain, s: one.plainStats }));
+check('Safari on iOS: the load runs as before, then the GPU gets one batch at a time', one.load?.onGpu && /, one GPU batch at a time ---$/.test(one.load.attempt) && one.loadStats?.on === true && one.ask?.log?.some(l => /\[aia\] GPU: one batch at a time, up to 8 steps each$/.test(l)), JSON.stringify({ l: one.load, s: one.loadStats, log: one.ask?.log }));
+check('…only one real command buffer exists at a time, and the answer is the same', one.stats?.subs > 10 && one.stats.max === 1 && one.stats.encMax === 1 && one.ask.text === one.plainAsk?.text && typeof one.ask.text === 'string' && one.ask.text.length > 0 && one.ask.log.some(l => /GPU work took .*, \d+ batches done, 0 waiting/.test(l)), JSON.stringify({ s: one.stats, a: one.ask?.text, b: one.plainAsk?.text }));
+check('Safari losing the GPU stops the answer at once, and says so', one.lost?.err && one.lost.s < 60 && /Safari stopped the phone's GPU \(device lost: destroyed/.test(one.lost.err) && /on the CPU this time/.test(one.lost.err) && one.lost.log.some(l => /\[aia\] GPU lost while the engine waited for it: destroyed/.test(l)), JSON.stringify(one.lost));
+check('…the engine is let go, and the model is marked to run on the CPU', one.lost && !one.lost.loaded && one.lost.status === 'error' && /^device lost: destroyed/.test(one.lost.flag?.why || '') && one.lost.flag?.v === 2, JSON.stringify(one.lost));
+
 // 11. Engine updates reach phones that already cached the engine. A phone had the old (unpatched) vendor/wllama.mjs
 // in its engine cache, which was never refreshed. After an update, stale engine files are dropped and fetched anew.
 const cache = await page.evaluate(async () => {

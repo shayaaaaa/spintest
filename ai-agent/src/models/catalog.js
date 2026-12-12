@@ -80,7 +80,7 @@ const tableBytes = (file) => { const q = quantOf(file)?.name || ''; return /F32/
 export const TABLE_SHARE_MIN = 256e6;
 // Bumped when an update changes Safari's GPU path in llama.cpp: a model the GPU failed while answering (gpuFailed in
 // its manifest, WllamaEngine.answerFailure) runs on the CPU until then, and tries the GPU again after.
-export const GPU_FIX = 1;
+export const GPU_FIX = 2; // 2: one GPU batch at a time on iOS (wllama.js GPU_ONE)
 export const gpuFailedNow = (m) => m?.gpuFailed?.v === GPU_FIX;
 export const sharesTableHere = () => !!(env.get().ios || globalThis.__aiaShareTable);
 const tensorFacts = (sizeGB, mem, file) => ({

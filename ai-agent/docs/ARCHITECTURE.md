@@ -197,6 +197,30 @@ cached at the current hash, so after an update it re-fetches just the changed fi
   first answer (the agent's prompt, with its tools, is read in 512-token batches, and Safari compiles each GPU
   program on first use). In Chromium's software GPU every token takes 35 s of GPU work, so tests could never get an
   answer on the GPU path before.
+  A wait also ends as soon as Safari loses the device (`__aiaLost`, from `device.lost`; `[aia] GPU lost while the
+  engine waited for it: …`): on the iPhone the device was lost ("destroyed") at the first wait of an answer and the
+  engine then waited the full 5 minutes for a GPU that never answered (Safari also stopped offering an adapter until
+  the app was opened again). The answer's error then says "Safari stopped the phone's GPU (device lost: …)".
+- **One GPU batch at a time** (Safari on iOS, `GPU_ONE`, `oneSubmit`): [WebKit bug
+  311598](https://bugs.webkit.org/show_bug.cgi?id=311598), filed by ggml-webgpu's author: on iOS Safari the queue
+  can stop answering with more than one command buffer in flight; WebKit suggested one command buffer, or a few ms
+  of work in each. This llama.cpp build submits all of a graph's batches (64 GPU programs each) without waiting
+  (`max_inflight_batches = UINT32_MAX`). The app can't change that without a new engine build, so the worker does it:
+  `createCommandEncoder` returns a recorder (the compat build only uses `beginComputePass`, `setPipeline`,
+  `setBindGroup`, `dispatchWorkgroups`, `end`, `copyBufferToBuffer` and `finish`); `submit` queues the recording; each
+  is replayed into a real encoder and submitted once `onSubmittedWorkDone` says the one before is done, so one real
+  command buffer exists at a time. `writeBuffer` (data copied: the engine reuses its memory), `destroy`,
+  `mapAsync` and the engine's own `onSubmittedWorkDone` wait their turn behind the queued batches. A batch that
+  takes 1 s or more is cut in two from then on (down to 8 programs; the cut pass gets the same pipeline and bind
+  groups again), one under 50 ms doubles back up to 64. It starts after the load (`{__aiaOne:1}` posted to the
+  worker), so loads run as before; the attempt line says ", one GPU batch at a time", the log says
+  "[aia] GPU: one batch at a time…", any batch of 2 s or more ("[aia] GPU batch took N s (K steps)"), and how many
+  batches each long wait took. Measured in Chromium (software GPU, Qwen3 0.6B, 8-program batches): the same greedy
+  text as without it, 74 batches per token, 6% slower. `catalog.GPU_FIX` is 2 for this, so models that were moved to
+  the CPU by a GPU failure try the GPU again.
+- **Answer speed in the report:** each answer adds `--- answer on the GPU: N prompt tokens read in X s, M written in
+  Y s (Z a second) ---` to the model's log (from llama.cpp's `timings` in the last chunk), so **Copy details** after
+  a slow answer says whether reading the prompt or writing the answer took the time.
 - **An answer that stops the engine** (`WllamaEngine.guard` around `chat`, `complete` and `embed`, `answerFailure`):
   llama.cpp's last word comes as plain output before the abort ("…/ggml-webgpu.cpp:4636: ggml_webgpu: Device error!
   Reason: 2, Message: Error while parsing WGSL…"); the sink keeps it as `engine.fatal` and keeps such lines, the
