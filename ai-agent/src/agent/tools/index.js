@@ -93,7 +93,8 @@ export async function toolsFor(session) {
   const names = new Set();
   all = all.filter(t => !names.has(t.name) && names.add(t.name));
   if (session.mode !== 'plan') all = all.filter(t => !t.planOnly);
-  if (session.allowedTools) all = all.filter(t => session.allowedTools.includes(t.name) || (t.name === 'TodoWrite'));
+  // (The Chat tab doesn't keep a to-do list: one tool less to read for every first message.)
+  if (session.allowedTools) all = all.filter(t => session.allowedTools.includes(t.name) || (t.name === 'TodoWrite' && session.kind !== 'chat'));
   if (session.depth > 0) all = all.filter(t => t.name !== 'Task' && t.name !== 'AskUser');
   if (session.toolProfile() === 'core') {
     all = all.filter(t => CORE_NAMES.includes(t.name) || (t.custom && t.local) || t.alwaysOn || (session.allowedTools && session.allowedTools.includes(t.name)))

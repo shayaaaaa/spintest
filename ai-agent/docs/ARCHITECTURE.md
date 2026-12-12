@@ -85,6 +85,17 @@ All engines implement `src/models/llm.js` `chat({messages, tools, signal, onToke
 `{text, toolCalls, usage, stop}`. Local tool calling uses Hermes/Qwen `<tool_call>{json}</tool_call>` prompting with a
 tolerant parser; cloud uses native tool APIs.
 
+**Prompts for local models** (`agent/context.js` `buildSystemPrompt`, `compact` = local): llama.cpp keeps what it
+has read and, for the next message, only reads from the first token that differs (for Qwen3.5-style models, from a
+context checkpoint near the end of the previous prompt). An iPhone's GPU reads about 45 tokens a second (Qwen3.5 2B),
+so the prompt's start must not change between messages: the date is given without the time of day (it changed every
+minute), and the agent's folder listing is the one from when the session started in that folder (`session._snap`).
+Measured in Chromium (Qwen3.5 2B, CPU): a Chat message a minute after the first read 1408 tokens before, 22 after.
+The **Chat tab** (`kind: 'chat'`) gets a short prompt (identity, date and network, user memory, chat mode) and no
+TodoWrite: its tools are Recall and Memory (plus web search with DeepSearch), so the agent's sections on files,
+skills and coding only slowed every first message (1390 → 685 tokens). The agent on a local model already uses the
+`core` tool profile (15 tools with short descriptions). `tests/agent.mjs` checks both.
+
 ### Downloads (`src/models/downloader.js`)
 
 - Models download one after another (the first one is usable sooner, and they share the same link). Inside a model,

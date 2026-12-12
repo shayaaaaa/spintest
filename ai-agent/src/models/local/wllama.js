@@ -135,13 +135,13 @@ return Promise.race(ps).finally(()=>{clearTimeout(to);clearInterval(iv);const s=
 //   Splitting a compute pass keeps its meaning: the next pass gets the same program and bindings, and passes run in
 //   order. "[aia] GPU batch took N s" for any batch of 2 s or more.
 // It starts when the app sends {__aiaOne:1} after the model has loaded (or with __aiaOneNow: tests), so loads run
-// as before.
+// as before. The message stops there: wllama's own handler (added after this) would log "callbackId is required".
 export const GPU_ONE = `(()=>{try{if(typeof GPUDevice=="undefined"||GPUDevice.prototype.__aiaOne)return;GPUDevice.prototype.__aiaOne=1;
 const G=globalThis,D=GPUDevice.prototype,Q=GPUQueue.prototype,B=GPUBuffer.prototype,say=t=>{try{if(typeof msg=="function")return msg({verb:"console.log",args:[t]})}catch(e){}console.log(t)};
 const cce=D.createCommandEncoder,sub=Q.submit,wb=Q.writeBuffer,owd=Q.onSubmittedWorkDone,ma=B.mapAsync,de=B.destroy,MAX=G.__aiaOneMax||64;
 let on=!!G.__aiaOneNow,busy=0,fifo=[],waiters=[],done=0,K=MAX;
 const start=()=>{if(on)return;on=true;say("[aia] GPU: one batch at a time, up to "+K+" steps each")};if(on)setTimeout(()=>say("[aia] GPU: one batch at a time, up to "+K+" steps each"),0);
-addEventListener("message",e=>{if(e.data&&e.data.__aiaOne)start()});
+addEventListener("message",e=>{if(e.data&&e.data.__aiaOne){e.stopImmediatePropagation();start()}});
 function Enc(dev,d){this.dev=dev;this.d=d;this.r=[]}
 Enc.prototype.beginComputePass=function(d){const r=this.r;r.push([0,d]);return{setPipeline:p=>{r.push([1,p])},
 setBindGroup:(i,g,o,s,n)=>{r.push([2,i,g,o==null?null:Array.from(ArrayBuffer.isView(o)?o.subarray(s||0,(s||0)+(n==null?o.length-(s||0):n)):o)])},
@@ -463,7 +463,7 @@ export class WllamaEngine {
       // Safari lost the GPU (on the iPhone it also stopped offering one until the app was opened again).
       const lost = /^\[aia\] GPU (?:device lost|lost while the engine waited for it): (.*)$/.exec(line);
       if (lost) this.gpuLost ||= lost[1].trim();
-      if (finished && lvl !== 'warn' && lvl !== 'error' && !AFTER_LOAD_LINE.test(line)) return;
+      if (finished && lvl !== 'warn' && lvl !== 'error' && !AFTER_LOAD_LINE.test(line) && !globalThis.__aiaAllLines) return; // (__aiaAllLines: tests)
       const entry = `${((Date.now() - t0) / 1000).toFixed(1)}s [${lvl}] ${line.slice(0, 300)}`;
       log.push(entry); cur.push(entry);
       // Keep the start (how the engine started) and the most recent lines.

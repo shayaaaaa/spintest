@@ -93,6 +93,9 @@ and cuts the batches smaller if one keeps the GPU busy for a second or more. If 
 answer stops at once (instead of after 5 minutes) and says so. While a model is loaded, **Copy details** on its card
 in Studio → Models gives its log so far: how it loaded, whether it runs on the GPU or the CPU, and how long each
 answer took to read the prompt and to write the reply.
+On a local model, only the first message reads the whole prompt: the prompt's start stays the same from message to
+message (no time of day, the folder listing from the start of the session), so later messages only read what is new.
+The Chat tab's prompt is half the size it was.
 
 Everything is stored on the phone in the app's private storage (OPFS) under the **Hub** folder. Back it up from
 Settings → Storage & offline → Export Hub (a .zip without API keys) and restore it with Import.
@@ -177,7 +180,7 @@ suites; `--all` adds the slow ones that download real models (about an hour on a
 | `downloads.mjs` | big files over 4 connections, resume after the app is killed, servers without Range, cancel |
 | `memory-test.mjs` | memory test: GPU, CPU, GPU upload and engine memory runs, the test inside the app, Stop, a run the system ends (renderer crashed mid-test), the result in model ratings and Studio → Memory |
 | `big-model.mjs` | a real 2.9 GB GGUF on Safari's 32-bit engine: fails read whole past 2 GB, loads read as parts |
-| `agent.mjs` | agent loop with a real local model, permission prompts |
+| `agent.mjs` | agent loop with a real local model, permission prompts, a local model's prompt start staying the same between messages, the short Chat prompt |
 | `forge-kernels.mjs` | every WebGPU kernel against a JS reference |
 | `forge-model.mjs` | Llama/Qwen2/Qwen3 forward, KV cache and gradients (finite differences), LoRA, QLoRA |
 | `forge-train.mjs` | real SmolLM2-135M: LoRA SFT, exports (adapter, merged, GGUF) loaded back in Forge and llama.cpp; DPO; GRPO; from scratch |

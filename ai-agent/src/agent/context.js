@@ -11,27 +11,48 @@ async function projectSnapshot(cwd, max = 40) {
   } catch { return '(folder not found)'; }
 }
 
+// On a local model (compact), the prompt's start stays the same from one message to the next: llama.cpp then reuses
+// what it has already read and only reads what is new. On an iPhone it reads about 45 tokens a second, so a prompt
+// that changed every minute (the time of day) or whenever a file changed (the folder listing) was read again in full
+// for every message and every agent step. So: the date without the time, and the folder listing as it was when the
+// session started in that folder.
+// The Chat tab gets a short prompt: it has no file, skill or coding tools, so the agent's sections for those only made
+// every first message slower.
 export async function buildSystemPrompt(session, { compact = false } = {}) {
   const cwd = session.cwd;
   const now = new Date();
   const online = navigator.onLine;
-  const [memory, proj, skills, agents, snap] = await Promise.all([
-    vfs.readText('/memory/MEMORY.md').catch(() => ''),
+  const chat = session.kind === 'chat';
+  const date = compact ? now.toLocaleDateString(undefined, { dateStyle: 'full' }) : now.toLocaleString(undefined, { dateStyle: 'full', timeStyle: 'short' });
+  const memory = await vfs.readText('/memory/MEMORY.md').catch(() => '');
+  if (chat) {
+    const parts = [`You are Ai Agent, an AI assistant that runs on the user's phone (an iPhone Duo foldable).`,
+      `# Environment\n- Date: ${date}\n- Network: ${online ? 'online' : 'OFFLINE (web tools will fail; answer from your own knowledge)'}`];
+    if (memory.trim()) parts.push(`# User memory (from ~/memory/MEMORY.md, always loaded)\n${truncate(memory.trim(), compact ? 2500 : 8000)}`);
+    if (session.extraSystem) parts.push(session.extraSystem);
+    return parts.join('\n\n');
+  }
+  const snapshot = async () => {
+    if (!compact) return projectSnapshot(cwd, 60);
+    if (session._snap?.cwd !== cwd) session._snap = { cwd, text: await projectSnapshot(cwd, 25) };
+    return session._snap.text;
+  };
+  const [proj, skills, agents, snap] = await Promise.all([
     projectMemory(cwd),
     loadMarkdownItems('skills', cwd),
     loadMarkdownItems('agents', cwd),
-    projectSnapshot(cwd, compact ? 25 : 60),
+    snapshot(),
   ]);
   const parts = [];
   parts.push(`You are Ai Agent, an autonomous AI agent that runs on the user's phone (an iPhone Duo foldable) inside a sandboxed workspace called the Hub. You help with software engineering, research, writing, files and documents, data analysis, and training AI models on the device. You work by calling tools, then reporting back concisely.`);
   parts.push(`# Environment
 - Working directory: ${cwd}${projectRoot(cwd) ? ` (project "${projectRoot(cwd).split('/').pop()}")` : ''}
 - Hub root is "/" (also "~"): /workspace (projects), /memory, /skills, /tools, /agents, /knowledge, /datasets, /models, /training, /settings
-- Date: ${now.toLocaleString(undefined, { dateStyle: 'full', timeStyle: 'short' })}
+- Date: ${date}
 - Network: ${online ? 'online' : 'OFFLINE (web tools will fail; work with local files and your own knowledge)'}
 - Permission mode: ${session.mode}
 - Shell: jsh (POSIX-like, runs in the browser). Python 3.13 via the Python tool. No npm/pip from PyPI; use plain ES modules and the bundled Python packages.
-Top level of the working directory:
+Top level of the working directory${compact ? ' (when this session started; use LS for the current state)' : ''}:
 ${snap}`);
   if (compact) parts.push(`# How to work
 - Be concise. Act with tools instead of describing what you would do.

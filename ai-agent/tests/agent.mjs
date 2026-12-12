@@ -55,6 +55,33 @@ await test('download model and run agent in auto mode (Write tool)', async () =>
   assert(r.saved, 'session saved to Hub/chats');
 });
 
+// On a local model the prompt's start must stay the same from one message to the next (llama.cpp then only reads
+// what is new; an iPhone reads about 45 tokens a second): no time of day, and the folder listing from the start of
+// the session. The Chat tab's prompt leaves out the agent's file, skill and coding sections and the to-do tool.
+await test('local model: the prompt start stays the same, and Chat\'s prompt is short', async () => {
+  const r = await page.evaluate(async () => {
+    const { Session } = await import('./src/agent/session.js');
+    const { buildSystemPrompt } = await import('./src/agent/context.js');
+    const { toolsFor } = await import('./src/agent/tools/index.js');
+    const vfs = await import('./src/core/vfs.js');
+    const ref = 'local:llm/Qwen3-0.6B-Q4_K_M';
+    const a = new Session({ kind: 'agent', model: ref });
+    const p1 = await buildSystemPrompt(a, { compact: a.isLocal() });
+    const Real = Date;
+    globalThis.Date = class extends Real { constructor(...x) { if (x.length) super(...x); else super(Real.now() + 3 * 60e3); } static now() { return Real.now() + 3 * 60e3; } };
+    let p2;
+    try { await vfs.write(a.cwd + '/later-file.txt', new TextEncoder().encode('x')); p2 = await buildSystemPrompt(a, { compact: a.isLocal() }); }
+    finally { globalThis.Date = Real; await vfs.rm(a.cwd + '/later-file.txt').catch(() => {}); }
+    const c = new Session({ kind: 'chat', model: ref, allowedTools: ['Recall', 'Memory'], extraSystem: '# Chat mode\nTest.' });
+    const cp = await buildSystemPrompt(c, { compact: c.isLocal() });
+    return { local: a.isLocal(), same: p1 === p2, hasDate: /- Date: \w+day, /.test(p1), noTime: !/\d{1,2}:\d{2}/.test(p1.match(/- Date: .*/)?.[0] || ':'), listing: /Top level of the working directory \(when this session started/.test(p1),
+      chatLen: cp.length, agentLen: p1.length, chatParts: cp.split(/\n\n(?=# )/).map(x => x.split('\n')[0]), chatTools: (await toolsFor(c)).map(t => t.name) };
+  });
+  assert(r.local && r.same && r.hasDate && r.noTime && r.listing, 'agent prompt start is the same minutes later and after a new file: ' + JSON.stringify(r));
+  assert(JSON.stringify(r.chatParts.slice(1)) === JSON.stringify(['# Environment', '# User memory (from ~/memory/MEMORY.md, always loaded)', '# Chat mode']) && r.chatLen < r.agentLen, 'chat prompt is short: ' + JSON.stringify(r));
+  assert(JSON.stringify(r.chatTools.sort()) === JSON.stringify(['Memory', 'Recall']), 'chat tools: ' + JSON.stringify(r.chatTools));
+});
+
 await test('permission prompt in ask mode', async () => {
   await page.evaluate(async () => { const { current } = await import('./src/agent/manager.js'); current.get().agent.setMode('ask'); });
   const ta = page.locator('.composer textarea');
