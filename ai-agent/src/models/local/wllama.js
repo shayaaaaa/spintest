@@ -4,7 +4,7 @@ import * as vfs from '../../core/vfs.js';
 import { StreamSplitter } from './toolcall.js';
 import { blocks, toolResultText, base64ToBytes } from '../content.js';
 import { fmtBytes } from '../../core/util.js';
-import { suggestSmaller } from '../catalog.js';
+import { suggestSmaller, tableCap, sharesTableHere } from '../catalog.js';
 import { modelMemoryGB } from '../../core/platform.js';
 
 let mod = null, compatRaw = null;
@@ -15,7 +15,7 @@ const vendorUrl = (p) => new URL('../../../vendor/' + p, import.meta.url).href;
 // wllama resolves loadModel() even when llama.cpp reports "failed to load model". onCrash(message) fires when the
 // engine's worker itself fails (wllama only logs that, and the load would otherwise wait forever).
 // trace: prefix the Safari engine with GPU_TRACE (off after a load where the engine got no GPU with it on).
-export async function createWllama(logSink, { onCrash, trace = true } = {}) {
+export async function createWllama(logSink, { onCrash, trace = true, bindCap = 0 } = {}) {
   const { Wllama } = await load();
   const text = (x) => typeof x === 'string' ? x
     : x && typeof x === 'object' && 'message' in x ? `${x.message || 'worker error'}${x.filename ? ` (${String(x.filename).split('/').pop()}:${x.lineno})` : ''}`
@@ -30,7 +30,7 @@ export async function createWllama(logSink, { onCrash, trace = true } = {}) {
   const w = new Wllama({ default: vendorUrl('wllama/wllama.wasm') }, { suppressNativeLog: !logSink, allowOffline: true, ...(logger ? { logger } : {}) });
   try {
     compatRaw ||= await (await fetch(vendorUrl('wllama/compat/wllama.js'))).text();
-    w.setCompat({ wasm: vendorUrl('wllama/compat/wllama.wasm'), worker: { code: (globalThis.__aiaCompatPrelude || '') + patchCompat(compatRaw, { trace }) } }); // prelude: tests only
+    w.setCompat({ wasm: vendorUrl('wllama/compat/wllama.wasm'), worker: { code: (globalThis.__aiaCompatPrelude || '') + patchCompat(compatRaw, { trace, bindCap }) } }); // prelude: tests only
   } catch (e) { console.warn('wllama compat assets unavailable', e); }
   return w;
 }
@@ -61,25 +61,48 @@ const rd=GPUAdapter.prototype.requestDevice;GPUAdapter.prototype.requestDevice=f
 const READ_FROM = 'await _wllama_js_file_read(UTF8ToString(Number(path_ptr)),Number(offset),Number(req_size),Number(out_ptr))';
 // Reads go through LOAD_HELPERS' __aiaRead (in pieces, after the GPU has taken earlier uploads).
 const READ_TO = 'await __aiaRead(UTF8ToString(Number(path_ptr)>>>0),Number(offset)>>>0,Number(req_size)>>>0,Number(out_ptr)>>>0)';
-// Safari's engine loads a model with as little temporary memory as it can: iOS counts everything a page holds,
-// GPU memory included, against one limit (3.4 GB on an iPhone Duo), and a load used to be closed by copies that
-// only existed for a moment.
+// Safari's engine loads a model with as little memory as it can: iOS counts everything a page holds, GPU memory
+// included, against one limit (3.42 GB on an iPhone Duo), and a load used to be closed by copies that only existed
+// for a moment, or that nothing needed.
 // - llama.cpp asks for each tensor in one read, and wllama passes each read as one buffer. The vocabulary table is
 //   0.4-1 GB, so reading it took that much again. Reads go in 16 MB pieces instead.
+// - Each piece arrives in a new buffer, which Safari's garbage collector frees only later: a load had read 1.8 GB
+//   when iOS closed it with about 1 GB it couldn't account for. Each buffer is released (transfer(0)) right after
+//   wllama has copied it into the engine's memory (a timer: that copy runs in the same task as the message).
 // - Safari copies the data of every GPU upload (writeBuffer) for its GPU process and frees the copy once that has
 //   used it. Uploads are split into 32 MB pieces, and before reading on, the engine waits for the GPU to take what
 //   was uploaded (once more than 64 MB waits), so the copies can't pile up while the file is read.
+// - The vocabulary table: llama.cpp keeps the input layer's table in CPU memory, and a model with tied embeddings
+//   uses the same table as its output layer, which it gives the GPU its own copy of (read through a buffer as big
+//   as the table). With __aiaBindCap set (TABLE_SHARE), the GPU says it can't bind a tensor as big as that table,
+//   so llama.cpp keeps the output layer in CPU memory, where it reuses the input layer's table: one copy instead of
+//   three (0.8 GB less for Qwen3.5 2B). The layers' tensors are far smaller and stay on the GPU.
+// - "[aia] engine memory …" lines say how far the engine's own memory has grown.
 export const LOAD_HELPERS = `var __aiaRead=(()=>{const G=globalThis;
+const say=t=>{try{if(typeof msg=="function")return msg({verb:"console.log",args:[t]})}catch(e){}console.log(t)};
 try{if(typeof GPUQueue!="undefined"&&!GPUQueue.prototype.__aiaSplit){GPUQueue.prototype.__aiaSplit=1;const wb=GPUQueue.prototype.writeBuffer,CH=33554432;
 GPUQueue.prototype.writeBuffer=function(b,o,data,dOff,size){const ta=ArrayBuffer.isView(data)&&data.BYTES_PER_ELEMENT,bpe=ta||1,off=dOff||0,n=size!=null?size:(ta?data.length:data.byteLength)-off;
 G.__aiaUpQueue=this;G.__aiaUpPending=(G.__aiaUpPending||0)+n*bpe;if(n*bpe<=CH)return wb.apply(this,arguments);
 const step=CH/bpe;for(let i=0;i<n;i+=step)wb.call(this,b,o+i*bpe,data,off+i,Math.min(step,n-i))}}}catch(e){}
+try{if(typeof GPUAdapter!="undefined"&&!GPUAdapter.prototype.__aiaCap){GPUAdapter.prototype.__aiaCap=1;const ld=Object.getOwnPropertyDescriptor(GPUAdapter.prototype,"limits");
+if(ld&&ld.get)Object.defineProperty(GPUAdapter.prototype,"limits",{configurable:true,enumerable:true,get(){const l=ld.get.call(this),cap=G.__aiaBindCap;
+if(!cap||!(l.maxStorageBufferBindingSize>cap))return l;if(!G.__aiaCapSaid){G.__aiaCapSaid=1;say("[aia] GPU tensor limit "+Math.round(cap/1e6)+" MB (of "+Math.round(l.maxStorageBufferBindingSize/1e6)+"): the vocabulary table stays in CPU memory, one copy for input and output")}
+return new Proxy(l,{get:(t,k)=>k==="maxStorageBufferBindingSize"?cap:t[k]})}})}}catch(e){}
+try{addEventListener("message",e=>{const d=e.data,b=d&&d.verb==="fs.read_res"&&d.args&&d.args[0];if(b&&b.transfer)setTimeout(()=>{try{if(b.byteLength)b.transfer(0)}catch(e){}},0)})}catch(e){}
 return async(path,offset,size,ptr)=>{let done=0;while(done<size){const q=G.__aiaUpQueue;
 if(q&&G.__aiaUpPending>67108864){G.__aiaUpPending=0;try{await Promise.race([q.onSubmittedWorkDone(),new Promise(r=>setTimeout(r,10000))])}catch(e){}}
 const n=Math.min(16777216,size-done),got=Number(await _wllama_js_file_read(path,offset+done,n,ptr+done));done+=got;if(got<n)break}
 return typeof toSizeT=="function"?toSizeT(done):done}})();
+var __aiaGrew=(()=>{let said=0;return()=>{try{const n=wasmMemory.buffer.byteLength;if(n-said<67108864)return;said=n;const t="[aia] engine memory "+Math.round(n/1e6)+" MB";
+if(typeof msg=="function")msg({verb:"console.log",args:[t]});else console.log(t)}catch(e){}}})();
 `;
-export function patchCompat(code, { trace = true } = {}) { return (trace ? GPU_TRACE : '') + LOAD_HELPERS + code.replace(MEM_FROM, MEM_TO).replace(READ_FROM, READ_TO); }
+const GROW_FROM = 'wasmMemory.grow(pages);updateMemoryViews();return 1';
+const GROW_TO = 'wasmMemory.grow(pages);updateMemoryViews();__aiaGrew();return 1';
+// bindCap: the GPU tensor limit for TABLE_SHARE (0: the GPU's own).
+export function patchCompat(code, { trace = true, bindCap = 0 } = {}) {
+  return (bindCap ? `globalThis.__aiaBindCap=${Math.floor(bindCap)};\n` : '') + (trace ? GPU_TRACE : '') + LOAD_HELPERS
+    + code.replace(MEM_FROM, MEM_TO).replace(READ_FROM, READ_TO).replace(GROW_FROM, GROW_TO);
+}
 
 // What this browser offers the engine; included in the "Copy details" report.
 export async function engineReport() {
@@ -355,6 +378,22 @@ export class WllamaEngine {
       if (this.partsNote && !log.includes(this.partsNote)) log.push(this.partsNote);
     };
     await pickFiles();
+    // Safari's engine on an iPhone or iPad: keep the output layer in CPU memory, sharing the vocabulary table
+    // (LOAD_HELPERS, catalog.tableCap). Its size comes from the file's header, kept in the manifest.
+    let bindCap = 0;
+    if (gpuOk && usesCompatBuild() && sharesTableHere()) {
+      try {
+        let mem = this.m.gguf.mem;
+        if (mem?.outB == null) {
+          const { ggufMemInfo } = await import('./gguf-info.js');
+          mem = await ggufMemInfo(await Promise.all(this.m.gguf.files.map(f => vfs.getFile(`${dir}/${f}`))));
+          const man = await vfs.readJSON(`${dir}/manifest.json`, {});
+          if (man.gguf) await vfs.writeJSON(`${dir}/manifest.json`, { ...man, gguf: { ...man.gguf, mem } });
+          this.m.gguf.mem = mem;
+        }
+        bindCap = tableCap(bytes / 1e9, mem);
+      } catch (e) { log.push(`[aia] couldn't read the model's tensor sizes (${e.message}); the GPU keeps its own vocabulary table`); }
+    }
     const attempt = async (gpuLayers, threads, withTrace = true) => {
       read = 0; ends = new Map(); stage = null; cur = []; devices.clear(); gpuReserved = 0; buffersListed = false; readAtReserve = 0;
       lastData = lastAsk = Date.now(); lastWhat = '';
@@ -372,7 +411,7 @@ export class WllamaEngine {
         stop(`${name}: llama.cpp couldn't use the phone's GPU this time${gpuWhy ? ` (${gpuWhy})` : ''}, so all ${gb(bytes)} would have to go in CPU memory, more than iOS lets a web app use (it closes the app). It was stopped before that. Close the app completely (swipe it away), open it again and load the model again. If it keeps happening, tap Copy details and send the report.`, { stage: 'nogpu', noGpu: true });
       };
       onGpuLost = (why) => stop(`${name}: the phone's GPU stopped while loading it (${why}). iOS most likely needed its memory back. Close other apps and try again, or pick a smaller file.`, { stage: 'gpu', gpuLost: true });
-      this.w = await createWllama(sink, { onCrash: (msg) => onFatal(msg), trace: withTrace });
+      this.w = await createWllama(sink, { onCrash: (msg) => onFatal(msg), trace: withTrace, bindCap: gpuLayers ? bindCap : 0 });
       this.kick = () => stop('Loading stopped.', { cancelled: true });
       // Watchdog: the engine must start, then reach the weights, within a reasonable time; after that the load can
       // take as long as the phone needs (with visible progress and a Cancel button).
@@ -390,7 +429,7 @@ export class WllamaEngine {
       // copy of a Qwen3.5-style model's recurrent state. The app runs one request at a time anyway.
       if (usesCompatBuild()) Object.assign(params, { n_parallel: 1, n_ctx_checkpoints: 2 });
       if (this.m.adapter) params.lora_adapters = [{ path: this.m.adapter, scale: 1 }];
-      log.push(`--- attempt: ${gpuLayers ? 'GPU' : 'CPU'}, ${threads === 1 ? 'one thread' : 'default threads'}, ${gb(bytes)}${parts ? ` as ${parts} parts of one file` : files.length > 1 ? ` in ${files.length} files` : ''}${usesCompatBuild() && !withTrace ? ', without the GPU trace' : ''} ---`);
+      log.push(`--- attempt: ${gpuLayers ? 'GPU' : 'CPU'}, ${threads === 1 ? 'one thread' : 'default threads'}, ${gb(bytes)}${parts ? ` as ${parts} parts of one file` : files.length > 1 ? ` in ${files.length} files` : ''}${usesCompatBuild() && !withTrace ? ', without the GPU trace' : ''}${gpuLayers && bindCap ? `, output layer in CPU memory (GPU tensor limit ${gb(bindCap)})` : ''} ---`);
       let err = null;
       try { await Promise.race([this.w.loadModel(files, params), failed]); }
       catch (e) { err = e; }

@@ -1,8 +1,8 @@
 {
- "version": "0a01abfc842c",
- "built": "2026-12-11T16:26:47.326Z",
+ "version": "e562fb4da306",
+ "built": "2026-12-12T02:40:51.424Z",
  "bytes": {
-  "core": 2731404,
+  "core": 2737484,
   "engines": 65546092
  },
  "core": [

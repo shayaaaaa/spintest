@@ -61,14 +61,16 @@ WebAssembly memory (compare it with the CPU test). Model ratings use only the GP
 
 **Model size on iPhone.** iOS lets a web app use far less than the phone's memory: the memory test measured 3.4 GB
 on an iPhone Duo (12 GB), GPU memory included, and without a test the app assumes that much on an iPhone. A model
-needs more than its file: llama.cpp in the browser keeps two more copies of the
-vocabulary table (one on the CPU, one passing through a read buffer), plus the KV cache for the context. So Qwen3.5 4B
-(a 248k-word vocabulary, 1 GB of extra copies) needs about 4.4–4.6 GB and Qwen3 4B about 4.7 GB at 8k context: too
-much. **Qwen3.5 2B** (1.3 GB file, about 2.6 GB in memory) is the Qwen3.5 that should fit, yet iOS still closed
-the app while loading it on the iPhone Duo, so something holds about 1 GB more than the estimate: the tests under
-**More tests** are there to find it. On Safari the engine also loads
-with as little temporary memory as it can: it reads the file in 16 MB pieces, lets the GPU take each upload before
-reading on, and keeps one conversation slot. Studio rates every model and file
+needs more than its file: llama.cpp in the browser keeps the input layer's vocabulary table on the CPU, and when the
+output layer uses the same table (most small models), it gives the GPU a copy of its own, read through a buffer just
+as big: two more copies (1 GB for Qwen3.5 4B's 248k-word vocabulary). On an iPhone the app tells llama.cpp that the
+GPU can't hold a tensor that big, so the output layer stays in CPU memory and uses the one table there (a little
+slower per word): Qwen3.5 2B needs about 1.8 GB instead of 2.6 GB, and the 4B Q4_K_M about 3.4 GB, a tight fit.
+Qwen3 4B still needs about 4 GB at 8k context (its KV cache is big). The memory tests found that the app itself holds
+little (about 60 MB); Qwen3.5 2B still got closed after reading 1.8 GB of the file with about 1 GB unaccounted for,
+the size of the read buffers not yet freed, so each one is now freed as soon as it is copied. On Safari the engine
+also reads the file in 16 MB pieces, lets the GPU take each upload before reading on, keeps one conversation slot,
+and reports its own memory in the load log (`[aia] engine memory …`). Studio rates every model and file
 against this (*Runs great* … *Probably too big*, from each file's header), marks the one to *Start here*, asks before
 loading one that's likely too big, and suggests models that fit. The budget is the memory test's result when it has
 run, and adjusts to the phone: a model that loads raises it, one that closes the app lowers it. Safari's version of

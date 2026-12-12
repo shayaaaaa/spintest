@@ -165,10 +165,10 @@ export async function memNeedFor(m) {
   const { memNeedGB } = await import('./catalog.js');
   if (m.engine === 'mlc' && m.mlc?.vram_required_MB) return m.mlc.vram_required_MB / 1000 + 0.35;
   let mem = m.gguf?.mem || null;
-  if (m.engine === 'gguf' && !mem && m.gguf?.files?.length) {
+  if (m.engine === 'gguf' && mem?.outB == null && m.gguf?.files?.length) {
     try {
       const { ggufMemInfo } = await import('./local/gguf-info.js');
-      mem = await ggufMemInfo(await vfs.getFile(`${m.dir}/${m.gguf.files[0]}`));
+      mem = await ggufMemInfo(await Promise.all(m.gguf.files.map(f => vfs.getFile(`${m.dir}/${f}`))));
       const man = await vfs.readJSON(`${m.dir}/manifest.json`, {});
       if (man.gguf) await vfs.writeJSON(`${m.dir}/manifest.json`, { ...man, gguf: { ...man.gguf, mem } });
       m.gguf.mem = mem;

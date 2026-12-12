@@ -169,10 +169,26 @@ cached at the current hash, so after an update it re-fetches just the changed fi
   for its GPU process until that has used it: uploads are split into 32 MB pieces, and once more than 64 MB waits,
   the next read first awaits `queue.onSubmittedWorkDone()`. The load asks for one sequence (`n_parallel: 1`; wllama's
   default is 4) and 2 context checkpoints, which each hold a copy of a Qwen3.5-style model's recurrent state
-  (Qwen3.5 2B: 19 MiB per sequence). What stays: the table on the CPU for the input, a copy on the GPU for the
-  output, and llama.cpp's read buffer, as big as the biggest tensor (that same table); only a rebuilt engine can drop
-  those. Seen on the iPhone Duo before this: Qwen3.5 2B Q4_K_XL (1.34 GB) closed while preparing its context, 4B
-  files two thirds into uploading.
+  (Qwen3.5 2B: 19 MiB per sequence). Each read's buffer (a new `ArrayBuffer` per 16 MB, from the page's
+  `blob.slice().arrayBuffer()`, transferred to the worker) is released with `transfer(0)` in a timer after wllama has
+  copied it (a `message` listener sees the same `fs.read_res`): JavaScriptCore frees them only at a later collection,
+  and a Qwen3.5 2B load was closed with about 1 GB unaccounted for after reading 1.8 GB. Seen on the iPhone Duo
+  before these: Qwen3.5 2B Q4_K_XL (1.34 GB) closed while preparing its context, 4B files two thirds into uploading.
+- **One vocabulary table** (`TABLE_SHARE` in `LOAD_HELPERS`, `catalog.tableCap`, iPhone and iPad): llama.cpp keeps
+  the input layer's table (`token_embd`) on the CPU. A model with tied embeddings uses it as the output layer too,
+  and llama.cpp makes that a separate tensor on the GPU (`TENSOR_DUPLICATED` in `llama-model-loader.cpp`), loaded
+  through a read buffer as big as the biggest GPU tensor: two more copies. `GPUAdapter.prototype.limits` is wrapped
+  in the engine's worker so `maxStorageBufferBindingSize` reads just under the output layer's size
+  (`__aiaBindCap`, from the file's header: `gguf-info.js` outB/otherB, kept in the manifest). ggml-webgpu then
+  reports the output matmul unsupported (`ggml_backend_webgpu_device_supports_op` checks tensor sizes against that
+  limit), llama.cpp falls back to the CPU buffer type for the output layer, and since the input layer's table is
+  already in that buffer type's context it reuses it instead of creating a copy. WebGPU has no `offload_op`, so the
+  weights never move back. Only models whose output layer is at least 256 MB and at least twice the biggest other
+  tensor get it (the layers must stay on the GPU). Cost: the output matmul runs on the CPU for each generated token.
+  Measured in Chromium (engine told the software GPU has f16): Qwen3.5 2B's GPU buffers 1513 → 1095 MB with the
+  same 397.85 MiB on the CPU; `tests/model-load.mjs` checks the same with Qwen3 0.6B.
+- **Engine memory** (`__aiaGrew`, hooked into the compat build's `growMemory`): `[aia] engine memory N MB` each time
+  the engine's WebAssembly memory has grown 64 MB more (reserved size; iOS counts only the pages written).
 - **Where the weights go:** on the GPU they live in WebGPU buffers. Without a usable GPU device they all go on the
   CPU side, which WebAssembly caps at 4 GB, so files over ~3.2 GB never retry on the CPU.
 - **When iOS closes the app mid-load:** `registry.getEngine` keeps a marker in `localStorage` (`aia.loadingModel`)

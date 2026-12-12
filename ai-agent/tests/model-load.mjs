@@ -60,8 +60,9 @@ const mem = await page.evaluate(async () => {
   localStorage.removeItem('aia.modelMemory'); plat.env.set({ ios: true });
   const usable = plat.modelMemoryGB();
   const xl = cat.memNeedGB(2.912, 8192, cat.catalogMem('unsloth/Qwen3.5-4B-GGUF', 'Qwen3.5-4B-UD-Q4_K_XL.gguf'), 'Qwen3.5-4B-UD-Q4_K_XL.gguf');
+  const xlCopies = cat.memNeedGB(2.912, 8192, cat.catalogMem('unsloth/Qwen3.5-4B-GGUF', 'Qwen3.5-4B-UD-Q4_K_XL.gguf'), 'Qwen3.5-4B-UD-Q4_K_XL.gguf', { shareTable: false });
   const two = cat.GGUF_CATALOG.find(x => x.name === 'Qwen3.5 2B');
-  const out = { info, saved, catalog: cat.GGUF_CATALOG.find(x => x.name === 'Qwen3 0.6B').mem, need: risk.needGB, kvMiB: +(/KV buffer size =\s*([\d.]+) MiB/.exec(kvLine)?.[1] || 0), usable, xl,
+  const out = { info, saved, catalog: cat.GGUF_CATALOG.find(x => x.name === 'Qwen3 0.6B').mem, need: risk.needGB, kvMiB: +(/KV buffer size =\s*([\d.]+) MiB/.exec(kvLine)?.[1] || 0), usable, xl, xlCopies,
     xlFit: cat.fitRating(xl, usable).label, twoFit: cat.fitRating(cat.memNeedGB(two.sizeGB, two.context, two.mem, two.file), usable).label,
     start: cat.startHere(usable)?.name, suggest: cat.suggestSmaller(usable, 'Qwen3.5-4B-UD-Q4_K_XL') };
   plat.noteModelMemory(3.2, false); out.afterCrash = plat.modelMemoryGB();
@@ -72,8 +73,8 @@ const mem = await page.evaluate(async () => {
 });
 check('a GGUF header gives the extra memory of its vocabulary table and its KV cache per token, as in the catalog', mem.info.tied && mem.info.embP === mem.catalog.embP && Math.abs(mem.info.extraGB - mem.catalog.extraGB) < 0.005 && mem.info.kv === mem.catalog.kv && JSON.stringify(mem.saved) === JSON.stringify(mem.info), JSON.stringify({ info: mem.info, catalog: mem.catalog, saved: mem.saved }));
 check('…its KV cache estimate matches what llama.cpp reserves', mem.kvMiB > 0 && Math.abs(mem.info.kv * 8192 / 2 ** 20 - mem.kvMiB) / mem.kvMiB < 0.02, `${(mem.info.kv * 8192 / 2 ** 20).toFixed(0)} MiB estimated, ${mem.kvMiB} MiB in the log; need ${mem.need?.toFixed(2)} GB`);
-check('on an iPhone the Qwen3.5 4B file that closed the app is rated too big (about 4.6 GB for 3.4 GB)', mem.usable === 3.4 && mem.xl > 4.4 && mem.xl < 4.75 && mem.xlFit === 'Probably too big', JSON.stringify({ usable: mem.usable, xl: mem.xl, fit: mem.xlFit }));
-check('…Qwen3.5 2B runs well there, starts the list, and is what the app suggests instead', mem.twoFit === 'Runs well' && mem.start === 'Qwen3.5 2B' && /^Qwen3\.5 2B \(1\.3 GB\)/.test(mem.suggest), JSON.stringify({ two: mem.twoFit, start: mem.start, suggest: mem.suggest }));
+check('on an iPhone the Qwen3.5 4B file that closed the app is still rated too big (3.6 GB for 3.4 GB; 4.6 GB with the table\'s copies it had then)', mem.usable === 3.4 && mem.xl > 3.45 && mem.xl < 3.7 && mem.xlCopies > 4.4 && mem.xlCopies < 4.75 && mem.xlFit === 'Probably too big', JSON.stringify({ usable: mem.usable, xl: mem.xl, xlCopies: mem.xlCopies, fit: mem.xlFit }));
+check('…Qwen3.5 2B runs well or better there, starts the list, and is what the app suggests instead', /^Runs (great|well)$/.test(mem.twoFit) && mem.start === 'Qwen3.5 2B' && /^Qwen3\.5 2B \(1\.3 GB\)/.test(mem.suggest), JSON.stringify({ two: mem.twoFit, start: mem.start, suggest: mem.suggest }));
 check('a crash lowers the budget (by a quarter at most), a model that loaded raises it', Math.abs(mem.afterCrash - 3.104) < 0.01 && Math.abs(mem.afterTinyCrash - 2.55) < 1e-9 && mem.afterLoad === 4.3, JSON.stringify({ afterCrash: mem.afterCrash, tiny: mem.afterTinyCrash, afterLoad: mem.afterLoad }));
 
 // 2. A broken model file: llama.cpp fails, and the app must say so instead of showing "Ready".
@@ -409,6 +410,100 @@ const helpers = await page.evaluate(async () => {
   check('…reads the model file in 16 MB pieces', h.r1 === 40 * MB && JSON.stringify(h.reads1) === JSON.stringify([[100, 16 * MB, 5000], [100 + 16 * MB, 16 * MB, 5000 + 16 * MB], [100 + 32 * MB, 8 * MB, 5000 + 32 * MB]]), JSON.stringify(h.reads1));
   check('…waits for the GPU to take earlier uploads before reading on', h.waited === 1 && h.pendingAfter === 0 && h.r2 === MB, JSON.stringify(h));
   check('…and stops at the end of the file', h.r3 === 10 * MB && h.reads3.length === 1, JSON.stringify(h));
+}
+
+// 9d. Safari's engine frees each piece of the file once wllama has copied it, reports how far its own memory has
+// grown, and can tell llama.cpp a lower GPU tensor limit (so the output layer and its vocabulary table stay in CPU
+// memory, one copy instead of three).
+const share = await page.evaluate(async () => {
+  const { LOAD_HELPERS, patchCompat } = await import('./src/models/local/wllama.js');
+  const cat = await import('./src/models/catalog.js');
+  const out = {};
+  new Function('_wllama_js_file_read', 'toSizeT', LOAD_HELPERS + 'return __aiaRead;')(async () => 0, (n) => n);
+  // A read's buffer, as wllama's worker receives it (fs.read_res), is released after the message's task.
+  const ab = new ArrayBuffer(1 << 20), other = new ArrayBuffer(1 << 20);
+  dispatchEvent(new MessageEvent('message', { data: { verb: 'fs.read_res', args: [ab] } }));
+  dispatchEvent(new MessageEvent('message', { data: { verb: 'something.else', args: [other] } }));
+  out.sameTask = ab.byteLength;
+  await new Promise(r => setTimeout(r, 30));
+  out.after = ab.byteLength; out.other = other.byteLength;
+  // The engine's memory growth, in 64 MB steps.
+  const said = [], mem = new WebAssembly.Memory({ initial: 2048, maximum: 8192, shared: true });
+  const grew = new Function('wasmMemory', 'msg', LOAD_HELPERS + 'return __aiaGrew;')(mem, (m) => said.push(m.args[0]));
+  grew(); mem.grow(512); grew(); mem.grow(1024); grew();
+  out.grew = said;
+  // The GPU tensor limit.
+  const real = (await navigator.gpu.requestAdapter()).limits;
+  out.realMax = real.maxStorageBufferBindingSize; out.realBuf = real.maxBufferSize;
+  globalThis.__aiaBindCap = 200e6;
+  const lines = [], orig = console.log; console.log = (...a) => lines.push(a.join(' '));
+  try {
+    const a = await navigator.gpu.requestAdapter();
+    out.capped = a.limits.maxStorageBufferBindingSize; out.cappedBuf = a.limits.maxBufferSize;
+    const d = await a.requestDevice({ requiredLimits: { maxStorageBufferBindingSize: a.limits.maxStorageBufferBindingSize } });
+    out.device = !!d; d.destroy();
+  } finally { console.log = orig; delete globalThis.__aiaBindCap; }
+  out.capLine = lines.find(l => /tensor limit/.test(l)) || '';
+  out.uncapped = (await navigator.gpu.requestAdapter()).limits.maxStorageBufferBindingSize;
+  out.prefix = patchCompat('x', { bindCap: 123.7 }).startsWith('globalThis.__aiaBindCap=123;\n');
+  out.noPrefix = !patchCompat('x').includes('__aiaBindCap=');
+  out.grow = patchCompat(await (await fetch('./vendor/wllama/compat/wllama.js')).text()).includes('updateMemoryViews();__aiaGrew();return 1');
+  // Which models get it: the limit sits just under the output layer, and well above every other tensor.
+  const q35 = cat.GGUF_CATALOG.find(m => m.name === 'Qwen3.5 2B');
+  out.cap2b = cat.tableCap(1.34, { tied: true, outB: 417177600, otherB: 10321920 });
+  out.capSmall = cat.tableCap(0.48, { tied: true, outB: 127e6, otherB: 6e6 });
+  out.capBigLayer = cat.tableCap(3, { tied: true, outB: 400e6, otherB: 250e6 });
+  out.capCatalog = cat.tableCap(q35.sizeGB, q35.mem, q35.file);
+  out.need = [cat.memNeedGB(1.34, 8192, { ...q35.mem, outB: 417177600, otherB: 10321920 }, 'x-Q4_K_M.gguf', { shareTable: false }), cat.memNeedGB(1.34, 8192, { ...q35.mem, outB: 417177600, otherB: 10321920 }, 'x-Q4_K_M.gguf', { shareTable: true })];
+  return out;
+});
+check('Safari\'s engine frees each piece of the file once wllama has copied it', share.sameTask === 1 << 20 && share.after === 0 && share.other === 1 << 20, JSON.stringify(share));
+check('…logs how far its own memory has grown, in 64 MB steps', JSON.stringify(share.grew) === JSON.stringify(['[aia] engine memory 134 MB', '[aia] engine memory 235 MB']) && share.grow, JSON.stringify(share.grew));
+check('…can give llama.cpp a lower GPU tensor limit (and only that limit), which the GPU accepts', share.capped === 200e6 && share.cappedBuf === share.realBuf && share.device && share.uncapped === share.realMax && share.prefix && share.noPrefix, JSON.stringify(share));
+check('…and says so in the log', /^\[aia\] GPU tensor limit 200 MB \(of \d+\): the vocabulary table stays in CPU memory/.test(share.capLine), share.capLine);
+check('the limit sits just under the output layer, only for big tables and never over the layers\' own tensors', share.cap2b === 416129024 && share.capSmall === 0 && share.capBigLayer === 0 && share.capCatalog > 4e8 && share.capCatalog < 4.2e8, JSON.stringify(share));
+check('…and the iPhone estimate drops the table\'s two extra copies', share.need[0] - share.need[1] > 0.8 && share.need[0] - share.need[1] < 0.83, JSON.stringify(share.need));
+
+// 9e. End to end, on the WebGPU path of Safari's engine: with the lower limit, llama.cpp keeps the output layer in CPU
+// memory and the GPU holds the layers only. (This browser's software GPU has no f16 shaders; the engine is told it
+// has, and the shaders are turned to f32: the results are wrong, but where the tensors go is real. The GPU attempt
+// then fails and the CPU one loads the model.)
+const FAKE_F16 = `(()=>{if(typeof GPUAdapter=="undefined")return;
+const fd=Object.getOwnPropertyDescriptor(GPUAdapter.prototype,"features");Object.defineProperty(GPUAdapter.prototype,"features",{configurable:true,get(){const s=new Set(fd.get.call(this));s.add("shader-f16");return s}});
+const rd=GPUAdapter.prototype.requestDevice;GPUAdapter.prototype.requestDevice=function(d){if(d&&d.requiredFeatures)d={...d,requiredFeatures:[...d.requiredFeatures].filter(f=>f!=="shader-f16")};return rd.call(this,d)};
+const cs=GPUDevice.prototype.createShaderModule;GPUDevice.prototype.createShaderModule=function(d){return cs.call(this,{...d,code:String(d.code).replace(/enable f16;/g,"").replace(/\\bf16\\b/g,"f32")})};
+})();\n`;
+const placed = await page.evaluate(async (FAKE) => {
+  const val = WebAssembly.validate; WebAssembly.validate = (b) => (b && b.length === 13 && b[11] === 4) ? false : val(b);
+  globalThis.__aiaCompatPrelude = FAKE; globalThis.__aiaShareTableMin = 1e8;
+  const reg = await import('./src/models/registry.js');
+  const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B');
+  const out = {};
+  const MiB = (log, re) => { const l = log.find(x => re.test(x)); return l ? +/= +([\d.]+) MiB/.exec(l)[1] : null; };
+  try {
+    for (const shareOn of [false, true]) {
+      globalThis.__aiaShareTable = shareOn;
+      reg.allowLoadAfterCrash(m.ref); m.gpu = true;
+      try { await reg.unloadLocal(); } catch {}
+      let log;
+      try { log = (await reg.getEngine(m.ref)).loadLog; } catch (e) { log = e.log || []; }
+      const gpuPart = log.slice(0, Math.max(0, log.findIndex(l => /^--- attempt: CPU/.test(l))) || undefined);
+      out[shareOn ? 'on' : 'off'] = { gpu: MiB(gpuPart, /WebGPU model buffer size/), cpu: MiB(gpuPart, /CPU model buffer size/), attempt: gpuPart.find(l => /^--- attempt: GPU/.test(l)) || '', limit: gpuPart.some(l => /\[aia\] GPU tensor limit/.test(l)), mem: gpuPart.filter(l => /engine memory/.test(l)).length };
+      try { await reg.unloadLocal(); } catch {}
+    }
+    await reg.refreshModels();
+    out.manifest = reg.manifestFor(m.ref)?.gguf?.mem || null;
+  } finally {
+    WebAssembly.validate = val; delete globalThis.__aiaCompatPrelude; delete globalThis.__aiaShareTable; delete globalThis.__aiaShareTableMin;
+    m.gpu = false; localStorage.removeItem('aia.wllama.hints');
+  }
+  return out;
+}, FAKE_F16);
+{
+  const { off, on } = placed;
+  check('without the limit the GPU holds the vocabulary table too', off?.gpu > 300 && off.cpu > 100 && !off.limit && !/output layer in CPU/.test(off.attempt), JSON.stringify(placed));
+  check('with it the GPU holds the layers only, and the CPU the one table', on?.limit && /output layer in CPU memory \(GPU tensor limit/.test(on.attempt) && Math.abs(on.cpu - off.cpu) < 1 && Math.abs((off.gpu - on.gpu) - off.cpu) < 2, JSON.stringify(placed));
+  check('…the engine reports its memory, and the model\'s tensor sizes are kept in its manifest', on?.mem >= 1 && placed.manifest?.outB > 1e8 && placed.manifest?.otherB > 0, JSON.stringify(placed.manifest));
 }
 
 // 11. Engine updates reach phones that already cached the engine. A phone had the old (unpatched) vendor/wllama.mjs

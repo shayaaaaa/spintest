@@ -1,11 +1,12 @@
 // Curated starting points (all verified on Hugging Face). The Studio can also search and download any repo.
 // sizeGB = download size. Tool use: "native" = trained for tool calling.
 // mem = what loading it costs beyond the file (models/local/gguf-info.js; measured from each file's header).
+import { env } from '../core/platform.js';
 
 export const GGUF_CATALOG = [
   { name: 'Qwen3 4B Instruct 2507', repo: 'unsloth/Qwen3-4B-Instruct-2507-GGUF', file: 'Qwen3-4B-Instruct-2507-Q4_K_M.gguf', sizeGB: 2.5, params: '4B', context: 8192, mem: { extraGB: 0.638, embP: 388956160, tied: true, kv: 147456, swa: 0 }, tags: ['agent', 'tools', 'recommended'], blurb: 'Best all-round on-device agent model. Strong tool use and coding.' },
   { name: 'Qwen3 4B Thinking 2507', repo: 'unsloth/Qwen3-4B-Thinking-2507-GGUF', file: 'Qwen3-4B-Thinking-2507-Q4_K_M.gguf', sizeGB: 2.5, params: '4B', context: 8192, mem: { extraGB: 0.638, embP: 388956160, tied: true, kv: 147456, swa: 0 }, tags: ['reasoning', 'tools'], blurb: 'Thinks step by step before answering. Slower, better at math and logic.' },
-  { name: 'Qwen3.5 4B', repo: 'unsloth/Qwen3.5-4B-GGUF', file: 'Qwen3.5-4B-Q4_K_M.gguf', sizeGB: 2.7, params: '4B', context: 8192, mem: { extraGB: 1.043, embP: 635699200, tied: true, kv: 32768, swa: 0 }, tags: ['agent', 'tools', 'reasoning'], blurb: 'Newest Qwen generation, strong reasoning. Its 248k-word vocabulary costs an extra 1 GB of memory here, so on an iPhone it needs more than iOS gives a web app: use Qwen3.5 2B there.' },
+  { name: 'Qwen3.5 4B', repo: 'unsloth/Qwen3.5-4B-GGUF', file: 'Qwen3.5-4B-Q4_K_M.gguf', sizeGB: 2.7, params: '4B', context: 8192, mem: { extraGB: 1.043, embP: 635699200, tied: true, kv: 32768, swa: 0 }, tags: ['agent', 'tools', 'reasoning'], blurb: 'Newest Qwen generation, strong reasoning. On an iPhone it only just fits, if at all, even with the app keeping one copy of its large vocabulary: Qwen3.5 2B is the safe choice there.' },
   { name: 'Qwen3.5 2B', repo: 'unsloth/Qwen3.5-2B-GGUF', file: 'Qwen3.5-2B-Q4_K_M.gguf', sizeGB: 1.3, params: '2B', context: 8192, mem: { extraGB: 0.834, embP: 508559360, tied: true, kv: 12288, swa: 0 }, tags: ['agent', 'fast', 'tools'], blurb: 'Newest Qwen generation, small and quick. The Qwen3.5 that fits on an iPhone.' },
   { name: 'Qwen3 1.7B', repo: 'unsloth/Qwen3-1.7B-GGUF', file: 'Qwen3-1.7B-Q4_K_M.gguf', sizeGB: 1.1, params: '1.7B', context: 8192, mem: { extraGB: 0.511, embP: 311164928, tied: true, kv: 114688, swa: 0 }, tags: ['fast', 'tools'], blurb: 'Fast agent and chat model with thinking mode.' },
   { name: 'Qwen3 0.6B', repo: 'unsloth/Qwen3-0.6B-GGUF', file: 'Qwen3-0.6B-Q4_K_M.gguf', sizeGB: 0.4, params: '0.6B', context: 8192, mem: { extraGB: 0.255, embP: 155582464, tied: true, kv: 114688, swa: 0 }, tags: ['tiny', 'tools'], blurb: 'Tiny and very fast. Good for autocomplete, titles and simple tasks.' },
@@ -71,14 +72,35 @@ export function quantLabel(file) { const q = quantOf(file); return q ? `${q.name
 // in most files, Q8_0 in Q8_0 files, and unquantized in F16/BF16/F32 files.
 const tableBytes = (file) => { const q = quantOf(file)?.name || ''; return /F32/.test(q) ? 4 : /F16/.test(q) ? 2 : /Q8/.test(q) ? 1.0625 : 0.8203; };
 
+// The output layer kept in CPU memory (Safari's engine on an iPhone or iPad, models/local/wllama.js LOAD_HELPERS):
+// the GPU is told it can't bind a tensor as big as the output layer, so llama.cpp keeps that layer in CPU memory,
+// and a model with tied embeddings then uses the input layer's vocabulary table for it instead of a second copy.
+// tableCap gives that limit for a model (0: not worth it, or it would also push the layers' own tensors off the GPU).
+// outB/otherB come from the file's header (gguf-info.js); for other files they are estimated.
+export const TABLE_SHARE_MIN = 256e6;
+export const sharesTableHere = () => !!(env.get().ios || globalThis.__aiaShareTable);
+const tensorFacts = (sizeGB, mem, file) => ({
+  outB: mem?.outB ?? (mem?.tied === false && mem?.extraGB != null ? mem.extraGB * 1e9 : mem?.embP ? mem.embP * tableBytes(file) : 0),
+  otherB: mem?.otherB ?? sizeGB * 1e9 * 0.01,
+});
+export function tableCap(sizeGB, mem, file = '', min = globalThis.__aiaShareTableMin ?? TABLE_SHARE_MIN) {
+  const { outB, otherB } = tensorFacts(sizeGB, mem, file);
+  if (!(outB >= min)) return 0;
+  const cap = Math.floor((outB - 1048576) / 4) * 4; // just under the output layer
+  return otherB * 2 <= cap ? cap : 0;
+}
+
 // Memory (GB) that loading a GGUF model with llama.cpp in the browser takes. Measured on an iPhone with Qwen3.5 4B
 // (UD-Q4_K_XL, 2.91 GB): the GPU held the whole file (2.90 GB), the CPU 0.50 GB more for the vocabulary table, and the
 // table went through a 0.52 GB read buffer for the GPU's copy; iOS closed the app before the context was even made.
 // So: the file + mem.extraGB (the table's extra copies, see gguf-info.js) + the KV cache for `context` tokens
 // + 0.35 GB for compute buffers and the engine. Without `mem` (a file not in the catalog), rough guesses stand in.
-export function memNeedGB(sizeGB, context = 8192, mem = null, file = '') {
+// Where the output layer stays in CPU memory (tableCap) the table isn't copied, and only the biggest other tensor
+// goes through the read buffer.
+export function memNeedGB(sizeGB, context = 8192, mem = null, file = '', { shareTable = sharesTableHere() } = {}) {
   let extra;
-  if (mem?.extraGB != null) extra = mem.extraGB;
+  if (shareTable && tableCap(sizeGB, mem, file)) extra = tensorFacts(sizeGB, mem, file).otherB / 1e9;
+  else if (mem?.extraGB != null) extra = mem.extraGB;
   else if (mem?.embP) extra = (mem.tied ? 2 : 1) * mem.embP * tableBytes(file) / 1e9;
   else extra = 0.25 + 0.1 * sizeGB;
   let kv;
