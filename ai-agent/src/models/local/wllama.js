@@ -5,7 +5,7 @@ import { StreamSplitter } from './toolcall.js';
 import { blocks, toolResultText, base64ToBytes } from '../content.js';
 import { fmtBytes } from '../../core/util.js';
 import { suggestSmaller, tableCap, sharesTableHere, GPU_FIX, gpuFailedNow } from '../catalog.js';
-import { modelMemoryGB } from '../../core/platform.js';
+import { modelMemoryGB, env } from '../../core/platform.js';
 
 let mod = null, compatRaw = null;
 const load = async () => (mod ||= await import('../../../vendor/wllama.mjs'));
@@ -15,7 +15,8 @@ const vendorUrl = (p) => new URL('../../../vendor/' + p, import.meta.url).href;
 // wllama resolves loadModel() even when llama.cpp reports "failed to load model". onCrash(message) fires when the
 // engine's worker itself fails (wllama only logs that, and the load would otherwise wait forever).
 // trace: prefix the Safari engine with GPU_TRACE (off after a load where the engine got no GPU with it on).
-export async function createWllama(logSink, { onCrash, trace = true, bindCap = 0 } = {}) {
+// oneSubmit: include GPU_ONE (Safari on iOS, on the GPU).
+export async function createWllama(logSink, { onCrash, trace = true, bindCap = 0, oneSubmit = false } = {}) {
   const { Wllama } = await load();
   const text = (x) => typeof x === 'string' ? x
     : x && typeof x === 'object' && 'message' in x ? `${x.message || 'worker error'}${x.filename ? ` (${String(x.filename).split('/').pop()}:${x.lineno})` : ''}`
@@ -30,7 +31,7 @@ export async function createWllama(logSink, { onCrash, trace = true, bindCap = 0
   const w = new Wllama({ default: vendorUrl('wllama/wllama.wasm') }, { suppressNativeLog: !logSink, allowOffline: true, ...(logger ? { logger } : {}) });
   try {
     compatRaw ||= await (await fetch(vendorUrl('wllama/compat/wllama.js'))).text();
-    w.setCompat({ wasm: vendorUrl('wllama/compat/wllama.wasm'), worker: { code: (globalThis.__aiaCompatPrelude || '') + patchCompat(compatRaw, { trace, bindCap }) } }); // prelude: tests only
+    w.setCompat({ wasm: vendorUrl('wllama/compat/wllama.wasm'), worker: { code: (globalThis.__aiaCompatPrelude || '') + patchCompat(compatRaw, { trace, bindCap, oneSubmit }) } }); // prelude: tests only
   } catch (e) { console.warn('wllama compat assets unavailable', e); }
   return w;
 }
@@ -108,16 +109,79 @@ const WAIT_TO = 'promises[futureCount]=timeoutMS';
 const RACE_FROM = 'const firstResolvedFuture=await Promise.race(promises);';
 const RACE_TO = 'const firstResolvedFuture=await __aiaRace(promises,futureCount);';
 export const GPU_WAIT_LIMIT = 300e3;
+// A GPU that Safari has lost ("destroyed") may never answer again: on the iPhone, the engine then waited the whole
+// GPU_WAIT_LIMIT. The wait ends as soon as the device is lost ("[aia] GPU lost while the engine waited for it: …").
+// With GPU_ONE on, "still working" lines also say how many batches are done and how many wait.
 const WAIT_HELPER = `var __aiaRace=(()=>{const G=globalThis,say=t=>{try{if(typeof msg=="function")return msg({verb:"console.log",args:[t]})}catch(e){}console.log(t)};
+try{if(typeof GPUAdapter!="undefined"&&!GPUAdapter.prototype.__aiaLostHook){GPUAdapter.prototype.__aiaLostHook=1;const rd=GPUAdapter.prototype.requestDevice;
+GPUAdapter.prototype.requestDevice=function(){return rd.apply(this,arguments).then(d=>{try{G.__aiaLost=d.lost.then(i=>((i&&i.reason)||"unknown")+(i&&i.message?" ("+i.message+")":""))}catch(e){}return d})}}}catch(e){}
 return(ps,n)=>{if(ps.length<=n)return Promise.race(ps);const ms=ps[n],t0=Date.now(),sec=()=>Math.round((Date.now()-t0)/1000);
 if(!(ms>=1000)){ps[n]=new Promise(r=>setTimeout(r,ms,0));return Promise.race(ps)}
-let to,iv;ps[n]=new Promise(r=>{to=setTimeout(()=>{say("[aia] GPU work didn't finish in "+sec()+" s");r(0)},Math.max(ms,G.__aiaGpuWaitLimit||${GPU_WAIT_LIMIT}))});
-iv=setInterval(()=>say("[aia] GPU still working: "+sec()+" s"),G.__aiaGpuBusyEvery||15000);
-return Promise.race(ps).finally(()=>{clearTimeout(to);clearInterval(iv);const s=(Date.now()-t0)/1000;if(s>=5)say("[aia] GPU work took "+s.toFixed(1)+" s")})}})();
+const one=G.__aiaOneInfo,d0=one?one.done():0,note=()=>one&&one.on()?", "+(one.done()-d0)+" batches done, "+one.left()+" waiting":"";
+let to,iv;ps[n]=new Promise(r=>{to=setTimeout(()=>{say("[aia] GPU work didn't finish in "+sec()+" s"+note());r(0)},Math.max(ms,G.__aiaGpuWaitLimit||${GPU_WAIT_LIMIT}))});
+if(G.__aiaLost)ps.push(G.__aiaLost.then(why=>{if(!G.__aiaLostSaid){G.__aiaLostSaid=1;say("[aia] GPU lost while the engine waited for it: "+why)}return 0}));
+iv=setInterval(()=>say("[aia] GPU still working: "+sec()+" s"+note()),G.__aiaGpuBusyEvery||15000);
+return Promise.race(ps).finally(()=>{clearTimeout(to);clearInterval(iv);const s=(Date.now()-t0)/1000;if(s>=5)say("[aia] GPU work took "+s.toFixed(1)+" s"+note())})}})();
 `;
-// bindCap: the GPU tensor limit for TABLE_SHARE (0: the GPU's own).
-export function patchCompat(code, { trace = true, bindCap = 0 } = {}) {
-  return (bindCap ? `globalThis.__aiaBindCap=${Math.floor(bindCap)};\n` : '') + (trace ? GPU_TRACE : '') + LOAD_HELPERS + WAIT_HELPER
+// Safari on iOS: with more than one command buffer in flight, its GPU queue can stop answering (WebKit bug 311598;
+// llama.cpp's own fix waits after every submission). This build of llama.cpp submits all of a graph's batches without
+// waiting, and on an iPhone Safari lost the GPU 13 s into the first answer. GPU_ONE gives Safari one batch at a time:
+// - the engine's command encoders are recorded, and each is replayed into a real one and submitted only once the GPU
+//   has finished the one before (onSubmittedWorkDone), so only one real command buffer exists at a time;
+// - uploads (writeBuffer: the data is copied, the engine reuses its memory), buffer releases (destroy) and reads
+//   (mapAsync, and the engine's own onSubmittedWorkDone) keep their place behind the batches still waiting;
+// - a batch that keeps the GPU busy for 1 s or more is cut in two from then on (at least 8 steps; a "step" is one
+//   GPU program run), and one that takes under 50 ms doubles again, up to __aiaOneMax (64, llama.cpp's own batch).
+//   Splitting a compute pass keeps its meaning: the next pass gets the same program and bindings, and passes run in
+//   order. "[aia] GPU batch took N s" for any batch of 2 s or more.
+// It starts when the app sends {__aiaOne:1} after the model has loaded (or with __aiaOneNow: tests), so loads run
+// as before.
+export const GPU_ONE = `(()=>{try{if(typeof GPUDevice=="undefined"||GPUDevice.prototype.__aiaOne)return;GPUDevice.prototype.__aiaOne=1;
+const G=globalThis,D=GPUDevice.prototype,Q=GPUQueue.prototype,B=GPUBuffer.prototype,say=t=>{try{if(typeof msg=="function")return msg({verb:"console.log",args:[t]})}catch(e){}console.log(t)};
+const cce=D.createCommandEncoder,sub=Q.submit,wb=Q.writeBuffer,owd=Q.onSubmittedWorkDone,ma=B.mapAsync,de=B.destroy,MAX=G.__aiaOneMax||64;
+let on=!!G.__aiaOneNow,busy=0,fifo=[],waiters=[],done=0,K=MAX;
+const start=()=>{if(on)return;on=true;say("[aia] GPU: one batch at a time, up to "+K+" steps each")};if(on)setTimeout(()=>say("[aia] GPU: one batch at a time, up to "+K+" steps each"),0);
+addEventListener("message",e=>{if(e.data&&e.data.__aiaOne)start()});
+function Enc(dev,d){this.dev=dev;this.d=d;this.r=[]}
+Enc.prototype.beginComputePass=function(d){const r=this.r;r.push([0,d]);return{setPipeline:p=>{r.push([1,p])},
+setBindGroup:(i,g,o,s,n)=>{r.push([2,i,g,o==null?null:Array.from(ArrayBuffer.isView(o)?o.subarray(s||0,(s||0)+(n==null?o.length-(s||0):n)):o)])},
+dispatchWorkgroups:(x,y,z)=>{r.push([3,x,y==null?1:y,z==null?1:z])},end:()=>{r.push([4])}}};
+Enc.prototype.copyBufferToBuffer=function(){this.r.push([5,Array.from(arguments)])};
+Enc.prototype.finish=function(){return{rec:this}};
+const play=o=>{const R=o.rec,r=R.r,e=cce.call(R.dev,R.d);let p=null;o.n=0;
+if(o.inPass){p=e.beginComputePass(o.pd&&o.pd.label?{label:o.pd.label}:undefined);if(o.pipe)p.setPipeline(o.pipe);for(const k in o.groups){const g=o.groups[k];g[1]?p.setBindGroup(+k,g[0],g[1]):p.setBindGroup(+k,g[0])}}
+for(;o.i<r.length;o.i++){const x=r[o.i];
+if(x[0]===0){o.inPass=1;o.pd=x[1];o.pipe=null;o.groups={};p=e.beginComputePass(x[1])}
+else if(x[0]===1){o.pipe=x[1];p.setPipeline(x[1])}
+else if(x[0]===2){o.groups[x[1]]=[x[2],x[3]];x[3]?p.setBindGroup(x[1],x[2],x[3]):p.setBindGroup(x[1],x[2])}
+else if(x[0]===3){p.dispatchWorkgroups(x[1],x[2],x[3]);if(++o.n>=K&&o.i+1<r.length&&r[o.i+1][0]!==4){o.i++;p.end();return e.finish()}}
+else if(x[0]===4){o.inPass=0;p.end();p=null}
+else if(x[0]===5)e.copyBufferToBuffer(...x[1])}
+return e.finish()};
+const tune=(s,n)=>{if(s>=2)say("[aia] GPU batch took "+s.toFixed(1)+" s ("+n+" steps)");
+if(s>=1&&n>8){const k=Math.max(8,Math.min(K,n)>>1);if(k<K){K=k;say("[aia] GPU: batches of up to "+K+" steps from now on")}}
+else if(s<0.05&&n>=K&&K<MAX)K=Math.min(MAX,K*2)};
+const flush=()=>{while(!busy&&fifo.length){const o=fifo[0];try{
+if(o.rec||o.real){const t=Date.now(),cb=o.rec?play(o):o.real,n=o.rec?o.n:0;if(!o.rec||o.i>=o.rec.r.length)fifo.shift();sub.call(o.q,[cb]);busy=1;
+const fin=()=>{busy=0;done++;tune((Date.now()-t)/1000,n);flush()};owd.call(o.q).then(fin,fin)}
+else{fifo.shift();if(o.d)wb.call(o.q,o.b,o.o,o.d,0,o.d.length);else de.call(o.b)}
+}catch(e){if(fifo[0]===o)fifo.shift();busy=0;say("[aia] GPU batch failed: "+((e&&e.message)||e))}}
+if(!fifo.length&&waiters.length){const w=waiters;waiters=[];for(const f of w)f()}};
+const later=f=>fifo.length?new Promise(r=>waiters.push(r)).then(f):f();
+D.createCommandEncoder=function(d){return on?new Enc(this,d):cce.call(this,d)};
+Q.submit=function(c){if(!on)return sub.call(this,c);for(const x of c)fifo.push(x&&x.rec?{q:this,rec:x.rec,i:0,groups:{}}:{q:this,real:x});flush()};
+Q.writeBuffer=function(b,o,data,dOff,size){if(!on||!fifo.length)return wb.apply(this,arguments);
+const ta=ArrayBuffer.isView(data),bpe=(ta&&data.BYTES_PER_ELEMENT)||1,off=(dOff||0)*bpe,n=size!=null?size*bpe:data.byteLength-off;
+fifo.push({q:this,b,o,d:new Uint8Array(ta?data.buffer:data,(ta?data.byteOffset:0)+off,n).slice()})};
+Q.onSubmittedWorkDone=function(){const q=this;return on?later(()=>owd.call(q)):owd.call(q)};
+B.mapAsync=function(){const b=this,a=arguments;return on?later(()=>ma.apply(b,a)):ma.apply(b,a)};
+B.destroy=function(){if(on&&fifo.length)fifo.push({b:this});else de.call(this)};
+G.__aiaOneInfo={on:()=>on,done:()=>done,left:()=>fifo.reduce((a,o)=>a+(o.rec||o.real?1:0),0)};
+}catch(e){}})();
+`;
+// bindCap: the GPU tensor limit for TABLE_SHARE (0: the GPU's own). oneSubmit: include GPU_ONE.
+export function patchCompat(code, { trace = true, bindCap = 0, oneSubmit = false } = {}) {
+  return (bindCap ? `globalThis.__aiaBindCap=${Math.floor(bindCap)};\n` : '') + (trace ? GPU_TRACE : '') + LOAD_HELPERS + WAIT_HELPER + (oneSubmit ? GPU_ONE : '')
     + code.replace(MEM_FROM, MEM_TO).replace(READ_FROM, READ_TO).replace(GROW_FROM, GROW_TO).replace(WAIT_FROM, WAIT_TO).replace(RACE_FROM, RACE_TO);
 }
 
@@ -152,7 +216,7 @@ const setHint = (k, v) => { try { localStorage.setItem(HINTS_KEY, JSON.stringify
 
 // After a load, the log keeps warnings, errors, the GPU's state and llama.cpp's fatal lines (those come as plain output).
 const FATAL_LINE = /\.(c|cpp|h):\d+: \S|GGML_ASSERT|^Aborted\([^)]/;
-const AFTER_LOAD_LINE = /^\[aia\] GPU (still|work|error|device lost)|\.(c|cpp|h):\d+: \S|GGML_ASSERT|^Aborted\(|ggml_webgpu/;
+const AFTER_LOAD_LINE = /^\[aia\] GPU(:| (still|work|error|device lost|lost|batch))|\.(c|cpp|h):\d+: \S|GGML_ASSERT|^Aborted\(|ggml_webgpu/;
 
 // Load stages, recognised from the engine's log, so a slow phone shows where it is instead of a frozen 0%.
 const STAGES = [
@@ -387,6 +451,9 @@ export class WllamaEngine {
       if (busy) this.onBusy?.(+busy[1]);
       const gaveUp = /^\[aia\] GPU work didn't finish in (\d+) s/.exec(line);
       if (gaveUp) this.gaveUp = +gaveUp[1];
+      // Safari lost the GPU (on the iPhone it also stopped offering one until the app was opened again).
+      const lost = /^\[aia\] GPU (?:device lost|lost while the engine waited for it): (.*)$/.exec(line);
+      if (lost) this.gpuLost ||= lost[1].trim();
       if (finished && lvl !== 'warn' && lvl !== 'error' && !AFTER_LOAD_LINE.test(line)) return;
       const entry = `${((Date.now() - t0) / 1000).toFixed(1)}s [${lvl}] ${line.slice(0, 300)}`;
       log.push(entry); cur.push(entry);
@@ -427,7 +494,9 @@ export class WllamaEngine {
     }
     const attempt = async (gpuLayers, threads, withTrace = true) => {
       read = 0; ends = new Map(); stage = null; cur = []; devices.clear(); gpuReserved = 0; buffersListed = false; readAtReserve = 0;
-      this.fatal = null;
+      this.fatal = null; this.gpuLost = null;
+      // Safari on iOS gets the GPU's work one batch at a time once the model has loaded (GPU_ONE).
+      const one = this.oneSubmit = !!gpuLayers && usesCompatBuild() && !!(env.get().ios || globalThis.__aiaOneSubmitTest);
       lastData = lastAsk = Date.now(); lastWhat = '';
       const t1 = Date.now(); stageAt = activity = t1;
       let crashed = null, fail;
@@ -444,7 +513,7 @@ export class WllamaEngine {
       };
       onGpuLost = (why) => stop(`${name}: the phone's GPU stopped while loading it (${why}). iOS most likely needed its memory back. Close other apps and try again, or pick a smaller file.`, { stage: 'gpu', gpuLost: true });
       const no = ++attemptNo;
-      this.w = await createWllama((lvl, line) => { if (no === attemptNo) sink(lvl, line); }, { onCrash: (msg) => { if (no === attemptNo) onFatal?.(msg); }, trace: withTrace, bindCap: gpuLayers ? bindCap : 0 });
+      this.w = await createWllama((lvl, line) => { if (no === attemptNo) sink(lvl, line); }, { onCrash: (msg) => { if (no === attemptNo) onFatal?.(msg); }, trace: withTrace, bindCap: gpuLayers ? bindCap : 0, oneSubmit: one });
       this.kick = () => stop('Loading stopped.', { cancelled: true });
       // Watchdog: the engine must start, then reach the weights, within a reasonable time; after that the load can
       // take as long as the phone needs (with visible progress and a Cancel button).
@@ -462,7 +531,7 @@ export class WllamaEngine {
       // copy of a Qwen3.5-style model's recurrent state. The app runs one request at a time anyway.
       if (usesCompatBuild()) Object.assign(params, { n_parallel: 1, n_ctx_checkpoints: 2 });
       if (this.m.adapter) params.lora_adapters = [{ path: this.m.adapter, scale: 1 }];
-      log.push(`--- attempt: ${gpuLayers ? 'GPU' : 'CPU'}, ${threads === 1 ? 'one thread' : 'default threads'}, ${gb(bytes)}${parts ? ` as ${parts} parts of one file` : files.length > 1 ? ` in ${files.length} files` : ''}${usesCompatBuild() && !withTrace ? ', without the GPU trace' : ''}${gpuLayers && bindCap ? `, output layer in CPU memory (GPU tensor limit ${gb(bindCap)})` : ''} ---`);
+      log.push(`--- attempt: ${gpuLayers ? 'GPU' : 'CPU'}, ${threads === 1 ? 'one thread' : 'default threads'}, ${gb(bytes)}${parts ? ` as ${parts} parts of one file` : files.length > 1 ? ` in ${files.length} files` : ''}${usesCompatBuild() && !withTrace ? ', without the GPU trace' : ''}${gpuLayers && bindCap ? `, output layer in CPU memory (GPU tensor limit ${gb(bindCap)})` : ''}${one ? ', one GPU batch at a time' : ''} ---`);
       let err = null;
       try { await Promise.race([this.w.loadModel(files, params), failed]); }
       catch (e) { err = e; }
@@ -541,6 +610,11 @@ export class WllamaEngine {
     }
     if (threads === 1 && !hints().singleThread) setHint('singleThread', true);
     this.onGpu = layers > 0 && offloaded; this.bytes = bytes;
+    // GPU_ONE starts now: the worker reads this before any request (messages arrive in order).
+    if (this.onGpu && this.oneSubmit) {
+      try { this.w.proxy.worker.postMessage({ __aiaOne: 1 }); }
+      catch (e) { log.push(`[aia] couldn't switch the GPU to one batch at a time (${e.message})`); }
+    }
     if (traceOff && offloaded) { setHint('noGpuTrace', true); log.push('[aia] the GPU worked without the GPU trace (it didn\'t with it), so the trace stays off on this device'); }
     show(true);
     finished = true;
@@ -565,8 +639,11 @@ export class WllamaEngine {
     const raw = String(e?.message || e || '');
     if (e?.name === 'AbortError' || (!this.fatal && !/\(ABORT\)|has crashed|exit\(\d+\)|RuntimeError|unreachable/.test(raw))) return null;
     const name = this.m.name || this.m.id, why = (this.fatal || raw.replace(/^\(ABORT\)\s*/, '') || 'no reason given').replace(/\s+/g, ' ');
-    // llama.cpp says "timed out after 30000 ms" whatever the app let it wait (WAIT_HELPER).
-    const short = /timed out/i.test(why) && this.gaveUp ? `no result from the GPU in ${this.gaveUp} s` : why.replace(/^.*?ggml_webgpu: /, '').slice(0, 240);
+    // llama.cpp says "timed out after 30000 ms" whatever the app let it wait (WAIT_HELPER), also when the wait ended
+    // because Safari lost the GPU.
+    const lost = /webgpu/i.test(why) ? this.gpuLost : null;
+    const short = lost ? `device lost: ${lost.slice(0, 160)}`
+      : /timed out/i.test(why) && this.gaveUp ? `no result from the GPU in ${this.gaveUp} s` : why.replace(/^.*?ggml_webgpu: /, '').slice(0, 240);
     let next = 'Your next message loads it again.';
     if (this.onGpu && /webgpu/i.test(why) && this.bytes <= cpuModelLimit()) {
       const gpuFailed = { t: Date.now(), why: short, v: GPU_FIX };
@@ -574,7 +651,8 @@ export class WllamaEngine {
       try { const dir = `/models/${this.m.kind}/${this.m.id}`; await vfs.writeJSON(`${dir}/manifest.json`, { ...await vfs.readJSON(`${dir}/manifest.json`, {}), gpuFailed }); } catch {}
       next = 'Your next message loads it again, on the CPU this time: slower, but it doesn\'t depend on the GPU.';
     }
-    const what = /timed out/i.test(why) ? `the phone's GPU didn't finish its work in time (${short})`
+    const what = lost ? `Safari stopped the phone's GPU (${short})`
+      : /timed out/i.test(why) ? `the phone's GPU didn't finish its work in time (${short})`
       : /Device error|WGSL|ShaderModule|Pipeline|webgpu/i.test(why) ? `the phone's GPU reported an error (${short})`
       : `the model engine stopped (${short})`;
     this.loadLog?.push(`--- the engine stopped while answering: ${why.slice(0, 400)} ---`);
@@ -596,7 +674,7 @@ export class WllamaEngine {
     if (thinking === 'off') req.chat_template_kwargs = { enable_thinking: false };
     const splitter = new StreamSplitter(onEvent).expectTools(tools);
     const calls = [];
-    let reasoning = '', finish = null, usage = { input: 0, output: 0 };
+    let reasoning = '', finish = null, usage = { input: 0, output: 0 }, timings = null;
     // A long wait for the GPU before the first word (the first answer on a phone) shows in the answer's status line.
     let busy = false;
     this.onBusy = (secs) => { busy = true; onEvent({ type: 'status', text: `GPU working on it… ${secs} s` }); };
@@ -607,6 +685,7 @@ export class WllamaEngine {
         const ch = chunk.choices?.[0];
         if (chunk.usage) usage = { input: chunk.usage.prompt_tokens, output: chunk.usage.completion_tokens };
         if (chunk.timings?.predicted_per_second) usage.tps = chunk.timings.predicted_per_second;
+        if (chunk.timings) timings = chunk.timings;
         if (!ch) continue;
         const d = ch.delta || {};
         if (d.reasoning_content) { reasoning += d.reasoning_content; onEvent({ type: 'thinking', text: d.reasoning_content }); }
@@ -621,6 +700,12 @@ export class WllamaEngine {
       }
     } finally { this.onBusy = null; }
     if (signal?.aborted) throw new DOMException('Stopped', 'AbortError');
+    // How long reading the prompt and writing the answer took, for "Copy details".
+    if (timings) {
+      const s = (ms) => `${((ms || 0) / 1000).toFixed(1)} s`;
+      this.loadLog?.push(`--- answer on the ${this.onGpu ? 'GPU' : 'CPU'}: ${timings.prompt_n ?? usage.input} prompt tokens read in ${s(timings.prompt_ms)}, ${timings.predicted_n ?? usage.output} written in ${s(timings.predicted_ms)}${timings.predicted_per_second ? ` (${timings.predicted_per_second.toFixed(1)} a second)` : ''} ---`);
+      if (this.loadLog?.length > 460) this.loadLog.splice(150, 60, '… earlier lines skipped …');
+    }
     const res = splitter.finish();
     const content = [];
     if (reasoning.trim()) content.push({ type: 'thinking', thinking: reasoning.trim() });
