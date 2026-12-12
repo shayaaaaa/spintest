@@ -73,31 +73,41 @@ export const WEAPONS = [
 export const RIFLES = WEAPONS;
 
 // Price curve: base * growth^level, rounded.
-// Upgrade tracks are 40-50 levels long and climb gently: level i costs base * (1 + a*i + b*i^2).
+// Upgrade tracks are 120-150 levels long and climb gently: level i costs base * (1 + a*i + b*i^2).
 const gentle = (base, n, a, b, round) => Array.from({ length: n }, (_, i) => Math.max(round, Math.round(base * (1 + a * i + b * i * i) / round) * round));
-const cashCurve = (base, n, round = 10) => gentle(base, n, 0.3, 0.026, round);   // last level ~78x the first
-const dnaCurve = (base, n) => gentle(base, n, 0.2, 0.008, 10);                    // DNA comes in slower than cash: ~30x
+const cashCurve = (base, n, round = 10) => gentle(base, n, 0.1, 0.0028, round);     // the last of 150 levels costs ~78x the first
+const dnaCurve = (base, n) => gentle(base, n, 0.0676, 0.00085, 10);                 // DNA comes in slower than cash: ~30x
 
 // How many levels of each weapon track equal one level of the older, shorter tracks. A track's effect is
 // worked out from level / step, so the longer tracks have finer steps and a higher top.
 export const UPG_STEP = { dmg: 1, mag: 2, rel: 2.2, stb: 3.4, blast: 2 };
 
+// Levels up to 40 (the old top) keep their exact effect. Damage, magazine and blast radius keep the same gain per
+// level all the way up. Reload time, sway, recoil and spread can't go below zero, so past level 40 they improve by
+// the same share every level instead: by level 120 the reload-speed bonus is 3x what level 40 gives, and two thirds
+// of the sway, recoil and spread left at level 40 is gone.
+export const UPG_KNEE = 40;
+const UPG_TOP = 120;
+const REL40 = Math.pow(0.95, UPG_KNEE / UPG_STEP.rel);
+const RELOAD_PAST = Math.pow(1 / (1 + 3 * (1 / REL40 - 1)) / REL40, 1 / (UPG_TOP - UPG_KNEE));
+const STEADY_PAST = Math.pow(1 / 3, 1 / (UPG_TOP - UPG_KNEE));
+
 export const UPGRADES = [
-  { key: 'dmg', max: 50, cost: cashCurve(250, 50) },
-  { key: 'mag', max: 40, cost: cashCurve(120, 40) },
-  { key: 'rel', max: 40, cost: cashCurve(120, 40) },
-  { key: 'stb', max: 40, cost: cashCurve(70, 40) },
+  { key: 'dmg', max: 150, cost: cashCurve(250, 150) },
+  { key: 'mag', max: 120, cost: cashCurve(120, 120) },
+  { key: 'rel', max: 120, cost: cashCurve(120, 120) },
+  { key: 'stb', max: 120, cost: cashCurve(70, 120) },
 ];
 
 // Upgrade names, descriptions and level caps depend on the weapon class.
 export function upgradeInfo(cls, key) {
   const t = {
-    dmg: ['Damage', '+7% damage per level', 50],
-    mag: cls === 'rocket' ? ['Rockets', '+1 rocket per load about every 7 levels', 40]
-      : cls === 'sniper' ? ['Magazine', '+1 round every 4 levels (every 2 on semi-autos)', 40] : ['Magazine', '+4% rounds per level', 40],
-    rel: ['Reload', 'About 2.3% faster reload per level', 40],
-    stb: cls === 'rocket' ? ['Blast radius', '+2% blast radius per level', 40]
-      : cls === 'sniper' ? ['Stability', 'Less scope sway and recoil', 40] : ['Control', 'Less recoil and bullet spread', 40],
+    dmg: ['Damage', '+7% damage per level', 150],
+    mag: cls === 'rocket' ? ['Rockets', '+1 rocket per load about every 7 levels', 120]
+      : cls === 'sniper' ? ['Magazine', '+1 round every 4 levels (every 2 on semi-autos)', 120] : ['Magazine', '+4% rounds per level', 120],
+    rel: ['Reload', 'About 2.3% faster reload per level, 1% per level after level 40', 120],
+    stb: cls === 'rocket' ? ['Blast radius', '+2% blast radius per level', 120]
+      : cls === 'sniper' ? ['Stability', 'Less scope sway and recoil', 120] : ['Control', 'Less recoil and bullet spread', 120],
   }[key];
   return { name: t[0], info: t[1], max: t[2] };
 }
@@ -115,8 +125,15 @@ export function upgradeCost(id, key, level) {
 export function weaponStats(id, upg = {}) {
   const w = weaponById(id);
   // levels on the older, shorter scale (see UPG_STEP)
-  const dmgL = (upg.dmg || 0) / UPG_STEP.dmg, magL = (upg.mag || 0) / UPG_STEP.mag, relL = (upg.rel || 0) / UPG_STEP.rel;
-  const stbL = (upg.stb || 0) / (w.cls === 'rocket' ? UPG_STEP.blast : UPG_STEP.stb);
+  const dmgL = (upg.dmg || 0) / UPG_STEP.dmg, magL = (upg.mag || 0) / UPG_STEP.mag;
+  const rel = upg.rel || 0, stb = upg.stb || 0, stbStep = w.cls === 'rocket' ? UPG_STEP.blast : UPG_STEP.stb;
+  // reload and steadiness past level 40: a steady share per level (see UPG_KNEE)
+  const relK = L => Math.pow(0.95, L / UPG_STEP.rel);
+  const reloadK = rel <= UPG_KNEE ? relK(rel) : relK(UPG_KNEE) * Math.pow(RELOAD_PAST, rel - UPG_KNEE);
+  const steady = per => {
+    const k = L => Math.max(0, 1 - per * L / stbStep);
+    return stb <= UPG_KNEE ? k(stb) : k(UPG_KNEE) * Math.pow(STEADY_PAST, stb - UPG_KNEE);
+  };
   const magBonus = w.cls === 'sniper' ? (w.semi ? Math.floor(magL) : Math.floor(magL / 2))
     : w.cls === 'rocket' ? Math.round(magL * 0.3) : Math.round(w.mag * 0.08 * magL);
   return {
@@ -124,11 +141,11 @@ export function weaponStats(id, upg = {}) {
     ...w,
     dmg: Math.round(w.dmg * (1 + 0.07 * dmgL)),
     mag: w.mag + magBonus,
-    reload: +(w.reload * Math.pow(0.95, relL)).toFixed(2),
-    sway: (w.sway ?? 1) * (1 - 0.065 * stbL),
-    recoil: w.recoil * (1 - 0.04 * stbL),
-    spreadMax: (w.spreadMax || 0) * (1 - 0.05 * stbL),
-    blast: w.blast ? +(w.blast * (1 + 0.04 * stbL)).toFixed(1) : 0,
+    reload: w.reload * reloadK,
+    sway: (w.sway ?? 1) * steady(0.065),
+    recoil: w.recoil * steady(0.04),
+    spreadMax: (w.spreadMax || 0) * steady(0.05),
+    blast: w.blast ? +(w.blast * (1 + 0.04 * stb / stbStep)).toFixed(1) : 0,
   };
 }
 export const rifleStats = weaponStats;
@@ -139,9 +156,9 @@ export const ITEMS = [
   { key: 'repair', name: 'Repair Kit',   price: 350, desc: 'Restores 40% of the wall instantly.' },
 ];
 
-// 50 reinforcement levels: +175 wall strength each.
-const WALL_COST = cashCurve(450, 50, 50);
-export const WALL_LEVELS = Array.from({ length: 51 }, (_, L) => ({
+// 150 reinforcement levels: +175 wall strength each.
+const WALL_COST = cashCurve(450, 150, 50);
+export const WALL_LEVELS = Array.from({ length: 151 }, (_, L) => ({
   hp: 1000 + 175 * L,
   cost: L === 0 ? 0 : WALL_COST[L - 1],
 }));
@@ -240,25 +257,28 @@ export const HORDE_UNITS = [
   { key: 'boss',    cost: 180, cd: 0,   unlock: 900, factor: 2,   once: true, desc: 'The Butcher. One per siege.' },
 ];
 // Each mutation level: +7% health, +6% wall damage, and +2.5% speed for the first 20 levels (speed tops out at +50%).
-export const MUTATION = { max: 50, cost: dnaCurve(40, 50), hp: 0.07, speed: 0.025, speedLevels: 20, wall: 0.06 };
+export const MUTATION = { max: 150, cost: dnaCurve(40, 150), hp: 0.07, speed: 0.025, speedLevels: 20, wall: 0.06 };
 export function mutationCost(unitKey, level) {
   const u = HORDE_UNITS.find(x => x.key === unitKey);
   if (!u || level >= MUTATION.max) return null;
   return Math.round(MUTATION.cost[level] * u.factor / 10) * 10;
 }
 
-// Ability upgrades: 40 levels; each level is a third of the older step (cdPer etc. are per older step).
+// Ability upgrades: 120 levels. Up to level 40 each level is a third of the older step (cdPer etc. are per older step).
+// Fog and Roar are already up most of the time by level 40, so from there they climb evenly to `top` at level 120
+// (still about 80% of the time, never non-stop); Burrow ends with 3x the extra zombies level 40 gives.
 export const ABIL_STEP = 3;
+export const ABIL_KNEE = 40;
 export const HORDE_ABILITIES = [
-  { key: 'fog',    name: 'Fog',    unlock: 0,   max: 40, cost: dnaCurve(40, 40), cd: 26, cdPer: -0.7,
-    dur: 6, durPer: 0.4, desc: 'Smoke rolls over the field. Defenders aim slower and miss far more.' },
-  { key: 'roar',   name: 'Roar',   unlock: 180, max: 40, cost: dnaCurve(40, 40), cd: 24, cdPer: -0.7,
-    dur: 5, durPer: 0.4, desc: 'Your whole horde runs 60% faster.' },
-  { key: 'burrow', name: 'Burrow', unlock: 350, max: 40, cost: dnaCurve(55, 40), cd: 32, cdPer: -1,
-    n: 3, nPer: 0.3, desc: 'Your next zombies dig up right in front of the wall.' },
+  { key: 'fog',    name: 'Fog',    unlock: 0,   max: 120, cost: dnaCurve(40, 120), cd: 26, cdPer: -0.7,
+    dur: 6, durPer: 0.4, top: { cd: 15, dur: 12 }, desc: 'Smoke rolls over the field. Defenders aim slower and miss far more.' },
+  { key: 'roar',   name: 'Roar',   unlock: 180, max: 120, cost: dnaCurve(40, 120), cd: 24, cdPer: -0.7,
+    dur: 5, durPer: 0.4, top: { cd: 14, dur: 11 }, desc: 'Your whole horde runs 60% faster.' },
+  { key: 'burrow', name: 'Burrow', unlock: 350, max: 120, cost: dnaCurve(55, 120), cd: 32, cdPer: -1,
+    n: 3, nPer: 0.3, top: { cd: 14, n: 15 }, desc: 'Your next zombies dig up right in front of the wall.' },
 ];
 
-export const HIVE = { key: 'income', name: 'Brain hunger', max: 50, cost: dnaCurve(100, 50), per: 0.05, base: 6, start: 80,
+export const HIVE = { key: 'income', name: 'Brain hunger', max: 150, cost: dnaCurve(100, 150), per: 0.05, base: 6, start: 80,
   desc: 'You earn brains 5% faster per level.' };
 
 // Defender slots around the outpost: the tower top, a scaffold, and two nests behind the wall.
