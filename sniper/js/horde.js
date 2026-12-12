@@ -2,7 +2,7 @@
 // Brains (earned over time) pay for zombies during a siege; DNA (earned per siege) pays for the Lab.
 import * as THREE from './three.module.min.js';
 import { BASE_FOV, WALL_Z, WALL_HALF, ZOMBIES, HORDE_UNITS, HORDE_ABILITIES, HORDE_LEVELS, HORDE_UNLOCK_MISSION,
-  HIVE, MUTATION, ABIL_STEP, DEFENDER_SLOTS, hordeRound, weaponStats } from './data.js';
+  HIVE, MUTATION, ABIL_STEP, ABIL_KNEE, DEFENDER_SLOTS, hordeRound, weaponStats } from './data.js';
 import { save, persist } from './save.js';
 import { buildHumanoid, buildWeapon, lam, BOX } from './models.js';
 
@@ -27,8 +27,10 @@ export function unitMult(key) {
 export function abilityStats(key) {
   const A = HORDE_ABILITIES.find(a => a.key === key), lvl = save.horde.abil[key] || 0;
   if (!A || !lvl) return null;
-  const up = lvl - 1, e = up / ABIL_STEP;
-  return { ...A, up, cd: Math.round(A.cd + A.cdPer * e), dur: +((A.dur || 0) + (A.durPer || 0) * e).toFixed(1), n: Math.round((A.n || 0) + (A.nPer || 0) * e) };
+  const up = lvl - 1, e = Math.min(up, ABIL_KNEE) / ABIL_STEP;
+  const v = { cd: A.cd + A.cdPer * e, dur: (A.dur || 0) + (A.durPer || 0) * e, n: (A.n || 0) + (A.nPer || 0) * e };
+  if (up > ABIL_KNEE) { const t = Math.min(1, (up - ABIL_KNEE) / (A.max - ABIL_KNEE)); for (const k in A.top) v[k] += (A.top[k] - v[k]) * t; }
+  return { ...A, up, cd: Math.round(v.cd), dur: +v.dur.toFixed(1), n: Math.round(v.n) };
 }
 export const brainIncome = () => HIVE.base * (1 + HIVE.per * (save.horde.income || 0));
 export const fmtTime = s => `${Math.floor(s / 60)}:${String(Math.max(0, Math.floor(s % 60))).padStart(2, '0')}`;
