@@ -24,6 +24,35 @@ function lerpAngle(a, b, t) {
 }
 function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
 
+// Crowd spacing grid. Once a frame every living infected is sorted into 1.6 m squares, so each one only checks
+// the infected in its own square and the 8 around it instead of the whole field. 1.6 m covers the widest spacing
+// between ordinary infected (two big brutes: 1.09 m) plus how far a runner moves in one frame (0.45 m).
+// Bigger infected (the Butcher) need more room, so they are listed in the 3x3 squares around them and look
+// two squares out themselves; `scan` stops them being counted twice by the same neighbour.
+const CROWD_CELL = 1.6;
+const CROWD_BIG = 1.6;   // scale above which an infected is listed in the 3x3 squares around it
+const crowdKey = (cx, cz) => (cx + 1024) * 2048 + (cz + 1024);
+class CrowdGrid {
+  constructor() { this.cells = new Map(); this.filled = []; this.scan = 0; }
+  add(k, z) {
+    let a = this.cells.get(k);
+    if (!a) { a = []; this.cells.set(k, a); }
+    if (!a.length) this.filled.push(a);
+    a.push(z);
+  }
+  build(list) {
+    for (const a of this.filled) a.length = 0;   // reuse the arrays: no garbage every frame
+    this.filled.length = 0;
+    for (const z of list) {
+      if (!z.alive) continue;
+      const cx = Math.floor(z.root.position.x / CROWD_CELL), cz = Math.floor(z.root.position.z / CROWD_CELL);
+      if (z.scale > CROWD_BIG) { for (let ix = cx - 1; ix <= cx + 1; ix++) for (let iz = cz - 1; iz <= cz + 1; iz++) this.add(crowdKey(ix, iz), z); }
+      else this.add(crowdKey(cx, cz), z);
+    }
+  }
+  clear() { this.cells.clear(); this.filled.length = 0; }
+}
+
 // ---------------------------------------------------------------- enemies
 class Zombie {
   constructor(g, type, x, z, o = {}) {
@@ -172,12 +201,23 @@ class Zombie {
           if (od < rr) { p.x = o.x + ox / od * rr; p.z = o.z + oz / od * rr; }
         }
       }
-      for (const z2 of g.zombies) {
-        if (z2 === this || !z2.alive) continue;
-        const ox = p.x - z2.pos.x, oz = p.z - z2.pos.z;
-        const od = ox * ox + oz * oz;
-        const min = 0.7 * (this.scale + z2.scale) * 0.5;
-        if (od < min * min && od > 0.0001) { const k = (min - Math.sqrt(od)) * 0.5; const l = Math.sqrt(od); p.x += ox / l * k; p.z += oz / l * k; }
+      // keep a little room from the infected nearby (only the squares around this one, see CrowdGrid)
+      const grid = g.crowd, cells = grid.cells, cx = Math.floor(p.x / CROWD_CELL), cz = Math.floor(p.z / CROWD_CELL);
+      const r = this.scale > CROWD_BIG ? 2 : 1, scan = ++grid.scan;
+      for (let ix = cx - r; ix <= cx + r; ix++) {
+        for (let iz = cz - r; iz <= cz + r; iz++) {
+          const cell = cells.get(crowdKey(ix, iz));
+          if (!cell) continue;
+          for (let i = 0; i < cell.length; i++) {
+            const z2 = cell[i];
+            if (z2 === this || !z2.alive) continue;
+            if (z2.scale > CROWD_BIG) { if (z2.crowdScan === scan) continue; z2.crowdScan = scan; }
+            const q = z2.root.position, ox = p.x - q.x, oz = p.z - q.z;
+            const od = ox * ox + oz * oz;
+            const min = 0.7 * (this.scale + z2.scale) * 0.5;
+            if (od < min * min && od > 0.0001) { const l = Math.sqrt(od), k = (min - l) * 0.5; p.x += ox / l * k; p.z += oz / l * k; }
+          }
+        }
       }
       const want = Math.atan2(dx, dz);
       this.heading = lerpAngle(this.heading, want, 1 - Math.exp(-dt * 4));
@@ -504,6 +544,7 @@ export class Game {
     this.fov = BASE_FOV;
     this.recoil = 0; this.recoilYaw = 0; this.shake = 0;
     this.zombies = []; this.survivors = []; this.hittables = [];
+    this.crowd = new CrowdGrid();
     this.queue = []; this.timers = [];
     this.focusT = 0;
     this.kc = null;
@@ -594,6 +635,7 @@ export class Game {
     for (const z of this.zombies) { this.actors.remove(z.root); disposeOwned(z.root); }
     for (const s of this.survivors) { this.actors.remove(s.root); disposeOwned(s.root); }
     this.zombies = []; this.survivors = [];
+    this.crowd.clear();
     this.fx.clear();
     this.timers = [];
     for (const k of this.rockets) this.scene.remove(k.mesh);
@@ -1451,6 +1493,7 @@ export class Game {
   }
 
   updateWorld(wdt, dt) {
+    this.crowd.build(this.zombies);
     for (const z of this.zombies) z.update(wdt);
     for (const s of this.survivors) s.update(wdt);
     let removed = false;
