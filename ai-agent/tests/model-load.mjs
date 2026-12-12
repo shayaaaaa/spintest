@@ -550,7 +550,8 @@ const dead = await page.evaluate(async (FAKE) => {
     out.buttons = box ? [...box.querySelectorAll('button')].map(b => b.textContent.trim()) : [];
     await vfs.rm('/logs/model-load.txt', { silent: true }).catch(() => {});
     box?.querySelector('button:last-child')?.click();
-    for (let i = 0; i < 50 && !(await vfs.exists('/logs/model-load.txt')); i++) await new Promise(r => setTimeout(r, 100));
+    // (The report asks the browser for a GPU, which can take seconds right after a GPU error.)
+    for (let i = 0; i < 150 && !(await vfs.exists('/logs/model-load.txt')); i++) await new Promise(r => setTimeout(r, 100));
     out.report = (await vfs.readText('/logs/model-load.txt').catch(() => '')).split('\n').filter(l => /^Result:|stopped while answering/.test(l));
     out.flag = reg.manifestFor(m.ref)?.gpuFailed || (await vfs.readJSON(m.dir + '/manifest.json', {})).gpuFailed || null;
     [...(document.querySelector('.chat .err-box')?.querySelectorAll('button') || [])].find(b => /Try again/.test(b.textContent))?.click();
@@ -671,6 +672,33 @@ check('Safari on iOS: the load runs as before, then the GPU gets one batch at a 
 check('…only one real command buffer exists at a time, and the answer is the same', one.stats?.subs > 10 && one.stats.max === 1 && one.stats.encMax === 1 && one.ask.text === one.plainAsk?.text && typeof one.ask.text === 'string' && one.ask.text.length > 0 && one.ask.log.some(l => /GPU work took .*, \d+ batches done, 0 waiting/.test(l)), JSON.stringify({ s: one.stats, a: one.ask?.text, b: one.plainAsk?.text }));
 check('Safari losing the GPU stops the answer at once, and says so', one.lost?.err && one.lost.s < 60 && /Safari stopped the phone's GPU \(device lost: destroyed/.test(one.lost.err) && /on the CPU this time/.test(one.lost.err) && one.lost.log.some(l => /\[aia\] GPU lost while the engine waited for it: destroyed/.test(l)), JSON.stringify(one.lost));
 check('…the engine is let go, and the model is marked to run on the CPU', one.lost && !one.lost.loaded && one.lost.status === 'error' && /^device lost: destroyed/.test(one.lost.flag?.why || '') && one.lost.flag?.v === 2, JSON.stringify(one.lost));
+
+// 9h. "Copy details" also works on a model that loaded and answered fine: the card offers it while the model is
+// loaded, and the report has the engine's log so far (how it loaded, each answer's speed) and where it runs.
+await page.evaluate(async () => {
+  const reg = await import('./src/models/registry.js');
+  const vfs = await import('./src/core/vfs.js');
+  const { showTab } = await import('./src/ui/layout.js');
+  const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B'); m.gpu = false;
+  try { await reg.unloadLocal(); } catch {}
+  await reg.getEngine(m.ref);
+  await reg.chat(m.ref, { messages: [{ role: 'user', content: 'Say hi' }], maxTokens: 4, thinking: 'off' });
+  await vfs.rm('/logs/model-load.txt', { silent: true }).catch(() => {});
+  showTab('studio');
+});
+const okCard = page.locator('.mcard').filter({ hasText: 'Qwen3 0.6B' });
+const okBtn = okCard.getByRole('button', { name: 'Copy details' });
+await okBtn.first().waitFor({ timeout: 10000 }).catch(() => {});
+const okBtns = await okBtn.count();
+if (okBtns) await okBtn.first().click();
+let okReport = '';
+for (let i = 0; i < 30 && !okReport; i++) {
+  await page.waitForTimeout(300);
+  okReport = await page.evaluate(async () => { try { return await (await (await import('./src/core/vfs.js')).getFile('/logs/model-load.txt')).text(); } catch { return ''; } });
+}
+await page.evaluate(async () => { const reg = await import('./src/models/registry.js'); try { await reg.unloadLocal(); } catch {} });
+check('a loaded model\'s card offers Copy details', okBtns === 1, okBtns);
+check('…its report says where it runs and has the load and each answer\'s speed', /^Status: loaded on the CPU/m.test(okReport) && /^--- attempt: CPU/m.test(okReport) && /^--- answer on the CPU: \d+ prompt tokens read in [\d.]+ s, \d+ written in [\d.]+ s/m.test(okReport) && !/\(no log\)/.test(okReport), okReport.split('\n').filter(l => /^Status|^--- /.test(l)).join(' | ').slice(0, 600));
 
 // 11. Engine updates reach phones that already cached the engine. A phone had the old (unpatched) vendor/wllama.mjs
 // in its engine cache, which was never refreshed. After an update, stale engine files are dropped and fetched anew.

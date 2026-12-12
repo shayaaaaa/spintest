@@ -209,14 +209,19 @@ export async function loadReport(ref) {
   try { memLine = (await import('../core/mem-test.js')).memTestSummary(); } catch {}
   let version = '';
   try { version = (await (await fetch(new URL('../../asset-manifest.json', import.meta.url))).json()).version || ''; } catch {}
+  // A model that is loaded and working: its engine's own log so far (the load, the GPU, each answer's speed).
+  const failed = st?.ref === ref && st.state === 'error';
+  const live = !failed && active.ref === ref && active.engine?.loadLog ? active.engine : null;
+  let liveLog = null;
+  if (live) { try { liveLog = (await import('./local/wllama.js')).reportLines(live.loadLog); } catch { liveLog = live.loadLog.slice(-120); } }
   return [
     `Ai Agent model load report${version ? ' (app ' + version + ')' : ''} — ${new Date().toISOString()}`,
     `Model: ${m?.name || m?.id || ref} · ${m?.bytes ? (m.bytes / 1e9).toFixed(2) + ' GB' : '?'} · ${m?.engine || ''}`,
     env,
     ...(memLine ? [memLine] : []),
-    st?.ref === ref && st.state === 'error' ? `Result: ${st.text}` : `Status: ${st?.state || 'idle'}`,
+    failed ? `Result: ${st.text}` : live ? `Status: loaded${live.where ? ' ' + live.where : ''}` : `Status: ${st?.state || 'idle'}`,
     ...(m?.lastCrash ? ['', `Last crash: iOS closed the app ${crashWhere(m.lastCrash.at) || 'while loading it'} (${m.loadCrashes || 1}× so far, ${new Date(m.lastCrash.t).toISOString()}).${m.lastCrash.lastRead ? ` Last file read: ${m.lastCrash.lastRead}.` : ''}${m.lastCrash.reads ? ` ${m.lastCrash.reads}` : ''}`, ...(m.lastCrash.also ? [`Also in memory while it loaded: ${m.lastCrash.also}.`] : []), ...(m.lastCrash.key?.length ? ['Key engine lines:', ...m.lastCrash.key] : []), 'Last engine lines before it:', ...(m.lastCrash.tail?.length ? m.lastCrash.tail : ['(none)'])] : []),
-    '', 'Engine log:', ...(st?.ref === ref && st.log?.length ? st.log : ['(no log)']),
+    '', 'Engine log:', ...(failed && st.log?.length ? st.log : liveLog?.length ? liveLog : st?.ref === ref && st.log?.length ? st.log : ['(no log)']),
   ].join('\n');
 }
 

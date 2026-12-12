@@ -220,7 +220,10 @@ cached at the current hash, so after an update it re-fetches just the changed fi
   the CPU by a GPU failure try the GPU again.
 - **Answer speed in the report:** each answer adds `--- answer on the GPU: N prompt tokens read in X s, M written in
   Y s (Z a second) ---` to the model's log (from llama.cpp's `timings` in the last chunk), so **Copy details** after
-  a slow answer says whether reading the prompt or writing the answer took the time.
+  a slow answer says whether reading the prompt or writing the answer took the time. The model card offers **Copy
+  details** while the model is loaded too: `registry.loadReport` then uses the live engine's log
+  (`wllama.reportLines`: the last 120 lines plus the key lines before them) and says where it runs
+  (`engine.where`: "on the GPU, one batch at a time", "on the CPU").
 - **An answer that stops the engine** (`WllamaEngine.guard` around `chat`, `complete` and `embed`, `answerFailure`):
   llama.cpp's last word comes as plain output before the abort ("…/ggml-webgpu.cpp:4636: ggml_webgpu: Device error!
   Reason: 2, Message: Error while parsing WGSL…"); the sink keeps it as `engine.fatal` and keeps such lines, the

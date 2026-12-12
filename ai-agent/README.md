@@ -90,8 +90,9 @@ Safari on iOS can stop answering when it gets more than one batch of GPU work at
 311598](https://bugs.webkit.org/show_bug.cgi?id=311598)), and on an iPhone it lost the GPU 13 seconds into a model's
 first answer. Once a model has loaded on an iPhone or iPad, the app gives Safari the GPU's work one batch at a time,
 and cuts the batches smaller if one keeps the GPU busy for a second or more. If Safari loses the GPU anyway, the
-answer stops at once (instead of after 5 minutes) and says so. **Copy details** on the model card also lists how
-long each answer took to read the prompt and to write the reply, and whether it ran on the GPU or the CPU.
+answer stops at once (instead of after 5 minutes) and says so. While a model is loaded, **Copy details** on its card
+in Studio → Models gives its log so far: how it loaded, whether it runs on the GPU or the CPU, and how long each
+answer took to read the prompt and to write the reply.
 
 Everything is stored on the phone in the app's private storage (OPFS) under the **Hub** folder. Back it up from
 Settings → Storage & offline → Export Hub (a .zip without API keys) and restore it with Import.
@@ -172,7 +173,7 @@ suites; `--all` adds the slow ones that download real models (about an hour on a
 | --- | --- |
 | `smoke.mjs` | service worker, cross-origin isolation, OPFS, tabs, panes |
 | `models.mjs` | Hugging Face GGUF download (pause/resume), llama.cpp tool calling, embeddings |
-| `model-load.mjs` | loading GGUF models: progress, plain errors, the notice after iOS closes the app, Safari's engine (parts of big files, one vocabulary table, GPU waits over 30 s, one GPU batch at a time on iOS: same answer, one command buffer at a time), an answer that stops the engine (reason, Copy details, Try again on the CPU; Safari losing the GPU stops it at once) |
+| `model-load.mjs` | loading GGUF models: progress, plain errors, the notice after iOS closes the app, Safari's engine (parts of big files, one vocabulary table, GPU waits over 30 s, one GPU batch at a time on iOS: same answer, one command buffer at a time), an answer that stops the engine (reason, Copy details, Try again on the CPU; Safari losing the GPU stops it at once), Copy details on a loaded model |
 | `downloads.mjs` | big files over 4 connections, resume after the app is killed, servers without Range, cancel |
 | `memory-test.mjs` | memory test: GPU, CPU, GPU upload and engine memory runs, the test inside the app, Stop, a run the system ends (renderer crashed mid-test), the result in model ratings and Studio → Memory |
 | `big-model.mjs` | a real 2.9 GB GGUF on Safari's 32-bit engine: fails read whole past 2 GB, loads read as parts |
