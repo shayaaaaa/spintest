@@ -6,6 +6,7 @@ import { Markdown, openMenu, toast, copyText, openOverlay, confirmDialog } from 
 import { current, getSession, newSession, openSession, removeSession, sessionsIndex, ensureIndex } from '../../agent/manager.js';
 import { Composer } from '../session/composer.js';
 import { PromptView } from '../session/prompts.js';
+import { CopyDetails } from '../model-report.js';
 import { blocks, textOf } from '../../models/content.js';
 import { modelLabel, chatModels, parseRef, modelsStore } from '../../models/registry.js';
 import { openModelPicker, ModelStatus } from '../pickers.js';
@@ -128,7 +129,7 @@ function ChatInner({ session }) {
       ${groups.map(g => g.role === 'user' ? html`<${UserBubble} m=${g.items[0][0]} />` : html`<${AiTurn} items=${g.items} session=${session} onRegen=${() => regenerate(g.items[g.items.length - 1][1])} onFeedback=${(good) => feedback(g.items[g.items.length - 1][1], good)} />`)}
       ${st.live && html`<${LiveTurn} live=${st.live} search=${search} />`}
       ${st.pending && html`<${PromptView} session=${session} pending=${st.pending} />`}
-      ${st.error && html`<div class="err-box"><${Icon} name="alert" /><div class="grow">${st.error}<div style="margin-top:8px"><button class="btn sm" onClick=${() => { session.set({ error: null }); session.loop(); }}>Try again</button></div></div></div>`}
+      ${st.error && html`<div class="err-box"><${Icon} name="alert" /><div class="grow">${st.error}<div class="row" style="margin-top:8px;flex-wrap:wrap"><button class="btn sm" onClick=${() => { session.set({ error: null, errorRef: null }); session.loop(); }}><${Icon} name="refresh" />Try again</button><${CopyDetails} modelRef=${st.errorRef} /></div></div></div>`}
       ${st.notices.slice(-1).map(n => n.kind === 'interrupt' ? null : html`<div class="dim small" style="margin-bottom:12px">${n.text}</div>`)}
     </div></div>`}
     <${ModelStatus} />

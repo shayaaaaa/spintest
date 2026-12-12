@@ -7,6 +7,7 @@ import { Markdown, DiffView } from '../kit.js';
 import { blocks, toolResultText } from '../../models/content.js';
 import { fmtNum, truncate, extractJSON } from '../../core/util.js';
 import { PromptView } from './prompts.js';
+import { CopyDetails } from '../model-report.js';
 import { openFileInEditor } from '../layout.js';
 import * as vfs from '../../core/vfs.js';
 
@@ -153,7 +154,7 @@ export function Transcript({ session, welcome, monoMarkdown = false, showThinkin
       ${st.live && html`<${LiveBlock} live=${st.live} todos=${st.todos} session=${session} />`}
       ${!st.live && st.status === 'running' && html`<div class="spin-line"><span class="spin-glyph">✻</span><span>Working…</span></div>`}
       ${st.pending && html`<${PromptView} session=${session} pending=${st.pending} />`}
-      ${st.error && html`<div class="err-box"><${Icon} name="alert" /><div class="grow">${st.error}${onRetry && html`<div style="margin-top:8px"><button class="btn sm" onClick=${onRetry}><${Icon} name="refresh" />Try again</button></div>`}</div></div>`}
+      ${st.error && html`<div class="err-box"><${Icon} name="alert" /><div class="grow">${st.error}${(onRetry || st.errorRef) && html`<div class="row" style="margin-top:8px;flex-wrap:wrap">${onRetry && html`<button class="btn sm" onClick=${onRetry}><${Icon} name="refresh" />Try again</button>`}<${CopyDetails} modelRef=${st.errorRef} /></div>`}</div></div>`}
       ${!st.live && st.status === 'idle' && st.todos.length > 0 && st.todos.some(t => t.status !== 'completed') && html`<div class="t-item" style="margin-left:22px"><${TodoList} todos=${st.todos} /></div>`}
     </div>
     ${showJump && html`<button class="ibtn round solid jump" style="position:absolute;bottom:12px;right:14px" onClick=${() => { stick.current = true; ref.current.scrollTop = ref.current.scrollHeight; setShowJump(false); }} aria-label="Scroll to bottom"><${Icon} name="arrowDown" /></button>`}

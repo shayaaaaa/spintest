@@ -270,6 +270,14 @@ export async function getEngine(ref) {
   try {
     const engine = await loading;
     if (active.loading === loading) { active = { ref, engine, loading: null }; modelsStore.set({ loaded: ref }); setStatus({ state: 'ready', ref }); }
+    // The engine stopped while answering (WllamaEngine.answerFailure): it is dropped, and the next message loads the
+    // model again. The model's card shows why, with "Copy details"; so does the error under the answer (reportRef).
+    engine.onDead = (err) => {
+      err.reportRef = ref;
+      if (active.engine === engine) { active = { ref: null, engine: null, loading: null }; modelsStore.set({ loaded: null }); }
+      setStatus({ state: 'error', ref, text: err.message, log: err.log || null });
+      refreshModels().catch(() => {});
+    };
     if (m.engine === 'gguf') memNeedFor(m).then(async (gb) => (await import('../core/platform.js')).noteModelMemory(gb, true)).catch(() => {});
     return engine;
   } catch (e) {

@@ -3,11 +3,12 @@ import { html, useState, useEffect } from '../../../vendor/preact.mjs';
 import { useStore } from '../../core/store.js';
 import { Icon } from '../icons.js';
 import { confirmBigModel } from '../load-guard.js';
+import { copyLoadReport } from '../model-report.js';
 import { bus } from '../../core/bus.js';
 import { Seg, Progress, toast, confirmDialog, openMenu, Banner, openSheet, Empty } from '../kit.js';
 import { downloads, pause, resume, cancel, restorePending } from '../../models/downloader.js';
-import { modelsStore, refreshModels, installGGUF, installMLC, installONNX, installSafetensors, deleteModel, engineLabel, unloadLocal, getEngine, cancelLoad, loadReport } from '../../models/registry.js';
-import { GGUF_CATALOG, ONNX_CATALOG, TRAIN_CATALOG, memNeedGB, fitRating, catalogMem, startHere, quantOf, quantLabel } from '../../models/catalog.js';
+import { modelsStore, refreshModels, installGGUF, installMLC, installONNX, installSafetensors, deleteModel, engineLabel, unloadLocal, getEngine, cancelLoad } from '../../models/registry.js';
+import { GGUF_CATALOG, ONNX_CATALOG, TRAIN_CATALOG, memNeedGB, fitRating, catalogMem, startHere, quantOf, quantLabel, gpuFailedNow } from '../../models/catalog.js';
 import { searchModels, listFiles } from '../../models/hf.js';
 import { fmtBytes, fmtDuration } from '../../core/util.js';
 import { settings, setSetting } from '../../core/settings.js';
@@ -43,7 +44,7 @@ function LocalModels() {
     const usedAs = Object.entries(roles).filter(([, v]) => v === m.ref).map(([k]) => ROLE_LABELS[k] || k);
     const isLLM = m.kind === 'llm' && m.status === 'ready' && m.engine !== 'forge' || (m.engine === 'forge' && m.status === 'ready');
     return html`<div class="mcard"><div class="mi"><${Icon} name=${{ llm: 'cpu', vision: 'image', speech: 'mic', tts: 'speaker', embeddings: 'database', adapters: 'layers' }[m.kind] || 'cpu'} /></div>
-      <div class="grow" style="min-width:0"><div class="mt">${m.name || m.id}<span class="tag">${engineLabel(m.engine)}</span>${m.status !== 'ready' ? html`<span class="tag warn">${m.status}</span>` : ''}${loaded === m.ref ? html`<span class="tag ok">loaded</span>` : ''}${usedAs.map(u => html`<span class="tag accent">${u}</span>`)}${m.trainable ? html`<span class="tag">trainable</span>` : ''}${m.loadCrashed ? html`<span class="tag err">${m.loadCrashes > 1 ? `closed the app ${m.loadCrashes} times` : 'closed the app last time'}</span>` : ''}</div>
+      <div class="grow" style="min-width:0"><div class="mt">${m.name || m.id}<span class="tag">${engineLabel(m.engine)}</span>${m.status !== 'ready' ? html`<span class="tag warn">${m.status}</span>` : ''}${loaded === m.ref ? html`<span class="tag ok">loaded</span>` : ''}${usedAs.map(u => html`<span class="tag accent">${u}</span>`)}${m.trainable ? html`<span class="tag">trainable</span>` : ''}${m.loadCrashed ? html`<span class="tag err">${m.loadCrashes > 1 ? `closed the app ${m.loadCrashes} times` : 'closed the app last time'}</span>` : ''}${gpuFailedNow(m) ? html`<span class="tag warn" title=${`The GPU stopped llama.cpp while it answered (${m.gpuFailed.why})`}>runs on the CPU</span>` : ''}</div>
         <div class="ms">${m.kind}${m.params ? ' · ' + m.params : ''}${m.bytes ? ' · ' + fmtBytes(m.bytes) : ''}${quantNote(m)}${m.source?.repo ? ' · ' + m.source.repo : ''}</div>
         ${status?.ref === m.ref && status.state === 'loading' && html`<div style="margin-top:8px"><${Progress} value=${status.progress || 0} indet=${!status.progress} /><div class="small dim" style="margin-top:4px">${status.text}</div></div>`}
         ${status?.ref === m.ref && status.state === 'error' && html`<div class="small ${status.cancelled ? 'dim' : 'err'}" style="margin-top:6px">${status.text}</div>`}
@@ -52,7 +53,7 @@ function LocalModels() {
           ${isLLM && (loaded === m.ref ? html`<button class="btn sm" onClick=${() => unloadLocal()}>Unload</button>`
             : status?.ref === m.ref && status.state === 'loading' ? html`<button class="btn sm" onClick=${() => cancelLoad()}><${Icon} name="x" />Cancel</button>`
             : html`<button class="btn sm" onClick=${async () => { if (!(await confirmBigModel(m.ref))) return; getEngine(m.ref).then(() => toast(`${m.name} is loaded`, 'ok')).catch(e => e.cancelled || toast(e.message, 'err', 9000)); }}><${Icon} name="play" />Load</button>`)}
-          ${isLLM && (status?.ref === m.ref && status.state === 'error' && status.log || m.lastCrash && !(status?.ref === m.ref && status.state === 'loading')) && html`<button class="btn sm" onClick=${() => copyLoadReport(m)}><${Icon} name="copy" />Copy details</button>`}
+          ${isLLM && (status?.ref === m.ref && status.state === 'error' && status.log || m.lastCrash && !(status?.ref === m.ref && status.state === 'loading')) && html`<button class="btn sm" onClick=${() => copyLoadReport(m.ref)}><${Icon} name="copy" />Copy details</button>`}
           ${m.kind === 'embeddings' && html`<button class="btn sm" onClick=${() => setSetting('models.embed', 'onnx:' + m.source.repo)}>${settings.get().models?.embed === 'onnx:' + m.source?.repo ? 'Default for search' : 'Use for search'}</button>`}
           ${m.kind === 'speech' && html`<button class="btn sm" onClick=${() => setSetting('models.stt', 'onnx:' + m.source.repo)}>Use for dictation</button>`}
           <button class="btn sm danger" onClick=${async () => { if (await confirmDialog({ title: `Delete ${m.name || m.id}?`, message: `Frees ${fmtBytes(m.bytes || 0)}. You can download it again later.`, ok: 'Delete', danger: true })) { await deleteModel(m.ref); toast('Deleted'); } }}><${Icon} name="trash" /></button>
@@ -65,15 +66,6 @@ function quantNote(m) {
   if (m.engine !== 'gguf') return '';
   const file = m.gguf?.splitFrom || m.gguf?.files?.[0], q = quantOf(file);
   return q && !String(m.name || '').toUpperCase().includes(q.name) ? ' · ' + quantLabel(file) : '';
-}
-
-// Copies the load report (and saves it to the Hub, so it can also be shared as a file from there).
-async function copyLoadReport(m) {
-  const text = await loadReport(m.ref);
-  let copied = false;
-  try { await navigator.clipboard.writeText(text); copied = true; } catch {}
-  try { const vfs = await import('../../core/vfs.js'); await vfs.write('/logs/model-load.txt', new TextEncoder().encode(text)); } catch {}
-  toast(copied ? 'Details copied. Paste them into a message to the developer. Also saved in Hub → logs.' : 'Saved to Hub → logs → model-load.txt.', 'ok', 7000);
 }
 
 // How well a model fits in the memory this device gives it (catalog.memNeedGB against platform.modelMemoryGB).

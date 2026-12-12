@@ -117,7 +117,7 @@ export class Session {
     this.abort = new AbortController();
     const signal = this.abort.signal;
     const maxTurns = settings.get().agent?.maxTurns || 60;
-    this.set({ status: 'running', error: null });
+    this.set({ status: 'running', error: null, errorRef: null });
     let turns = 0;
     try {
       while (!signal.aborted) {
@@ -160,7 +160,7 @@ export class Session {
       for (const m of stop?.messages || []) this.notice(m);
     } catch (e) {
       if (e?.name === 'AbortError' || signal.aborted) this.markInterrupted();
-      else { console.error(e); this.set({ error: String(e?.message || e) }); }
+      else { console.error(e); this.set({ error: String(e?.message || e), errorRef: e?.reportRef || null }); }
     } finally {
       this.abort = null;
       this.set({ status: 'idle', live: null, pending: null });

@@ -1,8 +1,8 @@
 {
- "version": "e562fb4da306",
- "built": "2026-12-12T02:40:51.424Z",
+ "version": "bd4a213c47b9",
+ "built": "2026-12-12T04:51:22.505Z",
  "bytes": {
-  "core": 2737484,
+  "core": 2746917,
   "engines": 65546092
  },
  "core": [
@@ -104,6 +104,7 @@
   "src/ui/kit.js",
   "src/ui/layout.js",
   "src/ui/load-guard.js",
+  "src/ui/model-report.js",
   "src/ui/pickers.js",
   "src/ui/session/composer.js",
   "src/ui/session/prompts.js",

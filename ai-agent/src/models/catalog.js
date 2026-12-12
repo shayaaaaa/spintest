@@ -78,6 +78,10 @@ const tableBytes = (file) => { const q = quantOf(file)?.name || ''; return /F32/
 // tableCap gives that limit for a model (0: not worth it, or it would also push the layers' own tensors off the GPU).
 // outB/otherB come from the file's header (gguf-info.js); for other files they are estimated.
 export const TABLE_SHARE_MIN = 256e6;
+// Bumped when an update changes Safari's GPU path in llama.cpp: a model the GPU failed while answering (gpuFailed in
+// its manifest, WllamaEngine.answerFailure) runs on the CPU until then, and tries the GPU again after.
+export const GPU_FIX = 1;
+export const gpuFailedNow = (m) => m?.gpuFailed?.v === GPU_FIX;
 export const sharesTableHere = () => !!(env.get().ios || globalThis.__aiaShareTable);
 const tensorFacts = (sizeGB, mem, file) => ({
   outB: mem?.outB ?? (mem?.tied === false && mem?.extraGB != null ? mem.extraGB * 1e9 : mem?.embP ? mem.embP * tableBytes(file) : 0),

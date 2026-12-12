@@ -81,6 +81,11 @@ next launch says where the load had got to (for example "when it reserved 5.56 G
 means the file is too big for the phone) and marks the model with
 how often it happened. Such a model is then only loaded when you tap Load and confirm, never by chat or code
 completion in the background, and **Copy details** on it includes the engine's last lines before the crash.
+llama.cpp's GPU code used to give the GPU 30 seconds for any piece of work and then stop the engine for good, which
+a phone's first answer can exceed (Safari prepares each GPU program the first time it runs): the app gives it 5
+minutes and logs how long the GPU worked. If the engine stops while answering anyway, the error says why in
+llama.cpp's own words, with **Copy details**, and your next message (or *Try again*) loads the model again; if the
+GPU was the cause and the model fits in CPU memory, it runs on the CPU from then on.
 
 Everything is stored on the phone in the app's private storage (OPFS) under the **Hub** folder. Back it up from
 Settings → Storage & offline → Export Hub (a .zip without API keys) and restore it with Import.
@@ -161,6 +166,7 @@ suites; `--all` adds the slow ones that download real models (about an hour on a
 | --- | --- |
 | `smoke.mjs` | service worker, cross-origin isolation, OPFS, tabs, panes |
 | `models.mjs` | Hugging Face GGUF download (pause/resume), llama.cpp tool calling, embeddings |
+| `model-load.mjs` | loading GGUF models: progress, plain errors, the notice after iOS closes the app, Safari's engine (parts of big files, one vocabulary table, GPU waits over 30 s), an answer that stops the engine (reason, Copy details, Try again on the CPU) |
 | `downloads.mjs` | big files over 4 connections, resume after the app is killed, servers without Range, cancel |
 | `memory-test.mjs` | memory test: GPU, CPU, GPU upload and engine memory runs, the test inside the app, Stop, a run the system ends (renderer crashed mid-test), the result in model ratings and Studio → Memory |
 | `big-model.mjs` | a real 2.9 GB GGUF on Safari's 32-bit engine: fails read whole past 2 GB, loads read as parts |

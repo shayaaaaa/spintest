@@ -466,8 +466,7 @@ check('…and the iPhone estimate drops the table\'s two extra copies', share.ne
 
 // 9e. End to end, on the WebGPU path of Safari's engine: with the lower limit, llama.cpp keeps the output layer in CPU
 // memory and the GPU holds the layers only. (This browser's software GPU has no f16 shaders; the engine is told it
-// has, and the shaders are turned to f32: the results are wrong, but where the tensors go is real. The GPU attempt
-// then fails and the CPU one loads the model.)
+// has, and the shaders are turned to f32: the results are wrong, but where the tensors go is real.)
 const FAKE_F16 = `(()=>{if(typeof GPUAdapter=="undefined")return;
 const fd=Object.getOwnPropertyDescriptor(GPUAdapter.prototype,"features");Object.defineProperty(GPUAdapter.prototype,"features",{configurable:true,get(){const s=new Set(fd.get.call(this));s.add("shader-f16");return s}});
 const rd=GPUAdapter.prototype.requestDevice;GPUAdapter.prototype.requestDevice=function(d){if(d&&d.requiredFeatures)d={...d,requiredFeatures:[...d.requiredFeatures].filter(f=>f!=="shader-f16")};return rd.call(this,d)};
@@ -489,6 +488,12 @@ const placed = await page.evaluate(async (FAKE) => {
       try { log = (await reg.getEngine(m.ref)).loadLog; } catch (e) { log = e.log || []; }
       const gpuPart = log.slice(0, Math.max(0, log.findIndex(l => /^--- attempt: CPU/.test(l))) || undefined);
       out[shareOn ? 'on' : 'off'] = { gpu: MiB(gpuPart, /WebGPU model buffer size/), cpu: MiB(gpuPart, /CPU model buffer size/), attempt: gpuPart.find(l => /^--- attempt: GPU/.test(l)) || '', limit: gpuPart.some(l => /\[aia\] GPU tensor limit/.test(l)), mem: gpuPart.filter(l => /engine memory/.test(l)).length };
+      // It answers that way (the words are wrong here), and a long wait for the GPU shows in the answer's status.
+      if (shareOn) {
+        const status = [];
+        try { const r = await reg.chat(m.ref, { messages: [{ role: 'user', content: 'Hi' }], maxTokens: 1, temperature: 0, thinking: 'off', onEvent: (e) => { if (e.type === 'status') status.push(e.text); } }); out.answer = { ok: r.stopReason === 'max_tokens' || r.stopReason === 'end_turn', status }; }
+        catch (e) { out.answer = { err: e.message, status }; }
+      }
       try { await reg.unloadLocal(); } catch {}
     }
     await reg.refreshModels();
@@ -503,8 +508,82 @@ const placed = await page.evaluate(async (FAKE) => {
   const { off, on } = placed;
   check('without the limit the GPU holds the vocabulary table too', off?.gpu > 300 && off.cpu > 100 && !off.limit && !/output layer in CPU/.test(off.attempt), JSON.stringify(placed));
   check('with it the GPU holds the layers only, and the CPU the one table', on?.limit && /output layer in CPU memory \(GPU tensor limit/.test(on.attempt) && Math.abs(on.cpu - off.cpu) < 1 && Math.abs((off.gpu - on.gpu) - off.cpu) < 2, JSON.stringify(placed));
+  check('…it answers that way, and the answer\'s status says while the GPU works', placed.answer?.ok && /^GPU working on it… \d+ s$/.test(placed.answer.status[0] || '') && placed.answer.status.at(-1) === '', JSON.stringify(placed.answer));
   check('…the engine reports its memory, and the model\'s tensor sizes are kept in its manifest', on?.mem >= 1 && placed.manifest?.outB > 1e8 && placed.manifest?.otherB > 0, JSON.stringify(placed.manifest));
 }
+
+// 9f. An answer that stops the engine. Here the GPU fails the first new program of the answer (once the model has
+// loaded, this test gives the GPU invalid code for each new matrix multiply: "Error while parsing WGSL"), and llama.cpp answers
+// a GPU error by stopping the engine; wllama then answers everything with "wllama has crashed". The Chat tab says
+// why, with llama.cpp's own words and "Copy details"; "Try again" loads the model again, on the CPU (the GPU failed
+// it), and gets an answer. (Loading on the GPU also needs more than llama.cpp's 30 s for one wait on this software
+// GPU: "GPU work took".) Then the same GPU error while loading: the load goes on on the CPU.
+const BREAK_GPU = `(()=>{if(typeof GPUDevice=="undefined")return;let on=!!globalThis.__aiaBreakNow;addEventListener("message",e=>{if(e.data&&e.data.__aiaBreak)on=true});
+const cp=GPUDevice.prototype.createComputePipeline;GPUDevice.prototype.createComputePipeline=function(d){if(on&&d&&/^mul_mat/.test(d.label||""))d={...d,compute:{...d.compute,module:this.createShaderModule({code:"not wgsl"})}};return cp.call(this,d)}})();\n`;
+const dead = await page.evaluate(async (FAKE) => {
+  const val = WebAssembly.validate; WebAssembly.validate = (b) => (b && b.length === 13 && b[11] === 4) ? false : val(b);
+  globalThis.__aiaCompatPrelude = FAKE;
+  const reg = await import('./src/models/registry.js');
+  const { newSession } = await import('./src/agent/manager.js');
+  const { showTab } = await import('./src/ui/layout.js');
+  const { settings, setSetting } = await import('./src/core/settings.js');
+  const vfs = await import('./src/core/vfs.js');
+  const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B');
+  const out = {}, maxTokens = settings.get().agent?.maxTokens, thinking = settings.get().agent?.thinking;
+  const gpuOn = () => { for (const x of reg.modelsStore.get().local) if (x.ref === m.ref) x.gpu = true; };
+  const sub = reg.modelsStore.subscribe(gpuOn);
+  try {
+    setSetting('agent.maxTokens', 8); setSetting('agent.thinking', 'off');
+    reg.allowLoadAfterCrash(m.ref); gpuOn();
+    try { await reg.unloadLocal(); } catch {}
+    const eng = await reg.getEngine(m.ref);
+    out.onGpu = eng.onGpu; out.waits = eng.loadLog.filter(l => /\[aia\] GPU work took/.test(l)).length;
+    eng.w.proxy.worker.postMessage({ __aiaBreak: 1 });
+    showTab('chat');
+    const s = newSession('chat', { model: m.ref });
+    await s.send('Say hi');
+    out.error = s.s.error; out.errorRef = s.s.errorRef;
+    const st = reg.modelsStore.get();
+    out.loaded = st.loaded; out.status = st.status?.state;
+    await new Promise(r => setTimeout(r, 300));
+    const box = document.querySelector('.chat .err-box');
+    out.buttons = box ? [...box.querySelectorAll('button')].map(b => b.textContent.trim()) : [];
+    await vfs.rm('/logs/model-load.txt', { silent: true }).catch(() => {});
+    box?.querySelector('button:last-child')?.click();
+    for (let i = 0; i < 50 && !(await vfs.exists('/logs/model-load.txt')); i++) await new Promise(r => setTimeout(r, 100));
+    out.report = (await vfs.readText('/logs/model-load.txt').catch(() => '')).split('\n').filter(l => /^Result:|stopped while answering/.test(l));
+    out.flag = reg.manifestFor(m.ref)?.gpuFailed || (await vfs.readJSON(m.dir + '/manifest.json', {})).gpuFailed || null;
+    [...(document.querySelector('.chat .err-box')?.querySelectorAll('button') || [])].find(b => /Try again/.test(b.textContent))?.click();
+    for (let i = 0; i < 1200 && (s.s.status !== 'idle' || !s.s.messages.some(x => x.role === 'assistant')) && !s.s.error; i++) await new Promise(r => setTimeout(r, 250));
+    out.error2 = s.s.error;
+    out.second = s.s.messages.filter(x => x.role === 'assistant').length;
+    const eng2 = await reg.getEngine(m.ref);
+    out.cpuLine = eng2.loadLog.some(l => /the GPU stopped llama\.cpp while this model answered/.test(l));
+    out.onGpu2 = eng2.onGpu;
+    // The same GPU error while loading (llama.cpp runs the model once at the end of a load).
+    await reg.unloadLocal();
+    const man = await vfs.readJSON(m.dir + '/manifest.json', {}); delete man.gpuFailed; await vfs.writeJSON(m.dir + '/manifest.json', man);
+    await reg.refreshModels(); gpuOn();
+    globalThis.__aiaCompatPrelude = 'globalThis.__aiaBreakNow=1;' + FAKE;
+    try { const eng3 = await reg.getEngine(m.ref); out.load3 = { cpu: eng3.cpuFallback === true && eng3.onGpu === false, attempts: eng3.loadLog.filter(l => /^--- /.test(l)) }; }
+    catch (e) { out.load3 = { err: e.message, attempts: (e.log || []).filter(l => /^--- /.test(l)) }; }
+  } finally {
+    sub();
+    setSetting('agent.maxTokens', maxTokens); setSetting('agent.thinking', thinking);
+    try { await reg.unloadLocal(); } catch {}
+    const man = await vfs.readJSON(m.dir + '/manifest.json', {}); delete man.gpuFailed; await vfs.writeJSON(m.dir + '/manifest.json', man);
+    await vfs.rm('/logs/model-load.txt', { silent: true }).catch(() => {});
+    WebAssembly.validate = val; delete globalThis.__aiaCompatPrelude; localStorage.removeItem('aia.wllama.hints');
+    await reg.refreshModels();
+  }
+  return out;
+}, FAKE_F16 + BREAK_GPU);
+check('on this software GPU, loading needs more than llama.cpp\'s 30 s for one wait, and gets it', dead.onGpu && dead.waits >= 1, JSON.stringify(dead));
+check('an answer that stops the engine says why, in llama.cpp\'s words', /the phone's GPU reported an error \(Device error! .*WGSL.*\) while answering/.test(dead.error || '') && /on the CPU this time/.test(dead.error) && !/has crashed/.test(dead.error), dead.error);
+check('…with "Try again" and "Copy details", and the report says it too', dead.errorRef && dead.buttons.join('|') === 'Try again|Copy details' && dead.report.some(l => /^Result: .*GPU reported an error/.test(l)) && dead.report.some(l => /stopped while answering: .*Device error/.test(l)), JSON.stringify({ b: dead.buttons, r: dead.report }));
+check('…the dead engine is let go, and the model is marked to run on the CPU', !dead.loaded && dead.status === 'error' && /Device error/.test(dead.flag?.why || ''), JSON.stringify({ loaded: dead.loaded, status: dead.status, flag: dead.flag }));
+check('"Try again" loads it again on the CPU and gets an answer', !dead.error2 && dead.second >= 1 && dead.cpuLine && dead.onGpu2 === false, JSON.stringify({ e: dead.error2, n: dead.second, cpu: dead.cpuLine, gpu: dead.onGpu2 }));
+check('a GPU error while loading goes on on the CPU (not again on the GPU)', dead.load3?.cpu && dead.load3.attempts.length === 3 && /^--- attempt: GPU/.test(dead.load3.attempts[0]) && /^--- failed: .*while starting \(Device error! .*WGSL/.test(dead.load3.attempts[1]) && /^--- attempt: CPU/.test(dead.load3.attempts[2]), JSON.stringify(dead.load3));
 
 // 11. Engine updates reach phones that already cached the engine. A phone had the old (unpatched) vendor/wllama.mjs
 // in its engine cache, which was never refreshed. After an update, stale engine files are dropped and fetched anew.
