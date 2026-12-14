@@ -100,7 +100,7 @@ export class Session {
     const hook = await runHooks('UserPromptSubmit', { prompt: text, cwd: this.cwd }, { cwd: this.cwd }).catch(() => ({ messages: [] }));
     if (hook.block) { this.notice('Prompt blocked by a hook: ' + hook.block, 'err'); return; }
     for (const m of hook.messages) content.push({ type: 'text', text: `<hook-context>${m}</hook-context>` });
-    this.push({ role: 'user', content: content.length === 1 && content[0].type === 'text' ? content[0].text : content });
+    this.push({ role: 'user', content: content.length === 1 && content[0].type === 'text' ? content[0].text : content, _t: Date.now() });
     if (this.s.title === 'New session' && text) this.set({ title: titleFrom(text) });
     this.checkpoints.push({ at: this.s.messages.length - 1, files: new Map() });
     return this.loop();
@@ -171,7 +171,7 @@ export class Session {
 
   flushQueue() {
     const items = this.queue; this.queue = []; this.set({ queued: [] });
-    this.push({ role: 'user', content: items.flatMap(q => [...(q.attachments || []), { type: 'text', text: q.text }]) });
+    this.push({ role: 'user', content: items.flatMap(q => [...(q.attachments || []), { type: 'text', text: q.text }]), _t: Date.now() });
   }
 
   markInterrupted() {
@@ -207,22 +207,26 @@ export class Session {
     this.set(s => ({ ...s, usage: { input: s.usage.input + (u.input || 0), output: s.usage.output + (u.output || 0), cost: (s.usage.cost || 0) + cost, tps: u.tps || s.usage.tps } }));
   }
 
-  // Strips UI-only fields; clips old large tool results for small local context windows.
+  // Strips UI-only fields; clips old large tool results for small local context windows. Local models see when each
+  // of the user's messages was sent ("[Sat, Dec 12, 5:42 PM]" in front of it): their prompt has no time of day, so that
+  // its start stays the same and only new messages are read. A message keeps the time it was sent, so the prompt the
+  // model already read never changes.
   messagesForModel() {
     const msgs = this.s.messages.filter(m => !m._hidden);
     const local = this.isLocal();
     const keepFull = 4;
     return msgs.map((m, i) => {
-      if (typeof m.content === 'string') return { role: m.role, content: m.content };
+      const at = local && m.role === 'user' && m._t ? `[${sentAt(m._t)}]` : '';
+      if (typeof m.content === 'string') return { role: m.role, content: at ? `${at} ${m.content}` : m.content };
       const old = local && i < msgs.length - keepFull;
-      return { role: m.role, content: m.content.map(b => {
+      return { role: m.role, content: [...(at ? [{ type: 'text', text: at }] : []), ...m.content.map(b => {
         if (b.type === 'tool_result') {
           const c = old && typeof b.content === 'string' && b.content.length > 1500 ? clip(b.content, 1500) : b.content;
           return { type: 'tool_result', tool_use_id: b.tool_use_id, content: c, ...(b.is_error ? { is_error: true } : {}) };
         }
         if (b.type === 'thinking' && !b.signature) return null;
         return b;
-      }).filter(Boolean) };
+      }).filter(Boolean)] };
     }).filter(m => typeof m.content === 'string' ? m.content : m.content.length);
   }
 
@@ -334,13 +338,13 @@ export class Session {
   // ---------- context management ----------
   estimateTokens(system = '', tools = []) {
     let n = estimateTokens(system) + estimateTokens(JSON.stringify(tools.map(t => [t.name, t.description, t.input_schema])));
-    for (const m of this.s.messages) n += estimateTokens(typeof m.content === 'string' ? m.content : JSON.stringify(m.content.map(b => b.type === 'image' ? { type: 'image' } : b))) + (blocks(m.content).filter(b => b.type === 'image').length * 1200);
+    for (const m of this.s.messages) if (!m._hidden) n += estimateTokens(typeof m.content === 'string' ? m.content : JSON.stringify(m.content.map(b => b.type === 'image' ? { type: 'image' } : b))) + (blocks(m.content).filter(b => b.type === 'image').length * 1200);
     return n;
   }
 
   async maybeCompact(ref, system, tools) {
     const cfg = settings.get().agent || {};
-    if (cfg.autoCompact === false || this.s.messages.length < 6) return;
+    if (cfg.autoCompact === false || this.s.messages.filter(m => !m._hidden).length < 6) return;
     const limit = contextWindow(ref);
     const used = this.estimateTokens(system, tools);
     if (used < limit * (cfg.compactAt || 0.8)) return;
@@ -348,21 +352,55 @@ export class Session {
     await this.compact('', ref);
   }
 
+  // Summarizes the older part of the conversation so it fits the model's context again. The older messages stay in the
+  // session, marked _hidden: the screen still shows them, but the model gets the summary in their place.
   async compact(instructions = '', ref = this.modelRef()) {
-    const msgs = this.s.messages;
+    const all = this.s.messages;
+    const live = all.map((m, i) => [m, i]).filter(([m]) => !m._hidden);
+    const msgs = live.map(([m]) => m);
     if (msgs.length < 3) return;
     // Keep the last exchange intact; summarize everything before it.
     let cut = msgs.length - 2;
     while (cut > 0 && !(msgs[cut].role === 'user' && typeof msgs[cut].content === 'string')) cut--;
     if (cut <= 1) cut = Math.max(1, msgs.length - 2);
-    const older = msgs.slice(0, cut);
-    const transcript = older.map(m => `${m.role.toUpperCase()}: ${blocks(m.content).map(b => b.type === 'text' ? b.text : b.type === 'tool_use' ? `[called ${b.name} ${JSON.stringify(b.input).slice(0, 300)}]` : b.type === 'tool_result' ? `[result: ${toolResultText(b.content).slice(0, this.isLocal() ? 300 : 1200)}]` : '').join('\n')}`).join('\n\n');
-    const prompt = `Summarize this conversation so work can continue seamlessly. Include: the user's goals and requests, decisions made, files created/changed (paths), commands run and their important results, errors and how they were fixed, the current state, and what remains to do. Be specific and complete but concise.${instructions ? `\nExtra instructions: ${instructions}` : ''}\n\n<conversation>\n${clip(transcript, this.isLocal() ? 12000 : 400000)}\n</conversation>`;
-    const r = await chat(ref, { system: 'You write precise summaries of agent sessions.', messages: [{ role: 'user', content: prompt }], maxTokens: this.isLocal() ? 1024 : 8000, thinking: 'off' });
+    const older = msgs.slice(0, cut), local = this.isLocal();
+    const who = (m) => m.role.toUpperCase() + (m.role === 'user' && m._t ? ` [${sentAt(m._t)}]` : '');
+    const transcript = older.map(m => `${who(m)}: ${blocks(m.content).map(b => b.type === 'text' ? b.text : b.type === 'tool_use' ? `[called ${b.name} ${JSON.stringify(b.input).slice(0, 300)}]` : b.type === 'tool_result' ? `[result: ${toolResultText(b.content).slice(0, local ? 300 : 1200)}]` : '').join('\n')}`).join('\n\n');
+    const what = this.kind === 'chat'
+      ? `Summarize this chat so it can continue seamlessly. Include: what the user told you about themselves and other people (names, places, preferences, dates, plans), what they asked and what you answered, and anything left open. Leave out what didn't come up. Be specific but concise.`
+      : `Summarize this conversation so work can continue seamlessly. Include: what the user told you about themselves and other people (names, places, preferences, dates, plans), the user's goals and requests, decisions made, files created/changed (paths), commands run and their important results, errors and how they were fixed, the current state, and what remains to do. Be specific and complete but concise.`;
+    const ask = (max) => `${what}${instructions ? `\nExtra instructions: ${instructions}` : ''}\n\n<conversation>\n${clip(transcript, max)}\n</conversation>`;
+    // A local model reads the conversation in one prompt, so it must fit its context with room for the summary
+    // (about 3.2 characters a token; less if the model says it was still too long).
+    const ctxTokens = contextWindow(ref), outTokens = local ? Math.min(1024, Math.round(ctxTokens / 4)) : 8000;
+    let max = local ? Math.max(1500, Math.round((ctxTokens - outTokens - 400) * 3.2)) : 400000, r;
+    for (let tries = 0; ; tries++) {
+      try { r = await chat(ref, { system: 'You write precise summaries of conversations.', messages: [{ role: 'user', content: ask(max) }], maxTokens: outTokens, thinking: 'off' }); break; }
+      catch (e) { if (tries < 2 && local && /context|exceed|too long|n_ctx/i.test(e.message || '')) { max = Math.round(max * 0.6); continue; } throw e; }
+    }
     const summary = textOf(r.content).trim();
     if (!summary) throw new Error('Compaction failed: the model returned no summary.');
-    this.set(s => ({ ...s, messages: [{ role: 'user', content: `This session is being continued from an earlier conversation that ran out of context. Summary of the earlier part:\n\n${summary}`, _meta: 'summary' }, { role: 'assistant', content: 'Understood. I have the context from the summary and will continue from there.', _meta: 'summary' }, ...msgs.slice(cut)], notices: [...s.notices, { at: 0, text: 'Conversation compacted', kind: 'info', t: Date.now() }] }));
+    // The user's own words from the summarized part go with the summary, shortened: a small model's summary can miss
+    // what the user said (a name, a date), and these lines keep it word for word. They're carried to later summaries.
+    const said = fitSaid(older.flatMap(m => m._meta === 'summary' ? m._said || [] : m.role === 'user' && !m._meta ? [{ t: m._t, text: userText(m.content) }] : []).filter(x => x.text),
+      Math.round(Math.min(ctxTokens * 0.2, 12000) * 3.2));
+    const saidText = said.length ? `\n\nWhat the user wrote in that part (their own words${said.some(x => x.cut) ? ', shortened' : ''}):\n${said.map(x => `- ${x.t ? `[${sentAt(x.t)}] ` : ''}${x.text}`).join('\n')}` : '';
+    const first = live[cut][1]; // where the kept messages start in the full list
+    const gone = new Set(older);
+    const pair = [{ role: 'user', content: `This session is being continued from an earlier conversation that ran out of context. Summary of the earlier part:\n\n${summary}${saidText}`, _meta: 'summary', _said: said.map(({ t, text }) => ({ t, text })) },
+      { role: 'assistant', content: 'Understood. I have the context from the summary and will continue from there.', _meta: 'summary' }];
+    for (const cp of this.checkpoints) if (cp.at >= first) cp.at += pair.length;
+    this.set(s => ({ ...s, messages: [...s.messages.slice(0, first).map(m => gone.has(m) ? { ...m, _hidden: true } : m), ...pair, ...s.messages.slice(first)],
+      notices: [...s.notices.map(n => n.at >= first ? { ...n, at: n.at + pair.length } : n), { at: first, text: 'Conversation compacted', kind: 'info', t: Date.now() }] }));
     await this.save();
+  }
+
+  // Keeps the first n messages. If that goes back into a part that was summarized, the summaries go and the model
+  // gets those messages again in full (it summarizes them again if they still don't fit).
+  cutTo(n) {
+    let msgs = this.s.messages.slice(0, n);
+    if (msgs.some(m => m._hidden) && !msgs.some(m => m._meta === 'summary' && !m._hidden)) msgs = msgs.filter(m => m._meta !== 'summary').map(({ _hidden, ...m }) => m);
+    this.set({ messages: msgs });
   }
 
   // Restores files changed since the last user message and removes that exchange.
@@ -374,7 +412,7 @@ export class Session {
       if (before == null) await vfs.rm(path).catch(() => {}); else await vfs.write(path, before);
       n++;
     }
-    this.set(s => ({ ...s, messages: s.messages.slice(0, cp.at) }));
+    this.cutTo(cp.at);
     await this.save();
     return n;
   }
@@ -393,6 +431,27 @@ function slimRuns(runs) {
     out[k] = { ...v, progress: null, display: d?.kind === 'diff' && (d.before?.length + d.after?.length > 200000) ? { ...d, before: '', after: '', truncated: true } : d };
   }
   return out;
+}
+
+// The text the user typed in a message (not attached files or hook output).
+function userText(content) {
+  return blocks(content).filter(b => b.type === 'text' && !b.text.startsWith('<file path=') && !b.text.startsWith('<hook-context>')).map(b => b.text).join('\n').trim();
+}
+
+// Shortens the user's messages to fit `max` characters: each gets an equal share (at least 100 characters); if even
+// that is too much, the first and the latest messages stay and the middle ones go.
+function fitSaid(said, max) {
+  if (said.reduce((n, x) => n + x.text.length + 30, 0) <= max) return said;
+  let keep = said;
+  const room = Math.floor(max / 130);
+  if (said.length > room) keep = [...said.slice(0, Math.ceil(room / 2)), ...said.slice(said.length - Math.floor(room / 2))];
+  const per = Math.max(100, Math.floor(max / keep.length) - 30);
+  return keep.map(x => x.text.length > per ? { ...x, text: x.text.slice(0, per - 1).trimEnd() + '…', cut: true } : x);
+}
+
+// When a user message was sent, as local models see it: "Sat, Dec 12, 5:42 PM".
+export function sentAt(t) {
+  return new Date(t).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 }
 
 function titleFrom(text) {

@@ -96,6 +96,51 @@ await test('permission prompt in ask mode', async () => {
   assert(f && f.includes('approved'), 'file written after approval: ' + f);
 });
 
+await test('local model: each message keeps the time it was sent; summarized messages stay on screen', async () => {
+  const r = await page.evaluate(async () => {
+    const { Session, sentAt } = await import('./src/agent/session.js');
+    const { buildSystemPrompt } = await import('./src/agent/context.js');
+    const local = new Session({ kind: 'chat', model: 'local:llm/Qwen3-0.6B-Q4_K_M' });
+    const t1 = Date.UTC(2026, 11, 12, 17, 42), t2 = t1 + 7 * 60e3;
+    local.set({ messages: [{ role: 'user', content: 'hi', _t: t1 }, { role: 'assistant', content: 'Hello!' }] });
+    const before = local.messagesForModel();
+    local.push({ role: 'user', content: [{ type: 'text', text: 'and now?' }], _t: t2 });
+    const after = local.messagesForModel();
+    const cloud = new Session({ kind: 'chat', model: 'cloud:anthropic/claude-sonnet-5-5' });
+    cloud.set({ messages: [{ role: 'user', content: 'hi', _t: t1 }] });
+    const sys = await buildSystemPrompt(local, { compact: true });
+    // What a compaction leaves: the older messages hidden from the model, then the summary, then the kept ones.
+    const s = new Session({ kind: 'chat', model: 'local:llm/Qwen3-0.6B-Q4_K_M' });
+    s.set({ messages: [{ role: 'user', content: 'My dog is Biscuit.', _t: t1, _hidden: true }, { role: 'assistant', content: 'Nice!', _hidden: true },
+      { role: 'user', content: 'This session is being continued … Summary of the earlier part:\n\nThe user has a dog called Biscuit.', _meta: 'summary' }, { role: 'assistant', content: 'Understood.', _meta: 'summary' },
+      { role: 'user', content: 'What is the capital of Peru?', _t: t2 }, { role: 'assistant', content: 'Lima.' }] });
+    const model = s.messagesForModel().map(m => typeof m.content === 'string' ? m.content : '').join(' | ');
+    const { getSession } = await import('./src/agent/manager.js');
+    const { showTab } = await import('./src/ui/layout.js');
+    const chat = await getSession('chat');
+    const saved = chat?.s.messages;
+    let screen = '', note = 0;
+    if (chat) {
+      showTab('chat');
+      chat.set({ messages: s.s.messages });
+      await new Promise(res => setTimeout(res, 400));
+      screen = document.querySelector('.chat-inner')?.innerText || '';
+      note = document.querySelectorAll('.chat-summary').length;
+      chat.cutTo(2); // regenerate an answer from before the summary: the model gets those messages back in full
+    }
+    const cut = chat ? chat.s.messages.map(m => [m.content, !!m._hidden, m._meta || '']) : null;
+    if (chat) { chat.set({ messages: saved || [] }); showTab('agent'); }
+    return { first: before[0].content, same: JSON.stringify(before) === JSON.stringify(after.slice(0, 2)), last: after[2].content.map(b => b.text).join('\n'),
+      cloud: cloud.messagesForModel()[0].content, stamp: sentAt(t1), sys: /starts with the time it was sent/.test(sys), model, screen, note, cut };
+  });
+  assert(r.first === `[${r.stamp}] hi` && /\d:\d\d/.test(r.stamp), 'a local model sees the time a message was sent: ' + JSON.stringify(r));
+  assert(r.same && r.last.startsWith('[') && r.last.endsWith('and now?'), 'older messages read the same after a new one: ' + JSON.stringify(r));
+  assert(r.cloud === 'hi' && r.sys, 'cloud models get no stamp; the local prompt says what the stamp is: ' + JSON.stringify(r));
+  assert(!r.model.includes('My dog is Biscuit.') && r.model.includes('Summary of the earlier part') && r.model.includes('capital of Peru'), 'the model gets the summary, not the hidden messages: ' + r.model);
+  assert(r.screen.includes('My dog is Biscuit.') && r.screen.includes('Lima.') && r.note === 1, 'summarized messages stay on the Chat screen with one note: ' + JSON.stringify(r));
+  assert(JSON.stringify(r.cut) === JSON.stringify([['My dog is Biscuit.', false, ''], ['Nice!', false, '']]), 'cutting back before the summary restores those messages: ' + JSON.stringify(r.cut));
+});
+
 const errs = logs.filter(l => /pageerror|\[error\]/.test(l) && !/404|Failed to load resource/.test(l));
 if (errs.length) console.log('console errors:\n' + errs.slice(0, 20).join('\n'));
 await browser.close();

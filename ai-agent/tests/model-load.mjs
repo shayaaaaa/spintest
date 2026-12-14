@@ -700,6 +700,56 @@ await page.evaluate(async () => { const reg = await import('./src/models/registr
 check('a loaded model\'s card offers Copy details', okBtns === 1, okBtns);
 check('…its report says where it runs and has the load and each answer\'s speed', /^Status: loaded on the CPU/m.test(okReport) && /^--- attempt: CPU/m.test(okReport) && /^--- answer on the CPU: \d+ prompt tokens read in [\d.]+ s, \d+ written in [\d.]+ s/m.test(okReport) && !/\(no log\)/.test(okReport), okReport.split('\n').filter(l => /^Status|^--- /.test(l)).join(' | ').slice(0, 600));
 
+// 9i. A chat that outgrows the model's context (scaled down to 2048 tokens): the older part is summarized, the user's
+// own words go with the summary, and the model still knows a fact from the start of the chat and one from MEMORY.md.
+// The summarized messages stay in the session (hidden from the model), and the next message only reads what is new.
+const long = await page.evaluate(async () => {
+  const reg = await import('./src/models/registry.js');
+  const vfs = await import('./src/core/vfs.js');
+  const { Session } = await import('./src/agent/session.js');
+  const { buildSystemPrompt } = await import('./src/agent/context.js');
+  const { toolsFor } = await import('./src/agent/tools/index.js');
+  const { textOf } = await import('./src/models/content.js');
+  const { settings, setSetting } = await import('./src/core/settings.js');
+  const old = { mem: await vfs.readText('/memory/MEMORY.md').catch(() => null), agent: { ...settings.get().agent } };
+  await vfs.write('/memory/MEMORY.md', "# Memory\n- The user's favorite color is teal.\n");
+  setSetting('agent.maxTokens', 60); setSetting('agent.thinking', 'off'); setSetting('agent.temperature', 0);
+  const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B'); m.gpu = false;
+  const ctx0 = m.context; m.context = 2048;
+  try { await reg.unloadLocal(); } catch {}
+  const eng = await reg.getEngine(m.ref);
+  const s = new Session({ kind: 'chat', model: m.ref, allowedTools: ['Recall', 'Memory'], extraSystem: '# Chat mode\nYou are chatting with the user in the Chat tab. Answer briefly.' });
+  const facts = ['Tea began in southwest China and reached Europe in the 1600s.', 'Suspension bridges hang the deck from cables over towers.', 'Sourdough rises with wild yeast from a starter.', 'The moon pulls the oceans into two bulges, so most coasts get two tides a day.'];
+  let t = Date.now() - 3600e3;
+  const msgs = [{ role: 'user', content: 'Hi! My dog is called Biscuit.', _t: t }, { role: 'assistant', content: 'Hi! Nice to meet you and Biscuit.' }];
+  const system = await buildSystemPrompt(s, { compact: true }), tools = await toolsFor(s);
+  for (let i = 0; i < 60; i++) {
+    s.set({ messages: msgs.slice() });
+    if (s.estimateTokens(system, tools) >= 2048 * 0.81) break;
+    t += 5 * 60e3;
+    msgs.push({ role: 'user', content: `Tell me a fact, number ${i + 1}.`, _t: t }, { role: 'assistant', content: facts[i % facts.length] + ' ' + facts[(i + 1) % facts.length] });
+  }
+  const before = s.s.messages.length, day = new Date().toDateString();
+  const n0 = eng.loadLog.length;
+  await s.send('What is my dog called, and what is my favorite color? One short sentence.');
+  const reply = textOf([...s.s.messages].reverse().find(x => x.role === 'assistant')?.content || '');
+  const sum = s.s.messages.find(x => x._meta === 'summary' && x.role === 'user' && !x._hidden);
+  await s.send('Thanks. Was that the same day? One word.');
+  const newDay = new Date().toDateString() !== day; // the prompt's date changed: one full read is right then
+  const reads = eng.loadLog.slice(n0).filter(l => /^--- answer/.test(l)).map(l => +l.match(/(\d+) prompt tokens/)[1]);
+  const hidden = s.s.messages.filter(x => x._hidden).length;
+  const inModel = s.messagesForModel().some(x => typeof x.content === 'string' && /^\[[^\]]+\] Hi! My dog/.test(x.content));
+  m.context = ctx0;
+  try { await reg.unloadLocal(); } catch {}
+  if (old.mem != null) await vfs.write('/memory/MEMORY.md', old.mem); else await vfs.rm('/memory/MEMORY.md').catch(() => {});
+  for (const k of ['maxTokens', 'thinking', 'temperature']) setSetting('agent.' + k, old.agent[k]);
+  return { before, err: s.s.error, reply, said: /their own words/.test(sum?.content || '') && (sum?.content || '').includes('My dog is called Biscuit.'), hidden, inModel, reads, newDay };
+});
+check('a long chat is summarized when it outgrows the context, without an error', long.err == null && long.hidden >= 4 && long.reads.length >= 3, JSON.stringify(long));
+check('…the user\'s own words from the summarized part go with the summary', long.said && !long.inModel, JSON.stringify(long));
+check('…the model still knows a fact from the start of the chat and one from MEMORY.md', /biscuit/i.test(long.reply) && /teal/i.test(long.reply), long.reply);
+check('…and the next message only reads what is new', long.reads[long.reads.length - 1] < 150 || long.newDay, JSON.stringify(long.reads) + (long.newDay ? ' (the date changed meanwhile)' : ''));
+
 // 11. Engine updates reach phones that already cached the engine. A phone had the old (unpatched) vendor/wllama.mjs
 // in its engine cache, which was never refreshed. After an update, stale engine files are dropped and fetched anew.
 const cache = await page.evaluate(async () => {

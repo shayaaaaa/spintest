@@ -96,6 +96,26 @@ TodoWrite: its tools are Recall and Memory (plus web search with DeepSearch), so
 skills and coding only slowed every first message (1390 → 685 tokens). The agent on a local model already uses the
 `core` tool profile (15 tools with short descriptions). `tests/agent.mjs` checks both.
 
+**Message times** (`session.messagesForModel`): since a local model's prompt has no time of day, each user message
+reaches it with the time it was sent in front ("[Sat, Dec 12, 5:42 PM] …", from `_t`, set in `send`), and the
+prompt says what the brackets are. A message keeps its time, so what the model already read never changes. Cloud
+models get the time in the system prompt as before.
+
+**Long conversations** (`session.maybeCompact`, `compact`): when the conversation reaches 80% of the model's context
+(estimated at 3.6 characters a token), the model summarizes everything before the last exchange. The Chat tab gets a
+chat summary prompt (what the user said about themselves and others, what was asked and answered); the agent keeps
+the work-oriented one, which now also asks for those facts. A small model's summary can still miss things (Qwen3 0.6B
+dropped every fact with the old prompt), so the user's own messages from that part go with the summary word for word,
+shortened to fit 20% of the context (`fitSaid`: an equal share each; if too many, the first and latest stay), and
+are carried into later summaries (`_said`). For a local model, the conversation it summarizes is cut to fit its
+context with room for the summary (about 3.2 characters a token, 40% less and again if the engine says it was too
+long). The summarized messages stay in the session, marked `_hidden`: the screen still shows them, the model gets the
+summary instead (a note in Chat shows it). Regenerating or rewinding to a message before the summary brings those
+messages back in full (`cutTo`). MEMORY.md is in every system prompt, so nothing in it is ever summarized away.
+Measured in Chromium on the CPU, 4096-token context: Qwen3.5 2B read 2196 tokens and wrote 444 for the summary (its
+summary kept the user's facts), then read the new prompt in full once (1857 tokens); the next message read 197.
+`tests/model-load.mjs` 9i runs a scaled-down case (2048 tokens) with Qwen3 0.6B.
+
 ### Downloads (`src/models/downloader.js`)
 
 - Models download one after another (the first one is usable sooner, and they share the same link). Inside a model,

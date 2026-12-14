@@ -18,6 +18,9 @@ async function projectSnapshot(cwd, max = 40) {
 // session started in that folder.
 // The Chat tab gets a short prompt: it has no file, skill or coding tools, so the agent's sections for those only made
 // every first message slower.
+// Local models get the time of day from the user's messages (session.messagesForModel), not from here.
+const SENT_AT = `\n- Each of the user's messages starts with the time it was sent, in square brackets. Don't write these times in your answers unless asked.`;
+
 export async function buildSystemPrompt(session, { compact = false } = {}) {
   const cwd = session.cwd;
   const now = new Date();
@@ -27,7 +30,7 @@ export async function buildSystemPrompt(session, { compact = false } = {}) {
   const memory = await vfs.readText('/memory/MEMORY.md').catch(() => '');
   if (chat) {
     const parts = [`You are Ai Agent, an AI assistant that runs on the user's phone (an iPhone Duo foldable).`,
-      `# Environment\n- Date: ${date}\n- Network: ${online ? 'online' : 'OFFLINE (web tools will fail; answer from your own knowledge)'}`];
+      `# Environment\n- Date: ${date}${compact ? SENT_AT : ''}\n- Network: ${online ? 'online' : 'OFFLINE (web tools will fail; answer from your own knowledge)'}`];
     if (memory.trim()) parts.push(`# User memory (from ~/memory/MEMORY.md, always loaded)\n${truncate(memory.trim(), compact ? 2500 : 8000)}`);
     if (session.extraSystem) parts.push(session.extraSystem);
     return parts.join('\n\n');
@@ -48,7 +51,7 @@ export async function buildSystemPrompt(session, { compact = false } = {}) {
   parts.push(`# Environment
 - Working directory: ${cwd}${projectRoot(cwd) ? ` (project "${projectRoot(cwd).split('/').pop()}")` : ''}
 - Hub root is "/" (also "~"): /workspace (projects), /memory, /skills, /tools, /agents, /knowledge, /datasets, /models, /training, /settings
-- Date: ${date}
+- Date: ${date}${compact ? SENT_AT : ''}
 - Network: ${online ? 'online' : 'OFFLINE (web tools will fail; work with local files and your own knowledge)'}
 - Permission mode: ${session.mode}
 - Shell: jsh (POSIX-like, runs in the browser). Python 3.13 via the Python tool. No npm/pip from PyPI; use plain ES modules and the bundled Python packages.

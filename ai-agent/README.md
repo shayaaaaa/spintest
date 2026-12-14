@@ -95,7 +95,20 @@ in Studio → Models gives its log so far: how it loaded, whether it runs on the
 answer took to read the prompt and to write the reply.
 On a local model, only the first message reads the whole prompt: the prompt's start stays the same from message to
 message (no time of day, the folder listing from the start of the session), so later messages only read what is new.
-The Chat tab's prompt is half the size it was.
+The Chat tab's prompt is half the size it was. Each of your messages reaches a local model with the time you sent it,
+so it knows the time of day without the prompt's start changing.
+
+**Long chats.** When a chat fills about 80% of the model's context, the model summarizes the older part and carries
+on from the summary. Your own messages from that part go with the summary word for word (shortened if there are many),
+so names, places and dates you mentioned aren't lost even if the model's summary leaves them out. MEMORY.md is in
+every prompt and is never summarized. The older messages stay on screen; a note marks where the summary starts. Tested
+in Chromium with a long chat that started "my dog is called Biscuit, and my sister Layla lives in Toronto", plus
+"favorite color is teal" in MEMORY.md: after the summary, Qwen3.5 2B answered "Biscuit is my dog, Layla lives in
+Toronto, and my favorite color is teal", and Qwen3 0.6B got all three too (before this change, 0.6B's summary kept
+none of them and the earlier messages disappeared from the screen). Summarizing makes one reply slow: at the iPhone
+GPU's measured speed (about 45 tokens a second read, 15 written) that's roughly 2 minutes with a 4096-token context
+and 4 with 8192 (reading the chat, writing the summary, then reading the new, shorter prompt). After that, messages
+read only what is new again.
 
 Everything is stored on the phone in the app's private storage (OPFS) under the **Hub** folder. Back it up from
 Settings → Storage & offline → Export Hub (a .zip without API keys) and restore it with Import.
@@ -176,11 +189,11 @@ suites; `--all` adds the slow ones that download real models (about an hour on a
 | --- | --- |
 | `smoke.mjs` | service worker, cross-origin isolation, OPFS, tabs, panes |
 | `models.mjs` | Hugging Face GGUF download (pause/resume), llama.cpp tool calling, embeddings |
-| `model-load.mjs` | loading GGUF models: progress, plain errors, the notice after iOS closes the app, Safari's engine (parts of big files, one vocabulary table, GPU waits over 30 s, one GPU batch at a time on iOS: same answer, one command buffer at a time), an answer that stops the engine (reason, Copy details, Try again on the CPU; Safari losing the GPU stops it at once), Copy details on a loaded model |
+| `model-load.mjs` | loading GGUF models: progress, plain errors, the notice after iOS closes the app, Safari's engine (parts of big files, one vocabulary table, GPU waits over 30 s, one GPU batch at a time on iOS: same answer, one command buffer at a time), an answer that stops the engine (reason, Copy details, Try again on the CPU; Safari losing the GPU stops it at once), Copy details on a loaded model, a long chat summarized (the model still knows an early fact and MEMORY.md) |
 | `downloads.mjs` | big files over 4 connections, resume after the app is killed, servers without Range, cancel |
 | `memory-test.mjs` | memory test: GPU, CPU, GPU upload and engine memory runs, the test inside the app, Stop, a run the system ends (renderer crashed mid-test), the result in model ratings and Studio → Memory |
 | `big-model.mjs` | a real 2.9 GB GGUF on Safari's 32-bit engine: fails read whole past 2 GB, loads read as parts |
-| `agent.mjs` | agent loop with a real local model, permission prompts, a local model's prompt start staying the same between messages, the short Chat prompt |
+| `agent.mjs` | agent loop with a real local model, permission prompts, a local model's prompt start staying the same between messages, the short Chat prompt, message times, summarized messages staying on screen |
 | `forge-kernels.mjs` | every WebGPU kernel against a JS reference |
 | `forge-model.mjs` | Llama/Qwen2/Qwen3 forward, KV cache and gradients (finite differences), LoRA, QLoRA |
 | `forge-train.mjs` | real SmolLM2-135M: LoRA SFT, exports (adapter, merged, GGUF) loaded back in Forge and llama.cpp; DPO; GRPO; from scratch |
