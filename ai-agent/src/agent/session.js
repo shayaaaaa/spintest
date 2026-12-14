@@ -383,7 +383,7 @@ export class Session {
     // The user's own words from the summarized part go with the summary, shortened: a small model's summary can miss
     // what the user said (a name, a date), and these lines keep it word for word. They're carried to later summaries.
     const said = fitSaid(older.flatMap(m => m._meta === 'summary' ? m._said || [] : m.role === 'user' && !m._meta ? [{ t: m._t, text: userText(m.content) }] : []).filter(x => x.text),
-      Math.round(Math.min(ctxTokens * 0.2, 12000) * 3.2));
+      Math.round(Math.min(ctxTokens * 0.2, local ? 3000 : 12000) * 3.2));
     const saidText = said.length ? `\n\nWhat the user wrote in that part (their own words${said.some(x => x.cut) ? ', shortened' : ''}):\n${said.map(x => `- ${x.t ? `[${sentAt(x.t)}] ` : ''}${x.text}`).join('\n')}` : '';
     const first = live[cut][1]; // where the kept messages start in the full list
     const gone = new Set(older);

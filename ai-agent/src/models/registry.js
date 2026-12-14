@@ -161,11 +161,11 @@ export function allowLoadAfterCrash(ref) { allowedAfterCrash.add(ref); }
 
 // What loading this model takes in memory (catalog.memNeedGB). A GGUF model's facts come from its file's header,
 // read once and kept in its manifest (gguf.mem).
-export async function memNeedFor(m) {
+export async function memNeedFor(m, context = m.context || 8192) {
   const { memNeedGB } = await import('./catalog.js');
   if (m.engine === 'mlc' && m.mlc?.vram_required_MB) return m.mlc.vram_required_MB / 1000 + 0.35;
   let mem = m.gguf?.mem || null;
-  if (m.engine === 'gguf' && mem?.outB == null && m.gguf?.files?.length) {
+  if (m.engine === 'gguf' && (mem?.outB == null || mem.heads == null) && m.gguf?.files?.length) {
     try {
       const { ggufMemInfo } = await import('./local/gguf-info.js');
       mem = await ggufMemInfo(await Promise.all(m.gguf.files.map(f => vfs.getFile(`${m.dir}/${f}`))));
@@ -174,7 +174,29 @@ export async function memNeedFor(m) {
       m.gguf.mem = mem;
     } catch {}
   }
-  return memNeedGB((m.bytes || 0) / 1e9, m.context || 8192, mem, m.gguf?.splitFrom || m.gguf?.files?.[0]);
+  // On the CPU (after the GPU failed it) llama.cpp uses flash attention, so the compute buffers stay small.
+  const { gpuFailedNow, noFlashHere } = await import('./catalog.js');
+  return memNeedGB((m.bytes || 0) / 1e9, context, mem, m.gguf?.splitFrom || m.gguf?.files?.[0], { noFlash: noFlashHere() && m.gpu !== false && !gpuFailedNow(m) });
+}
+
+// Context sizes the model's settings offer (Studio → Models → Context), up to what it was trained for.
+export const CONTEXT_SIZES = [4096, 8192, 16384, 32768, 65536];
+export function contextChoices(m) {
+  const most = m.gguf?.mem?.ctxTrain || 0;
+  return CONTEXT_SIZES.filter(n => !most || n <= most || n === (m.context || 8192));
+}
+
+// Sets how many tokens a model sees at once (its manifest's context: llama.cpp's n_ctx, and where a conversation is
+// summarized). If the model is loaded, it is let go, and the next message loads it with the new size.
+export async function setContextSize(ref, n) {
+  const m = manifestFor(ref);
+  if (!m || !(n >= 512)) return;
+  const man = await vfs.readJSON(`${m.dir}/manifest.json`, {});
+  await vfs.writeJSON(`${m.dir}/manifest.json`, { ...man, context: n });
+  const reload = modelsStore.get().loaded === ref;
+  if (reload) await unloadLocal();
+  await refreshModels();
+  return { reload };
 }
 
 // Memory estimate for a local model against what this device lets a model use. tooBig/crashed → ask before loading.
@@ -187,7 +209,13 @@ export async function loadRisk(ref) {
   const need = await memNeedFor(m), usable = mm.gb;
   const fit = fitRating(need, usable);
   const crashes = m.loadCrashes || (m.loadCrashed ? 1 : 0);
-  return { name: m.name || m.id, needGB: need, usableGB: usable, tooBig: fit.cls === 'err', crashed: !!m.loadCrashed, crashes, crashWhere: crashWhere(m.lastCrash?.at), crashReserving: /^Reserving/.test(m.lastCrash?.at || ''), fit, suggest: suggestSmaller(usable, m.name || m.id), measured: !!mm.measured?.exact };
+  // The biggest smaller context it would fit with (Studio → Models → Context), if any.
+  let fitsAt = null;
+  if (fit.cls === 'err' && m.engine === 'gguf') for (const n of contextChoices(m).filter(n => n < (m.context || 8192)).reverse()) {
+    const g = await memNeedFor(m, n);
+    if (fitRating(g, usable).cls !== 'err') { fitsAt = { context: n, needGB: g }; break; }
+  }
+  return { name: m.name || m.id, needGB: need, usableGB: usable, tooBig: fit.cls === 'err', crashed: !!m.loadCrashed, crashes, crashWhere: crashWhere(m.lastCrash?.at), crashReserving: /^Reserving/.test(m.lastCrash?.at || ''), fit, suggest: suggestSmaller(usable, m.name || m.id), measured: !!mm.measured?.exact, fitsAt };
 }
 
 // The engine being loaded right now, so the Cancel button can stop it.

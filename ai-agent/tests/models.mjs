@@ -98,13 +98,14 @@ await test('on an iPhone, the catalog rates each model against the memory iOS gi
     await (await import('./src/models/registry.js')).refreshModels(); // re-renders the catalog
   });
   await page.waitForTimeout(600);
-  const tags = (name) => page.locator('.mcard').filter({ has: page.locator('.mt', { hasText: new RegExp('^' + name.replace(/\./g, '\\.') + '(Runs|Tight|Probably)') }) }).first().locator('.mt .tag').allTextContents();
+  const tags = (name) => page.locator('.mcard').filter({ has: page.locator('.mt', { hasText: new RegExp('^' + name.replace(/\./g, '\\.') + '(Runs|Tight|Probably|Fits)') }) }).first().locator('.mt .tag').allTextContents();
   const four = await tags('Qwen3.5 4B'), two = await tags('Qwen3.5 2B'), q3 = await tags('Qwen3 4B Instruct 2507');
   const starts = await page.locator('.mcard .tag.accent', { hasText: 'Start here' }).count();
   await page.evaluate(async () => { (await import('./src/core/platform.js')).env.set({ ios: false }); await (await import('./src/models/registry.js')).refreshModels(); });
   console.log('      ', JSON.stringify({ four, two, q3 }));
-  // Qwen3.5 4B only just fits with one copy of its vocabulary table (catalog.tableCap); Qwen3 4B's KV cache is too big.
-  assert(four.includes('Tight fit') && q3.includes('Probably too big'), 'Qwen3.5 4B a tight fit, Qwen3 4B too big: ' + JSON.stringify({ four, q3 }));
+  // Qwen3.5 4B needs a little more than that at 8K (with one copy of its vocabulary table, catalog.tableCap, and the
+  // compute buffers of a GPU without flash attention, catalog.computeGB), but fits with 4K; Qwen3 4B's KV cache is too big.
+  assert(four.includes('Fits with 4K context') && q3.includes('Probably too big'), 'Qwen3.5 4B fits with 4K context, Qwen3 4B too big: ' + JSON.stringify({ four, q3 }));
   assert((two.includes('Runs great') || two.includes('Runs well')) && two.includes('Start here') && starts === 1, 'Qwen3.5 2B fits and starts the list: ' + JSON.stringify(two) + ' ' + starts);
 });
 

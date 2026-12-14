@@ -97,6 +97,8 @@ async function boot() {
     if (!r) return;
     console.info(`[aia] memory test finished at app start: ${mt.runLine(r)}`);
     const [{ toast }, { showTab }] = await Promise.all([import('./ui/kit.js'), import('./ui/layout.js')]);
+    // Studio may not be on screen yet: it reads the tab to open from sessionStorage when it appears.
+    try { sessionStorage.setItem('aia.studioTab', 'memory'); } catch {}
     showTab('studio');
     setTimeout(() => bus.emit('studio-tab', 'memory'), 50);
     toast(mt.finishedText(r), r.end === 'closed' ? 'ok' : 'info', 9000);

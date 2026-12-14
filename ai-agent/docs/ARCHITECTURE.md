@@ -158,11 +158,29 @@ cached at the current hash, so after an update it re-fetches just the changed fi
   layer is a second copy of that table on the GPU, read through a `read_buf` of its size (0.52 GB of WebAssembly
   memory, which never shrinks). So a model needs the file + `extraGB` (2× the table when tied, else the biggest GPU
   tensor) + the KV cache (full-attention layers × KV heads × (key + value length) × 2 bytes per token of context, plus
-  a window's worth for sliding-window layers) + 0.35 GB. `models/local/gguf-info.js` reads these from a file's header
-  (kept in the manifest as `gguf.mem`); the catalog carries them for its files (`mem`, measured from their headers),
-  scaled by the table's quantization for a repo's other files. llama.cpp's compute buffer is small (36 MiB for
-  Qwen3 0.6B at the default 512-token batch), so the batch size isn't changed. No wllama setting moves the table
-  (no tensor overrides), so the copies stay until the engine itself changes.
+  a window's worth for sliding-window layers) + llama.cpp's compute buffers and the engine (`catalog.computeGB`).
+  `models/local/gguf-info.js` reads these from a file's header (kept in the manifest as `gguf.mem`, with `heads` and
+  `ctxTrain`); the catalog carries them for its files (`mem`, measured from their headers), scaled by the table's
+  quantization for a repo's other files. No wllama setting moves the table (no tensor overrides), so the copies stay
+  until the engine itself changes.
+- **Compute buffers** (`catalog.computeGB`): Safari's WebGPU offers no `subgroups`, so llama.cpp reports "Flash
+  Attention not supported, set to disabled" on an iPhone's GPU, and then reserves one layer's attention scores for a
+  512-token batch: 512 × heads × 4 bytes per token of context on the GPU, plus the mask (2 KB a token) on the CPU.
+  Measured for Qwen3.5 2B (8 heads) with Chromium's software GPU and its subgroup features hidden (which reproduces
+  the iPhone's 176 + 32 MiB at 8K exactly): 328 + 48 MiB at 16K, 632 + 80 at 32K; at 64K the KV cache (768 MiB) and
+  the buffers didn't fit the software GPU. The estimate is 0.13 GB (engine) + 0.042 GB + context × (512 × (4 × heads
+  + 6) + 2048) bytes on iOS (0.35 GB at 8K for Qwen3.5 2B, what the estimate used before), and 0.35 GB + 2 KB a
+  token past 8K elsewhere (with flash attention, measured: about 1 KB a token on each side), and on the CPU after the
+  GPU failed a model (`registry.memNeedFor`). On iOS this moves Qwen3 1.7B, Qwen2.5 Coder 3B (*Tight fit*), Llama 3.2
+  3B and SmolLM3 3B (now *Probably too big*) up by 0.1 to 0.3 GB.
+- **Context size** (Studio → Models → *Context*, `registry.setContextSize`, `contextChoices`): the manifest's
+  `context` is llama.cpp's `n_ctx` and the window `session.maybeCompact` summarizes at. The menu offers 4K to 64K up
+  to `ctxTrain`, each with `memNeedFor(m, n)` and its fit rating; a size rated too big asks first. Setting it lets a
+  loaded model go, so the next message loads it with the new size. For local models the user's words kept with a
+  summary are capped at 3000 tokens, so a big window doesn't make the prompt after a summary huge. A catalog model
+  too big at 8K that fits at 4K is tagged *Fits with 4K context* (`FitTag`), and `loadRisk` gives the biggest smaller
+  size that fits (`fitsAt`), which the warning before loading names (on iOS, Qwen3.5 4B Q4_K_M: 3.48 GB at 8K, 3.19
+  GB at 4K).
 - **Memory test** (`memory-test.html`, `src/probe/memory-test.js`, `probe/fills.js`, `core/mem-test.js`, Studio →
   Memory): a page of its own (the app's engines don't count against it) fills memory in 64 MB steps: GPU storage
   buffers filled by a compute shader, or CPU blocks of random 16 KB pages (the system compresses repeated or empty

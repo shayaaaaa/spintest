@@ -65,8 +65,8 @@ needs more than its file: llama.cpp in the browser keeps the input layer's vocab
 output layer uses the same table (most small models), it gives the GPU a copy of its own, read through a buffer just
 as big: two more copies (1 GB for Qwen3.5 4B's 248k-word vocabulary). On an iPhone the app tells llama.cpp that the
 GPU can't hold a tensor that big, so the output layer stays in CPU memory and uses the one table there (a little
-slower per word): Qwen3.5 2B needs about 1.8 GB instead of 2.6 GB, and the 4B Q4_K_M about 3.4 GB, a tight fit.
-Qwen3 4B still needs about 4 GB at 8k context (its KV cache is big). The memory tests found that the app itself holds
+slower per word): Qwen3.5 2B needs about 1.8 GB instead of 2.6 GB, and the 4B Q4_K_M about 3.5 GB, just too much.
+Qwen3 4B still needs about 4.5 GB at 8k context (its KV cache is big). The memory tests found that the app itself holds
 little (about 60 MB); Qwen3.5 2B still got closed after reading 1.8 GB of the file with about 1 GB unaccounted for,
 the size of the read buffers not yet freed, so each one is now freed as soon as it is copied. On Safari the engine
 also reads the file in 16 MB pieces, lets the GPU take each upload before reading on, keeps one conversation slot,
@@ -109,6 +109,27 @@ none of them and the earlier messages disappeared from the screen). Summarizing 
 GPU's measured speed (about 45 tokens a second read, 15 written) that's roughly 2 minutes with a 4096-token context
 and 4 with 8192 (reading the chat, writing the summary, then reading the new, shorter prompt). After that, messages
 read only what is new again.
+
+**Context size.** Each downloaded model has a **Context** button in Studio → Models: how many tokens of a chat it sees
+at once (8K by default; 4K up to 64K, never past what the model was trained for). Each size shows what the model needs
+in memory with it and how that fits the phone. The memory grows faster than the KV cache alone: Safari's WebGPU has no
+subgroups, so llama.cpp can't use flash attention on an iPhone, and then it keeps a whole layer's attention scores
+for every token of context. Measured for Qwen3.5 2B on Safari's engine (the same numbers an iPhone reported at 8K):
+
+| Context | KV cache | GPU compute buffer | CPU compute buffer | More than 8K |
+|---|---|---|---|---|
+| 8K | 96 MB | 176 MB | 32 MB | — |
+| 16K | 192 MB | 328 MB | 48 MB | 264 MB |
+| 32K | 384 MB | 632 MB | 80 MB | 792 MB |
+| 64K | 768 MB | about 1.2 GB | about 145 MB | about 2.1 GB |
+
+On an iPhone with 3.4 GB for a model, Qwen3.5 2B is rated: 8K 1.8 GB, 16K 2.1 GB, 32K 2.6 GB (all fit), 64K 3.7 GB
+(too big). A smaller window makes room for a bigger model: Qwen3.5 4B needs about 3.5 GB at 8K but 3.2 GB at 4K, so
+the catalog marks it *Fits with 4K context*, and the warning before loading a model that's too big says which smaller
+context would fit. A bigger window means a chat is summarized later, but reading a whole chat takes longer (after opening a
+long chat, after the model loads again, or to summarize it): at about 45 tokens a second, a full 16K window takes
+at least 6 minutes on the phone's GPU, 32K at least 12. Changing the size lets a loaded model go; the next message loads it
+with the new size.
 
 Everything is stored on the phone in the app's private storage (OPFS) under the **Hub** folder. Back it up from
 Settings → Storage & offline → Export Hub (a .zip without API keys) and restore it with Import.
@@ -189,7 +210,7 @@ suites; `--all` adds the slow ones that download real models (about an hour on a
 | --- | --- |
 | `smoke.mjs` | service worker, cross-origin isolation, OPFS, tabs, panes |
 | `models.mjs` | Hugging Face GGUF download (pause/resume), llama.cpp tool calling, embeddings |
-| `model-load.mjs` | loading GGUF models: progress, plain errors, the notice after iOS closes the app, Safari's engine (parts of big files, one vocabulary table, GPU waits over 30 s, one GPU batch at a time on iOS: same answer, one command buffer at a time), an answer that stops the engine (reason, Copy details, Try again on the CPU; Safari losing the GPU stops it at once), Copy details on a loaded model, a long chat summarized (the model still knows an early fact and MEMORY.md) |
+| `model-load.mjs` | loading GGUF models: progress, plain errors, the notice after iOS closes the app, Safari's engine (parts of big files, one vocabulary table, GPU waits over 30 s, one GPU batch at a time on iOS: same answer, one command buffer at a time), an answer that stops the engine (reason, Copy details, Try again on the CPU; Safari losing the GPU stops it at once), Copy details on a loaded model, a long chat summarized (the model still knows an early fact and MEMORY.md), the context setting (each size's memory need, the next load uses it), the compute-buffer estimate against llama.cpp's |
 | `downloads.mjs` | big files over 4 connections, resume after the app is killed, servers without Range, cancel |
 | `memory-test.mjs` | memory test: GPU, CPU, GPU upload and engine memory runs, the test inside the app, Stop, a run the system ends (renderer crashed mid-test), the result in model ratings and Studio → Memory |
 | `big-model.mjs` | a real 2.9 GB GGUF on Safari's 32-bit engine: fails read whole past 2 GB, loads read as parts |

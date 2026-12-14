@@ -7,7 +7,7 @@ import { copyLoadReport } from '../model-report.js';
 import { bus } from '../../core/bus.js';
 import { Seg, Progress, toast, confirmDialog, openMenu, Banner, openSheet, Empty } from '../kit.js';
 import { downloads, pause, resume, cancel, restorePending } from '../../models/downloader.js';
-import { modelsStore, refreshModels, installGGUF, installMLC, installONNX, installSafetensors, deleteModel, engineLabel, unloadLocal, getEngine, cancelLoad } from '../../models/registry.js';
+import { modelsStore, refreshModels, installGGUF, installMLC, installONNX, installSafetensors, deleteModel, engineLabel, unloadLocal, getEngine, cancelLoad, contextChoices, setContextSize, memNeedFor } from '../../models/registry.js';
 import { GGUF_CATALOG, ONNX_CATALOG, TRAIN_CATALOG, memNeedGB, fitRating, catalogMem, startHere, quantOf, quantLabel, gpuFailedNow } from '../../models/catalog.js';
 import { searchModels, listFiles } from '../../models/hf.js';
 import { fmtBytes, fmtDuration } from '../../core/util.js';
@@ -45,7 +45,7 @@ function LocalModels() {
     const isLLM = m.kind === 'llm' && m.status === 'ready' && m.engine !== 'forge' || (m.engine === 'forge' && m.status === 'ready');
     return html`<div class="mcard"><div class="mi"><${Icon} name=${{ llm: 'cpu', vision: 'image', speech: 'mic', tts: 'speaker', embeddings: 'database', adapters: 'layers' }[m.kind] || 'cpu'} /></div>
       <div class="grow" style="min-width:0"><div class="mt">${m.name || m.id}<span class="tag">${engineLabel(m.engine)}</span>${m.status !== 'ready' ? html`<span class="tag warn">${m.status}</span>` : ''}${loaded === m.ref ? html`<span class="tag ok">loaded</span>` : ''}${usedAs.map(u => html`<span class="tag accent">${u}</span>`)}${m.trainable ? html`<span class="tag">trainable</span>` : ''}${m.loadCrashed ? html`<span class="tag err">${m.loadCrashes > 1 ? `closed the app ${m.loadCrashes} times` : 'closed the app last time'}</span>` : ''}${gpuFailedNow(m) ? html`<span class="tag warn" title=${`The GPU stopped llama.cpp while it answered (${m.gpuFailed.why})`}>runs on the CPU</span>` : ''}</div>
-        <div class="ms">${m.kind}${m.params ? ' · ' + m.params : ''}${m.bytes ? ' · ' + fmtBytes(m.bytes) : ''}${quantNote(m)}${m.source?.repo ? ' · ' + m.source.repo : ''}</div>
+        <div class="ms">${m.kind}${m.params ? ' · ' + m.params : ''}${m.bytes ? ' · ' + fmtBytes(m.bytes) : ''}${quantNote(m)}${isLLM && m.engine === 'gguf' ? ` · ${fmtCtx(m.context || 8192)} context` : ''}${m.source?.repo ? ' · ' + m.source.repo : ''}</div>
         ${status?.ref === m.ref && status.state === 'loading' && html`<div style="margin-top:8px"><${Progress} value=${status.progress || 0} indet=${!status.progress} /><div class="small dim" style="margin-top:4px">${status.text}</div></div>`}
         ${status?.ref === m.ref && status.state === 'error' && html`<div class="small ${status.cancelled ? 'dim' : 'err'}" style="margin-top:6px">${status.text}</div>`}
         <div class="acts">
@@ -53,12 +53,37 @@ function LocalModels() {
           ${isLLM && (loaded === m.ref ? html`<button class="btn sm" onClick=${() => unloadLocal()}>Unload</button>`
             : status?.ref === m.ref && status.state === 'loading' ? html`<button class="btn sm" onClick=${() => cancelLoad()}><${Icon} name="x" />Cancel</button>`
             : html`<button class="btn sm" onClick=${async () => { if (!(await confirmBigModel(m.ref))) return; getEngine(m.ref).then(() => toast(`${m.name} is loaded`, 'ok')).catch(e => e.cancelled || toast(e.message, 'err', 9000)); }}><${Icon} name="play" />Load</button>`)}
+          ${isLLM && m.engine === 'gguf' && html`<button class="btn sm" onClick=${(e) => pickContext(e.currentTarget, m)}><${Icon} name="layers" />Context ${fmtCtx(m.context || 8192)}</button>`}
           ${isLLM && (status?.ref === m.ref && status.state === 'error' && status.log || m.lastCrash && !(status?.ref === m.ref && status.state === 'loading') || loaded === m.ref && m.engine === 'gguf') && html`<button class="btn sm" onClick=${() => copyLoadReport(m.ref)}><${Icon} name="copy" />Copy details</button>`}
           ${m.kind === 'embeddings' && html`<button class="btn sm" onClick=${() => setSetting('models.embed', 'onnx:' + m.source.repo)}>${settings.get().models?.embed === 'onnx:' + m.source?.repo ? 'Default for search' : 'Use for search'}</button>`}
           ${m.kind === 'speech' && html`<button class="btn sm" onClick=${() => setSetting('models.stt', 'onnx:' + m.source.repo)}>Use for dictation</button>`}
           <button class="btn sm danger" onClick=${async () => { if (await confirmDialog({ title: `Delete ${m.name || m.id}?`, message: `Frees ${fmtBytes(m.bytes || 0)}. You can download it again later.`, ok: 'Delete', danger: true })) { await deleteModel(m.ref); toast('Deleted'); } }}><${Icon} name="trash" /></button>
         </div></div></div>`;
   })}`;
+}
+
+const fmtCtx = (n) => n >= 1024 ? `${Math.round(n / 1024)}K` : String(n);
+
+// The context window: how many tokens the model sees at once (llama.cpp's n_ctx, and where a chat gets summarized).
+// Each size shows what loading the model with it needs (registry.memNeedFor) and how that fits this device.
+async function pickContext(anchor, m) {
+  await memNeedFor(m).catch(() => {}); // reads the file's header once if its manifest doesn't have heads and ctxTrain yet
+  const sizes = contextChoices(m), cur = m.context || 8192, usable = modelMemoryGB();
+  const needs = await Promise.all(sizes.map(n => memNeedFor(m, n).catch(() => null)));
+  const set = async (n, need) => {
+    if (n === cur) return;
+    if (need != null && fitRating(need, usable).cls === 'err' && !(await confirmDialog({ title: `${fmtCtx(n)} context?`, message: `${m.name} would need about ${need.toFixed(1)} GB with it, and this device gives a model about ${usable.toFixed(1)} GB. iOS may close the app while it loads.`, ok: `Use ${fmtCtx(n)}` }))) return;
+    try {
+      const r = await setContextSize(m.ref, n);
+      toast(`${m.name}: ${fmtCtx(n)} context.${r?.reload ? ' It loads again with it on your next message.' : ''}`, 'ok');
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  openMenu(anchor, [
+    { label: 'Context window (tokens)' },
+    ...sizes.map((n, i) => ({ text: `${fmtCtx(n)}${n === 8192 ? ' (default)' : ''}`, sub: needs[i] != null ? `needs about ${needs[i].toFixed(1)} GB · ${fitRating(needs[i], usable).label}` : '', selected: n === cur, onClick: () => set(n, needs[i]) })),
+    '-',
+    { note: 'How much of a chat the model sees at once. Bigger fits longer chats before they get summarized, but needs more memory, and reading a whole chat again takes longer.' },
+  ], { width: 300 });
 }
 
 // " · Q4_K_M (4-bit)" for a GGUF model whose name doesn't already say it.
@@ -69,8 +94,13 @@ function quantNote(m) {
 }
 
 // How well a model fits in the memory this device gives it (catalog.memNeedGB against platform.modelMemoryGB).
+// A model too big at its usual context that fits with 4K says so (its Context button can set that once downloaded).
 function FitTag({ sizeGB, context, mem, file }) {
-  const need = memNeedGB(sizeGB, context, mem, file), f = fitRating(need, modelMemoryGB());
+  const usable = modelMemoryGB(), need = memNeedGB(sizeGB, context, mem, file), f = fitRating(need, usable);
+  if (f.cls === 'err' && context > 4096 && mem) {
+    const small = memNeedGB(sizeGB, 4096, mem, file);
+    if (fitRating(small, usable).cls !== 'err') return html`<span class="tag warn" title=${`Needs about ${need.toFixed(1)} GB of memory with ${Math.round(context / 1024)}K context, about ${small.toFixed(1)} GB with 4K`}>Fits with 4K context</span>`;
+  }
   return html`<span class=${'tag ' + f.cls} title=${`Needs about ${need.toFixed(1)} GB of memory`}>${f.label}</span>`;
 }
 

@@ -73,7 +73,7 @@ const mem = await page.evaluate(async () => {
 });
 check('a GGUF header gives the extra memory of its vocabulary table and its KV cache per token, as in the catalog', mem.info.tied && mem.info.embP === mem.catalog.embP && Math.abs(mem.info.extraGB - mem.catalog.extraGB) < 0.005 && mem.info.kv === mem.catalog.kv && JSON.stringify(mem.saved) === JSON.stringify(mem.info), JSON.stringify({ info: mem.info, catalog: mem.catalog, saved: mem.saved }));
 check('…its KV cache estimate matches what llama.cpp reserves', mem.kvMiB > 0 && Math.abs(mem.info.kv * 8192 / 2 ** 20 - mem.kvMiB) / mem.kvMiB < 0.02, `${(mem.info.kv * 8192 / 2 ** 20).toFixed(0)} MiB estimated, ${mem.kvMiB} MiB in the log; need ${mem.need?.toFixed(2)} GB`);
-check('on an iPhone the Qwen3.5 4B file that closed the app is still rated too big (3.6 GB for 3.4 GB; 4.6 GB with the table\'s copies it had then)', mem.usable === 3.4 && mem.xl > 3.45 && mem.xl < 3.7 && mem.xlCopies > 4.4 && mem.xlCopies < 4.75 && mem.xlFit === 'Probably too big', JSON.stringify({ usable: mem.usable, xl: mem.xl, xlCopies: mem.xlCopies, fit: mem.xlFit }));
+check('on an iPhone the Qwen3.5 4B file that closed the app is still rated too big (3.7 GB for 3.4 GB; 4.7 GB with the table\'s copies it had then)', mem.usable === 3.4 && mem.xl > 3.45 && mem.xl < 3.8 && mem.xlCopies > 4.4 && mem.xlCopies < 4.85 && mem.xlFit === 'Probably too big', JSON.stringify({ usable: mem.usable, xl: mem.xl, xlCopies: mem.xlCopies, fit: mem.xlFit }));
 check('…Qwen3.5 2B runs well or better there, starts the list, and is what the app suggests instead', /^Runs (great|well)$/.test(mem.twoFit) && mem.start === 'Qwen3.5 2B' && /^Qwen3\.5 2B \(1\.3 GB\)/.test(mem.suggest), JSON.stringify({ two: mem.twoFit, start: mem.start, suggest: mem.suggest }));
 check('a crash lowers the budget (by a quarter at most), a model that loaded raises it', Math.abs(mem.afterCrash - 3.104) < 0.01 && Math.abs(mem.afterTinyCrash - 2.55) < 1e-9 && mem.afterLoad === 4.3, JSON.stringify({ afterCrash: mem.afterCrash, tiny: mem.afterTinyCrash, afterLoad: mem.afterLoad }));
 
@@ -749,6 +749,78 @@ check('a long chat is summarized when it outgrows the context, without an error'
 check('…the user\'s own words from the summarized part go with the summary', long.said && !long.inModel, JSON.stringify(long));
 check('…the model still knows a fact from the start of the chat and one from MEMORY.md', /biscuit/i.test(long.reply) && /teal/i.test(long.reply), long.reply);
 check('…and the next message only reads what is new', long.reads[long.reads.length - 1] < 150 || long.newDay, JSON.stringify(long.reads) + (long.newDay ? ' (the date changed meanwhile)' : ''));
+
+// 9j. The context window is a setting per model (Studio → Models → Context). Each size shows what the model needs
+// with it: the KV cache and llama.cpp's compute buffers grow with the context (catalog.computeGB, from Qwen3.5 2B
+// measured on Safari's engine without subgroups: 176 + 32 MiB at 8K, 328 + 48 at 16K, 632 + 80 at 32K). Picking one
+// lets a loaded model go, and the next load uses it.
+const ctxSet = await page.evaluate(async () => {
+  const reg = await import('./src/models/registry.js');
+  const cat = await import('./src/models/catalog.js');
+  const vfs = await import('./src/core/vfs.js');
+  const { ggufMemInfo } = await import('./src/models/local/gguf-info.js');
+  const { showTab } = await import('./src/ui/layout.js');
+  const { bus } = await import('./src/core/bus.js');
+  const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B'); m.gpu = false;
+  const info = await ggufMemInfo(await vfs.getFile(`${m.dir}/${m.gguf.files[0]}`));
+  const two = { heads: 8 };
+  const compute = [8192, 16384, 32768].map(n => +(cat.computeGB(n, two, true) - 0.13).toFixed(3));
+  const measured = [176 + 32, 328 + 48, 632 + 80].map(x => +(x * 2 ** 20 / 1e9).toFixed(3));
+  try { await reg.unloadLocal(); } catch {}
+  await reg.getEngine(m.ref);
+  showTab('studio'); bus.emit('studio-tab', 'models');
+  return { info: { heads: info.heads, ctxTrain: info.ctxTrain }, catalog: cat.GGUF_CATALOG.find(x => x.name === 'Qwen3 0.6B').mem, compute, measured,
+    choices: reg.contextChoices(reg.manifestFor(m.ref)), loaded: reg.modelsStore.get().loaded === m.ref };
+});
+const ctxCard = page.locator('.mcard').filter({ hasText: 'Qwen3 0.6B' }).first();
+const ctxBtn = ctxCard.getByRole('button', { name: /^Context 8K$/ });
+await ctxBtn.waitFor({ timeout: 10000 }).catch(() => {});
+const hadBtn = await ctxBtn.count();
+let menuItems = [];
+if (hadBtn) {
+  await ctxBtn.click();
+  await page.locator('.menu .menu-item').first().waitFor({ timeout: 10000 }).catch(() => {});
+  menuItems = await page.locator('.menu .menu-item').allInnerTexts();
+  await page.locator('.menu .menu-item', { hasText: /^16K/ }).click().catch(() => {});
+  await page.waitForTimeout(1500);
+}
+const ctxAfter = await page.evaluate(async () => {
+  const reg = await import('./src/models/registry.js');
+  const vfs = await import('./src/core/vfs.js');
+  const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B');
+  const out = { saved: (await vfs.readJSON(`${m.dir}/manifest.json`, {})).context, window: reg.contextWindow(m.ref), unloaded: reg.modelsStore.get().loaded !== m.ref, card: [...document.querySelectorAll('.mcard')].find(c => c.innerText.includes('Qwen3 0.6B'))?.innerText.includes('16K context') };
+  m.gpu = false;
+  const eng = await reg.getEngine(m.ref);
+  out.nctx = +(eng.loadLog.find(l => /n_ctx\s+=/.test(l))?.match(/=\s*(\d+)/)?.[1] || 0);
+  await reg.setContextSize(m.ref, 8192);
+  out.back = reg.contextWindow(m.ref);
+  try { await reg.unloadLocal(); } catch {}
+  return out;
+});
+check('a GGUF header gives the model\'s attention heads and trained context, as in the catalog', ctxSet.info.heads === ctxSet.catalog.heads && ctxSet.info.ctxTrain === ctxSet.catalog.ctxTrain && ctxSet.info.heads === 16, JSON.stringify(ctxSet.info));
+check('the compute-buffer estimate matches what llama.cpp reserved for Qwen3.5 2B on Safari\'s GPU path', ctxSet.compute.every((c, i) => Math.abs(c - ctxSet.measured[i]) / ctxSet.measured[i] < 0.03), JSON.stringify({ estimate: ctxSet.compute, measured: ctxSet.measured }));
+check('a loaded model\'s card offers its context sizes up to what it was trained for, each with what it needs', hadBtn === 1 && JSON.stringify(ctxSet.choices) === '[4096,8192,16384,32768]' && menuItems.length === 4 && menuItems.every(t => /needs about \d+\.\d GB · (Runs|Tight|Probably)/.test(t)), JSON.stringify({ hadBtn, choices: ctxSet.choices, menuItems }));
+// A model too big at its context that fits with a smaller one: the warning before loading says which (here Qwen3
+// 0.6B set to 32K on an iPhone's 3.4 GB: its KV cache alone is 3.8 GB; 16K fits).
+const guard = await page.evaluate(async () => {
+  const reg = await import('./src/models/registry.js');
+  const plat = await import('./src/core/platform.js');
+  const { confirmBigModel } = await import('./src/ui/load-guard.js');
+  const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B');
+  const was = plat.env.get().ios, ctx0 = m.context;
+  localStorage.removeItem('aia.modelMemory'); plat.env.set({ ios: true });
+  m.context = 32768; m.gpu = false;
+  try {
+    const risk = await reg.loadRisk(m.ref);
+    const asked = confirmBigModel(m.ref);
+    await new Promise(r => setTimeout(r, 600));
+    const text = document.querySelector('.sheet-body')?.innerText || '';
+    [...document.querySelectorAll('.sheet button')].find(b => b.innerText.trim() === 'Cancel')?.click();
+    return { tooBig: risk.tooBig, fitsAt: risk.fitsAt, text, loaded: await asked };
+  } finally { m.context = ctx0; plat.env.set({ ios: was }); }
+});
+check('a model too big at its context, but not at a smaller one, is told which size fits before loading', guard.tooBig && guard.fitsAt?.context === 16384 && /With a 16K context \(its Context button in Studio → Models\) it needs about \d\.\d GB, which fits/.test(guard.text) && guard.loaded === false, JSON.stringify(guard));
+check('…picking one saves it, lets the loaded model go, and the next load uses it', ctxAfter.saved === 16384 && ctxAfter.window === 16384 && ctxAfter.unloaded && ctxAfter.card && ctxAfter.nctx === 16384 && ctxAfter.back === 8192, JSON.stringify(ctxAfter));
 
 // 11. Engine updates reach phones that already cached the engine. A phone had the old (unpatched) vendor/wllama.mjs
 // in its engine cache, which was never refreshed. After an update, stale engine files are dropped and fetched anew.
