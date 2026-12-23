@@ -94,7 +94,7 @@ function ToolCall({ block, run, resultText }) {
 
 function UserMessage({ m }) {
   if (m._meta === 'interrupt') return null;
-  if (m._meta === 'summary') return html`<div class="t-item"><details class="t-thinking"><summary>✻ Earlier conversation (summarized) — tap to view</summary><div style="margin-top:6px">${typeof m.content === 'string' ? m.content : ''}</div></details></div>`;
+  if (m._meta === 'summary') return m._hidden ? null : html`<div class="t-item"><details class="t-thinking"><summary>✻ Messages above were summarized for the model — tap to view</summary><div style="margin-top:6px">${typeof m.content === 'string' ? m.content : ''}</div></details></div>`;
   const bl = blocks(m.content);
   if (bl.some(b => b.type === 'tool_result') && !bl.some(b => b.type === 'text')) return null;
   const texts = bl.filter(b => b.type === 'text' && !b.text.startsWith('<file path=') && !b.text.startsWith('<hook-context>')).map(b => b.text).join('\n');
@@ -149,7 +149,7 @@ export function Transcript({ session, welcome, monoMarkdown = false, showThinkin
   return html`<div style="flex:1;min-height:0;display:flex;flex-direction:column;position:relative">
     <div class=${'term' + (monoMarkdown ? ' mono-md' : '')} ref=${ref} onScroll=${onScroll}>
       ${!st.messages.length && welcome}
-      ${st.messages.map((m, i) => html`${notesAt(i)}${m.role === 'user' ? html`<${UserMessage} m=${m} />` : html`<${AssistantBlocks} m=${m} runs=${st.toolRuns} results=${results} showThinking=${showThinking} />`}`)}
+      ${st.messages.map((m, i) => html`${notesAt(i)}${m._meta === 'summary' && m.role === 'assistant' ? null : m.role === 'user' ? html`<${UserMessage} m=${m} />` : html`<${AssistantBlocks} m=${m} runs=${st.toolRuns} results=${results} showThinking=${showThinking} />`}`)}
       ${notesAt(st.messages.length)}
       ${st.live && html`<${LiveBlock} live=${st.live} todos=${st.todos} session=${session} />`}
       ${!st.live && st.status === 'running' && html`<div class="spin-line"><span class="spin-glyph">✻</span><span>Working…</span></div>`}

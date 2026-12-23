@@ -137,6 +137,7 @@ button.li:hover, .li.clickable:hover { background: var(--bg-hover); }
 .menu-item.danger, .menu-item.danger svg { color: var(--err); }
 .menu-item .mi-sub { color: var(--text-3); font-size: 12px; }
 .menu-sep { height: 1px; background: var(--border); margin: 4px 6px; }
+.menu-note { font-size: 12px; line-height: 1.4; color: var(--text-3); padding: 6px 10px 8px; }
 .menu-label { font-size: 11px; font-weight: 700; color: var(--text-3); text-transform: uppercase; letter-spacing: .06em; padding: 8px 10px 4px; }
 
 .toasts { position: fixed; left: 50%; transform: translateX(-50%); top: calc(var(--safe-top) + 10px); z-index: 90; display: flex; flex-direction: column; gap: 8px; width: min(440px, calc(100vw - 24px)); pointer-events: none; }

@@ -81,7 +81,7 @@ function ChatInner({ session }) {
     let u = idx; while (u >= 0 && !(msgs[u].role === 'user' && !blocks(msgs[u].content).some(b => b.type === 'tool_result'))) u--;
     if (u < 0) return;
     session._lastRejected = { prompt: textOf(msgs[u].content), answer: textOf(msgs[idx].content) };
-    session.set({ messages: msgs.slice(0, u + 1) });
+    session.cutTo(u + 1);
     configure(session, { search, persona, think });
     await session.loop();
   };
@@ -102,11 +102,14 @@ function ChatInner({ session }) {
     }
   };
 
-  const visible = st.messages.map((m, i) => [m, i]).filter(([m]) => !(m.role === 'user' && blocks(m.content).every(b => b.type === 'tool_result')) && !m._meta);
+  // Messages that were summarized stay on screen (they're _hidden only from the model); the summary shows as a note.
+  const summary = (m) => m._meta === 'summary' && m.role === 'user' && !m._hidden;
+  const visible = st.messages.map((m, i) => [m, i]).filter(([m]) => !(m.role === 'user' && blocks(m.content).every(b => b.type === 'tool_result')) && (!m._meta || summary(m)));
   const groups = []; // merge consecutive assistant messages (tool rounds) into one turn
   for (const [m, i] of visible) {
     const last = groups[groups.length - 1];
-    if (m.role === 'assistant' && last?.role === 'assistant') last.items.push([m, i]);
+    if (summary(m)) groups.push({ role: 'summary', items: [[m, i]] });
+    else if (m.role === 'assistant' && last?.role === 'assistant') last.items.push([m, i]);
     else groups.push({ role: m.role, items: [[m, i]] });
   }
 
@@ -126,7 +129,8 @@ function ChatInner({ session }) {
         </div>
       </div>`
     : html`<div class="chat-scroll" ref=${scroller}><div class="chat-inner">
-      ${groups.map(g => g.role === 'user' ? html`<${UserBubble} m=${g.items[0][0]} />` : html`<${AiTurn} items=${g.items} session=${session} onRegen=${() => regenerate(g.items[g.items.length - 1][1])} onFeedback=${(good) => feedback(g.items[g.items.length - 1][1], good)} />`)}
+      ${groups.map(g => g.role === 'summary' ? html`<details class="chat-summary"><summary>The chat got too long for the model, so the messages above were summarized for it. Tap to see the summary.</summary><div>${String(g.items[0][0].content).replace(/^[^]*?Summary of the earlier part:\s*/, '')}</div></details>`
+        : g.role === 'user' ? html`<${UserBubble} m=${g.items[0][0]} />` : html`<${AiTurn} items=${g.items} session=${session} onRegen=${() => regenerate(g.items[g.items.length - 1][1])} onFeedback=${(good) => feedback(g.items[g.items.length - 1][1], good)} />`)}
       ${st.live && html`<${LiveTurn} live=${st.live} search=${search} />`}
       ${st.pending && html`<${PromptView} session=${session} pending=${st.pending} />`}
       ${st.error && html`<div class="err-box"><${Icon} name="alert" /><div class="grow">${st.error}<div class="row" style="margin-top:8px;flex-wrap:wrap"><button class="btn sm" onClick=${() => { session.set({ error: null, errorRef: null }); session.loop(); }}><${Icon} name="refresh" />Try again</button><${CopyDetails} modelRef=${st.errorRef} /></div></div></div>`}

@@ -88,6 +88,7 @@ function Menu({ rect, items, align, width, close }) {
     <div class="menu" ref=${ref} style=${`left:${pos.left}px;top:${pos.top}px;${width ? `width:${width}px;` : ''}`} role="menu">
       ${items.filter(Boolean).map((it, i) => it === '-' ? html`<div class="menu-sep" key=${i}></div>`
         : it.label && !it.onClick && !it.items ? html`<div class="menu-label" key=${i}>${it.label}</div>`
+        : it.note ? html`<div class="menu-note" key=${i}>${it.note}</div>`
         : html`<button key=${i} class=${'menu-item' + (it.danger ? ' danger' : '') + (it.selected ? ' sel' : '')} role="menuitem" disabled=${it.disabled}
             onClick=${() => { close(); it.onClick?.(); }}>
             ${it.icon && html`<${Icon} name=${it.icon} />`}

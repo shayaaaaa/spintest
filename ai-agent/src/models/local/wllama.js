@@ -135,13 +135,13 @@ return Promise.race(ps).finally(()=>{clearTimeout(to);clearInterval(iv);const s=
 //   Splitting a compute pass keeps its meaning: the next pass gets the same program and bindings, and passes run in
 //   order. "[aia] GPU batch took N s" for any batch of 2 s or more.
 // It starts when the app sends {__aiaOne:1} after the model has loaded (or with __aiaOneNow: tests), so loads run
-// as before.
+// as before. The message stops there: wllama's own handler (added after this) would log "callbackId is required".
 export const GPU_ONE = `(()=>{try{if(typeof GPUDevice=="undefined"||GPUDevice.prototype.__aiaOne)return;GPUDevice.prototype.__aiaOne=1;
 const G=globalThis,D=GPUDevice.prototype,Q=GPUQueue.prototype,B=GPUBuffer.prototype,say=t=>{try{if(typeof msg=="function")return msg({verb:"console.log",args:[t]})}catch(e){}console.log(t)};
 const cce=D.createCommandEncoder,sub=Q.submit,wb=Q.writeBuffer,owd=Q.onSubmittedWorkDone,ma=B.mapAsync,de=B.destroy,MAX=G.__aiaOneMax||64;
 let on=!!G.__aiaOneNow,busy=0,fifo=[],waiters=[],done=0,K=MAX;
 const start=()=>{if(on)return;on=true;say("[aia] GPU: one batch at a time, up to "+K+" steps each")};if(on)setTimeout(()=>say("[aia] GPU: one batch at a time, up to "+K+" steps each"),0);
-addEventListener("message",e=>{if(e.data&&e.data.__aiaOne)start()});
+addEventListener("message",e=>{if(e.data&&e.data.__aiaOne){e.stopImmediatePropagation();start()}});
 function Enc(dev,d){this.dev=dev;this.d=d;this.r=[]}
 Enc.prototype.beginComputePass=function(d){const r=this.r;r.push([0,d]);return{setPipeline:p=>{r.push([1,p])},
 setBindGroup:(i,g,o,s,n)=>{r.push([2,i,g,o==null?null:Array.from(ArrayBuffer.isView(o)?o.subarray(s||0,(s||0)+(n==null?o.length-(s||0):n)):o)])},
@@ -196,8 +196,11 @@ export async function engineReport() {
     catch (e) { out.push(`Shared memory with a ${mx / 16} MB maximum: ${e.message}`); }
   }
   try {
-    const a = await navigator.gpu?.requestAdapter();
-    if (!a) out.push(navigator.gpu ? 'WebGPU: no adapter' : 'WebGPU: not available');
+    // Right after the GPU failed, the browser can take a while to answer (or not answer): the report doesn't wait.
+    const SLOW = {};
+    const a = navigator.gpu ? await Promise.race([navigator.gpu.requestAdapter(), new Promise(r => setTimeout(r, 4000, SLOW))]) : null;
+    if (a === SLOW) out.push('WebGPU: no answer from the browser in 4 s');
+    else if (!a) out.push(navigator.gpu ? 'WebGPU: no adapter' : 'WebGPU: not available');
     else {
       const i = a.info || {};
       out.push(`WebGPU: ${[i.vendor, i.architecture, i.description].filter(Boolean).join(' ') || 'adapter found'} · max buffer ${fmtBytes(a.limits.maxBufferSize)} · max storage binding ${fmtBytes(a.limits.maxStorageBufferBindingSize)} · shader-f16 ${a.features.has('shader-f16')}`);
@@ -235,6 +238,12 @@ const STAGES = [
 ];
 // Engine log lines that say how a load went (attempts, GPU, buffers, warnings); kept when the rest is cut.
 const KEY_LOG_LINE = /^---|webgpu|offload|\[aia\]|\[(warn|error)\]|buffer size|assigned to device|wasm memory/i;
+// A log for a report: the last 120 lines, plus the lines that matter from before them (earlier attempts, the GPU,
+// each answer's speed).
+export function reportLines(log) {
+  const early = log.slice(0, -120).filter(l => KEY_LOG_LINE.test(l));
+  return [...early, ...(early.length ? ['… other earlier lines skipped …'] : []), ...log.slice(-120)];
+}
 const ENGINE_START_LIMIT = 45e3;
 const STALL_SHOW = 10e3;           // no new data for this long while reading the weights: show how long it has waited
 const READ_RETRY = 20e3;           // a read from storage this slow is started again from a fresh file handle   // the engine itself (WebAssembly + threads) starts in a few seconds when it works
@@ -454,7 +463,7 @@ export class WllamaEngine {
       // Safari lost the GPU (on the iPhone it also stopped offering one until the app was opened again).
       const lost = /^\[aia\] GPU (?:device lost|lost while the engine waited for it): (.*)$/.exec(line);
       if (lost) this.gpuLost ||= lost[1].trim();
-      if (finished && lvl !== 'warn' && lvl !== 'error' && !AFTER_LOAD_LINE.test(line)) return;
+      if (finished && lvl !== 'warn' && lvl !== 'error' && !AFTER_LOAD_LINE.test(line) && !globalThis.__aiaAllLines) return; // (__aiaAllLines: tests)
       const entry = `${((Date.now() - t0) / 1000).toFixed(1)}s [${lvl}] ${line.slice(0, 300)}`;
       log.push(entry); cur.push(entry);
       // Keep the start (how the engine started) and the most recent lines.
@@ -551,9 +560,7 @@ export class WllamaEngine {
         log.push(`--- failed: ${err.message} ---`);
       }
       if (stage?.[2] === 'tensors' || stage?.[2] === 'reserve') log.push(`--- ${err.cancelled ? 'stopped' : 'ended'} at ${Math.round(Math.min(1, read / bytes) * 100)}% (${gb(read)} of ${gb(bytes)}). ${readState()} ---`);
-      // The report gets the last 120 lines, plus the lines that matter from before them (earlier attempts, the GPU).
-      const early = log.slice(0, -120).filter(l => KEY_LOG_LINE.test(l));
-      err.log = [...early, ...(early.length ? ['… other earlier lines skipped …'] : []), ...log.slice(-120)];
+      err.log = reportLines(log);
       throw err;
     };
 
@@ -656,12 +663,15 @@ export class WllamaEngine {
       : /Device error|WGSL|ShaderModule|Pipeline|webgpu/i.test(why) ? `the phone's GPU reported an error (${short})`
       : `the model engine stopped (${short})`;
     this.loadLog?.push(`--- the engine stopped while answering: ${why.slice(0, 400)} ---`);
-    const err = Object.assign(new Error(`${name}: ${what} while answering, which stops llama.cpp. ${next} If it happens again, tap Copy details and send the report.`), { engineCrash: true, log: this.loadLog?.slice(-120) || null });
+    const err = Object.assign(new Error(`${name}: ${what} while answering, which stops llama.cpp. ${next} If it happens again, tap Copy details and send the report.`), { engineCrash: true, log: this.loadLog ? reportLines(this.loadLog) : null });
     const w = this.w; this.w = null;
     try { await w?.exit?.(); } catch {}
     try { this.onDead?.(err); } catch {}
     return err;
   }
+
+  // Where a loaded model runs, for "Copy details".
+  get where() { return this.onGpu ? `on the GPU${this.oneSubmit ? ', one batch at a time' : ''}` : `on the CPU${this.cpuFallback ? ' (the GPU didn\'t work for it)' : ''}`; }
 
   chat(opts) { return this.guard(() => this.answer(opts)); }
 

@@ -5,6 +5,8 @@
 //   layer) goes through that buffer.
 // - kv: KV cache bytes per token of context (full-attention layers); swa: fixed bytes for sliding-window layers.
 // - embP, tied: the table's size in parameters, to scale the estimate to other quantizations of the same model.
+// - heads: attention heads (the compute buffers grow with them, catalog.computeGB); ctxTrain: the context it was
+//   trained for (the most the context setting offers).
 // - outB: bytes of the output layer's weights (the table itself when tied); otherB: the biggest other tensor. On the
 //   iPhone the output layer stays in CPU memory (catalog.tableCap), and then only otherB goes through that buffer.
 // A model split into part files is read from all of their headers.
@@ -74,5 +76,6 @@ export async function ggufMemInfo(fileOrParts) {
   return {
     extraGB: +(extra / 1e9).toFixed(3), embP: emb ? emb.dims.reduce((a, b) => a * b, 1) : 0, tied,
     kv: layers.reduce((a, b) => a + b, 0), swa, outB, otherB,
+    heads: Array.isArray(heads) ? Math.max(...heads) : heads, ctxTrain: get('context_length', 0) || undefined,
   };
 }

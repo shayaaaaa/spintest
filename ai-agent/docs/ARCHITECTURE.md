@@ -85,6 +85,37 @@ All engines implement `src/models/llm.js` `chat({messages, tools, signal, onToke
 `{text, toolCalls, usage, stop}`. Local tool calling uses Hermes/Qwen `<tool_call>{json}</tool_call>` prompting with a
 tolerant parser; cloud uses native tool APIs.
 
+**Prompts for local models** (`agent/context.js` `buildSystemPrompt`, `compact` = local): llama.cpp keeps what it
+has read and, for the next message, only reads from the first token that differs (for Qwen3.5-style models, from a
+context checkpoint near the end of the previous prompt). An iPhone's GPU reads about 45 tokens a second (Qwen3.5 2B),
+so the prompt's start must not change between messages: the date is given without the time of day (it changed every
+minute), and the agent's folder listing is the one from when the session started in that folder (`session._snap`).
+Measured in Chromium (Qwen3.5 2B, CPU): a Chat message a minute after the first read 1408 tokens before, 22 after.
+The **Chat tab** (`kind: 'chat'`) gets a short prompt (identity, date and network, user memory, chat mode) and no
+TodoWrite: its tools are Recall and Memory (plus web search with DeepSearch), so the agent's sections on files,
+skills and coding only slowed every first message (1390 → 685 tokens). The agent on a local model already uses the
+`core` tool profile (15 tools with short descriptions). `tests/agent.mjs` checks both.
+
+**Message times** (`session.messagesForModel`): since a local model's prompt has no time of day, each user message
+reaches it with the time it was sent in front ("[Sat, Dec 12, 5:42 PM] …", from `_t`, set in `send`), and the
+prompt says what the brackets are. A message keeps its time, so what the model already read never changes. Cloud
+models get the time in the system prompt as before.
+
+**Long conversations** (`session.maybeCompact`, `compact`): when the conversation reaches 80% of the model's context
+(estimated at 3.6 characters a token), the model summarizes everything before the last exchange. The Chat tab gets a
+chat summary prompt (what the user said about themselves and others, what was asked and answered); the agent keeps
+the work-oriented one, which now also asks for those facts. A small model's summary can still miss things (Qwen3 0.6B
+dropped every fact with the old prompt), so the user's own messages from that part go with the summary word for word,
+shortened to fit 20% of the context (`fitSaid`: an equal share each; if too many, the first and latest stay), and
+are carried into later summaries (`_said`). For a local model, the conversation it summarizes is cut to fit its
+context with room for the summary (about 3.2 characters a token, 40% less and again if the engine says it was too
+long). The summarized messages stay in the session, marked `_hidden`: the screen still shows them, the model gets the
+summary instead (a note in Chat shows it). Regenerating or rewinding to a message before the summary brings those
+messages back in full (`cutTo`). MEMORY.md is in every system prompt, so nothing in it is ever summarized away.
+Measured in Chromium on the CPU, 4096-token context: Qwen3.5 2B read 2196 tokens and wrote 444 for the summary (its
+summary kept the user's facts), then read the new prompt in full once (1857 tokens); the next message read 197.
+`tests/model-load.mjs` 9i runs a scaled-down case (2048 tokens) with Qwen3 0.6B.
+
 ### Downloads (`src/models/downloader.js`)
 
 - Models download one after another (the first one is usable sooner, and they share the same link). Inside a model,
@@ -127,11 +158,29 @@ cached at the current hash, so after an update it re-fetches just the changed fi
   layer is a second copy of that table on the GPU, read through a `read_buf` of its size (0.52 GB of WebAssembly
   memory, which never shrinks). So a model needs the file + `extraGB` (2× the table when tied, else the biggest GPU
   tensor) + the KV cache (full-attention layers × KV heads × (key + value length) × 2 bytes per token of context, plus
-  a window's worth for sliding-window layers) + 0.35 GB. `models/local/gguf-info.js` reads these from a file's header
-  (kept in the manifest as `gguf.mem`); the catalog carries them for its files (`mem`, measured from their headers),
-  scaled by the table's quantization for a repo's other files. llama.cpp's compute buffer is small (36 MiB for
-  Qwen3 0.6B at the default 512-token batch), so the batch size isn't changed. No wllama setting moves the table
-  (no tensor overrides), so the copies stay until the engine itself changes.
+  a window's worth for sliding-window layers) + llama.cpp's compute buffers and the engine (`catalog.computeGB`).
+  `models/local/gguf-info.js` reads these from a file's header (kept in the manifest as `gguf.mem`, with `heads` and
+  `ctxTrain`); the catalog carries them for its files (`mem`, measured from their headers), scaled by the table's
+  quantization for a repo's other files. No wllama setting moves the table (no tensor overrides), so the copies stay
+  until the engine itself changes.
+- **Compute buffers** (`catalog.computeGB`): Safari's WebGPU offers no `subgroups`, so llama.cpp reports "Flash
+  Attention not supported, set to disabled" on an iPhone's GPU, and then reserves one layer's attention scores for a
+  512-token batch: 512 × heads × 4 bytes per token of context on the GPU, plus the mask (2 KB a token) on the CPU.
+  Measured for Qwen3.5 2B (8 heads) with Chromium's software GPU and its subgroup features hidden (which reproduces
+  the iPhone's 176 + 32 MiB at 8K exactly): 328 + 48 MiB at 16K, 632 + 80 at 32K; at 64K the KV cache (768 MiB) and
+  the buffers didn't fit the software GPU. The estimate is 0.13 GB (engine) + 0.042 GB + context × (512 × (4 × heads
+  + 6) + 2048) bytes on iOS (0.35 GB at 8K for Qwen3.5 2B, what the estimate used before), and 0.35 GB + 2 KB a
+  token past 8K elsewhere (with flash attention, measured: about 1 KB a token on each side), and on the CPU after the
+  GPU failed a model (`registry.memNeedFor`). On iOS this moves Qwen3 1.7B, Qwen2.5 Coder 3B (*Tight fit*), Llama 3.2
+  3B and SmolLM3 3B (now *Probably too big*) up by 0.1 to 0.3 GB.
+- **Context size** (Studio → Models → *Context*, `registry.setContextSize`, `contextChoices`): the manifest's
+  `context` is llama.cpp's `n_ctx` and the window `session.maybeCompact` summarizes at. The menu offers 4K to 64K up
+  to `ctxTrain`, each with `memNeedFor(m, n)` and its fit rating; a size rated too big asks first. Setting it lets a
+  loaded model go, so the next message loads it with the new size. For local models the user's words kept with a
+  summary are capped at 3000 tokens, so a big window doesn't make the prompt after a summary huge. A catalog model
+  too big at 8K that fits at 4K is tagged *Fits with 4K context* (`FitTag`), and `loadRisk` gives the biggest smaller
+  size that fits (`fitsAt`), which the warning before loading names (on iOS, Qwen3.5 4B Q4_K_M: 3.48 GB at 8K, 3.19
+  GB at 4K).
 - **Memory test** (`memory-test.html`, `src/probe/memory-test.js`, `probe/fills.js`, `core/mem-test.js`, Studio →
   Memory): a page of its own (the app's engines don't count against it) fills memory in 64 MB steps: GPU storage
   buffers filled by a compute shader, or CPU blocks of random 16 KB pages (the system compresses repeated or empty
@@ -220,7 +269,10 @@ cached at the current hash, so after an update it re-fetches just the changed fi
   the CPU by a GPU failure try the GPU again.
 - **Answer speed in the report:** each answer adds `--- answer on the GPU: N prompt tokens read in X s, M written in
   Y s (Z a second) ---` to the model's log (from llama.cpp's `timings` in the last chunk), so **Copy details** after
-  a slow answer says whether reading the prompt or writing the answer took the time.
+  a slow answer says whether reading the prompt or writing the answer took the time. The model card offers **Copy
+  details** while the model is loaded too: `registry.loadReport` then uses the live engine's log
+  (`wllama.reportLines`: the last 120 lines plus the key lines before them) and says where it runs
+  (`engine.where`: "on the GPU, one batch at a time", "on the CPU").
 - **An answer that stops the engine** (`WllamaEngine.guard` around `chat`, `complete` and `embed`, `answerFailure`):
   llama.cpp's last word comes as plain output before the abort ("…/ggml-webgpu.cpp:4636: ggml_webgpu: Device error!
   Reason: 2, Message: Error while parsing WGSL…"); the sink keeps it as `engine.fatal` and keeps such lines, the

@@ -34,7 +34,7 @@ function Lazy({ id }) {
 
 export function StudioView() {
   const [tab, setTab] = useState(startTab);
-  useEffect(() => bus.on('studio-tab', (t) => setTab(t)), []);
+  useEffect(() => bus.on('studio-tab', (t) => { setTab(t); try { sessionStorage.removeItem('aia.studioTab'); } catch {} }), []);
   return html`<div class="studio">
     <div class="phead"><div class="phead-title"><${Icon} name="flask" />Studio</div></div>
     <div class="subtabs">${TABS.map(t => html`<button class=${'subtab' + (tab === t.id ? ' on' : '')} onClick=${() => setTab(t.id)}><${Icon} name=${t.icon} />${t.label}</button>`)}</div>

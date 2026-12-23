@@ -73,7 +73,7 @@ const mem = await page.evaluate(async () => {
 });
 check('a GGUF header gives the extra memory of its vocabulary table and its KV cache per token, as in the catalog', mem.info.tied && mem.info.embP === mem.catalog.embP && Math.abs(mem.info.extraGB - mem.catalog.extraGB) < 0.005 && mem.info.kv === mem.catalog.kv && JSON.stringify(mem.saved) === JSON.stringify(mem.info), JSON.stringify({ info: mem.info, catalog: mem.catalog, saved: mem.saved }));
 check('…its KV cache estimate matches what llama.cpp reserves', mem.kvMiB > 0 && Math.abs(mem.info.kv * 8192 / 2 ** 20 - mem.kvMiB) / mem.kvMiB < 0.02, `${(mem.info.kv * 8192 / 2 ** 20).toFixed(0)} MiB estimated, ${mem.kvMiB} MiB in the log; need ${mem.need?.toFixed(2)} GB`);
-check('on an iPhone the Qwen3.5 4B file that closed the app is still rated too big (3.6 GB for 3.4 GB; 4.6 GB with the table\'s copies it had then)', mem.usable === 3.4 && mem.xl > 3.45 && mem.xl < 3.7 && mem.xlCopies > 4.4 && mem.xlCopies < 4.75 && mem.xlFit === 'Probably too big', JSON.stringify({ usable: mem.usable, xl: mem.xl, xlCopies: mem.xlCopies, fit: mem.xlFit }));
+check('on an iPhone the Qwen3.5 4B file that closed the app is still rated too big (3.7 GB for 3.4 GB; 4.7 GB with the table\'s copies it had then)', mem.usable === 3.4 && mem.xl > 3.45 && mem.xl < 3.8 && mem.xlCopies > 4.4 && mem.xlCopies < 4.85 && mem.xlFit === 'Probably too big', JSON.stringify({ usable: mem.usable, xl: mem.xl, xlCopies: mem.xlCopies, fit: mem.xlFit }));
 check('…Qwen3.5 2B runs well or better there, starts the list, and is what the app suggests instead', /^Runs (great|well)$/.test(mem.twoFit) && mem.start === 'Qwen3.5 2B' && /^Qwen3\.5 2B \(1\.3 GB\)/.test(mem.suggest), JSON.stringify({ two: mem.twoFit, start: mem.start, suggest: mem.suggest }));
 check('a crash lowers the budget (by a quarter at most), a model that loaded raises it', Math.abs(mem.afterCrash - 3.104) < 0.01 && Math.abs(mem.afterTinyCrash - 2.55) < 1e-9 && mem.afterLoad === 4.3, JSON.stringify({ afterCrash: mem.afterCrash, tiny: mem.afterTinyCrash, afterLoad: mem.afterLoad }));
 
@@ -550,7 +550,8 @@ const dead = await page.evaluate(async (FAKE) => {
     out.buttons = box ? [...box.querySelectorAll('button')].map(b => b.textContent.trim()) : [];
     await vfs.rm('/logs/model-load.txt', { silent: true }).catch(() => {});
     box?.querySelector('button:last-child')?.click();
-    for (let i = 0; i < 50 && !(await vfs.exists('/logs/model-load.txt')); i++) await new Promise(r => setTimeout(r, 100));
+    // (The report asks the browser for a GPU, which can take seconds right after a GPU error.)
+    for (let i = 0; i < 150 && !(await vfs.exists('/logs/model-load.txt')); i++) await new Promise(r => setTimeout(r, 100));
     out.report = (await vfs.readText('/logs/model-load.txt').catch(() => '')).split('\n').filter(l => /^Result:|stopped while answering/.test(l));
     out.flag = reg.manifestFor(m.ref)?.gpuFailed || (await vfs.readJSON(m.dir + '/manifest.json', {})).gpuFailed || null;
     [...(document.querySelector('.chat .err-box')?.querySelectorAll('button') || [])].find(b => /Try again/.test(b.textContent))?.click();
@@ -671,6 +672,155 @@ check('Safari on iOS: the load runs as before, then the GPU gets one batch at a 
 check('…only one real command buffer exists at a time, and the answer is the same', one.stats?.subs > 10 && one.stats.max === 1 && one.stats.encMax === 1 && one.ask.text === one.plainAsk?.text && typeof one.ask.text === 'string' && one.ask.text.length > 0 && one.ask.log.some(l => /GPU work took .*, \d+ batches done, 0 waiting/.test(l)), JSON.stringify({ s: one.stats, a: one.ask?.text, b: one.plainAsk?.text }));
 check('Safari losing the GPU stops the answer at once, and says so', one.lost?.err && one.lost.s < 60 && /Safari stopped the phone's GPU \(device lost: destroyed/.test(one.lost.err) && /on the CPU this time/.test(one.lost.err) && one.lost.log.some(l => /\[aia\] GPU lost while the engine waited for it: destroyed/.test(l)), JSON.stringify(one.lost));
 check('…the engine is let go, and the model is marked to run on the CPU', one.lost && !one.lost.loaded && one.lost.status === 'error' && /^device lost: destroyed/.test(one.lost.flag?.why || '') && one.lost.flag?.v === 2, JSON.stringify(one.lost));
+
+// 9h. "Copy details" also works on a model that loaded and answered fine: the card offers it while the model is
+// loaded, and the report has the engine's log so far (how it loaded, each answer's speed) and where it runs.
+await page.evaluate(async () => {
+  const reg = await import('./src/models/registry.js');
+  const vfs = await import('./src/core/vfs.js');
+  const { showTab } = await import('./src/ui/layout.js');
+  const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B'); m.gpu = false;
+  try { await reg.unloadLocal(); } catch {}
+  await reg.getEngine(m.ref);
+  await reg.chat(m.ref, { messages: [{ role: 'user', content: 'Say hi' }], maxTokens: 4, thinking: 'off' });
+  await vfs.rm('/logs/model-load.txt', { silent: true }).catch(() => {});
+  showTab('studio');
+});
+const okCard = page.locator('.mcard').filter({ hasText: 'Qwen3 0.6B' });
+const okBtn = okCard.getByRole('button', { name: 'Copy details' });
+await okBtn.first().waitFor({ timeout: 10000 }).catch(() => {});
+const okBtns = await okBtn.count();
+if (okBtns) await okBtn.first().click();
+let okReport = '';
+for (let i = 0; i < 30 && !okReport; i++) {
+  await page.waitForTimeout(300);
+  okReport = await page.evaluate(async () => { try { return await (await (await import('./src/core/vfs.js')).getFile('/logs/model-load.txt')).text(); } catch { return ''; } });
+}
+await page.evaluate(async () => { const reg = await import('./src/models/registry.js'); try { await reg.unloadLocal(); } catch {} });
+check('a loaded model\'s card offers Copy details', okBtns === 1, okBtns);
+check('…its report says where it runs and has the load and each answer\'s speed', /^Status: loaded on the CPU/m.test(okReport) && /^--- attempt: CPU/m.test(okReport) && /^--- answer on the CPU: \d+ prompt tokens read in [\d.]+ s, \d+ written in [\d.]+ s/m.test(okReport) && !/\(no log\)/.test(okReport), okReport.split('\n').filter(l => /^Status|^--- /.test(l)).join(' | ').slice(0, 600));
+
+// 9i. A chat that outgrows the model's context (scaled down to 2048 tokens): the older part is summarized, the user's
+// own words go with the summary, and the model still knows a fact from the start of the chat and one from MEMORY.md.
+// The summarized messages stay in the session (hidden from the model), and the next message only reads what is new.
+const long = await page.evaluate(async () => {
+  const reg = await import('./src/models/registry.js');
+  const vfs = await import('./src/core/vfs.js');
+  const { Session } = await import('./src/agent/session.js');
+  const { buildSystemPrompt } = await import('./src/agent/context.js');
+  const { toolsFor } = await import('./src/agent/tools/index.js');
+  const { textOf } = await import('./src/models/content.js');
+  const { settings, setSetting } = await import('./src/core/settings.js');
+  const old = { mem: await vfs.readText('/memory/MEMORY.md').catch(() => null), agent: { ...settings.get().agent } };
+  await vfs.write('/memory/MEMORY.md', "# Memory\n- The user's favorite color is teal.\n");
+  setSetting('agent.maxTokens', 60); setSetting('agent.thinking', 'off'); setSetting('agent.temperature', 0);
+  const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B'); m.gpu = false;
+  const ctx0 = m.context; m.context = 2048;
+  try { await reg.unloadLocal(); } catch {}
+  const eng = await reg.getEngine(m.ref);
+  const s = new Session({ kind: 'chat', model: m.ref, allowedTools: ['Recall', 'Memory'], extraSystem: '# Chat mode\nYou are chatting with the user in the Chat tab. Answer briefly.' });
+  const facts = ['Tea began in southwest China and reached Europe in the 1600s.', 'Suspension bridges hang the deck from cables over towers.', 'Sourdough rises with wild yeast from a starter.', 'The moon pulls the oceans into two bulges, so most coasts get two tides a day.'];
+  let t = Date.now() - 3600e3;
+  const msgs = [{ role: 'user', content: 'Hi! My dog is called Biscuit.', _t: t }, { role: 'assistant', content: 'Hi! Nice to meet you and Biscuit.' }];
+  const system = await buildSystemPrompt(s, { compact: true }), tools = await toolsFor(s);
+  for (let i = 0; i < 60; i++) {
+    s.set({ messages: msgs.slice() });
+    if (s.estimateTokens(system, tools) >= 2048 * 0.81) break;
+    t += 5 * 60e3;
+    msgs.push({ role: 'user', content: `Tell me a fact, number ${i + 1}.`, _t: t }, { role: 'assistant', content: facts[i % facts.length] + ' ' + facts[(i + 1) % facts.length] });
+  }
+  const before = s.s.messages.length, day = new Date().toDateString();
+  const n0 = eng.loadLog.length;
+  await s.send('What is my dog called, and what is my favorite color? One short sentence.');
+  const reply = textOf([...s.s.messages].reverse().find(x => x.role === 'assistant')?.content || '');
+  const sum = s.s.messages.find(x => x._meta === 'summary' && x.role === 'user' && !x._hidden);
+  await s.send('Thanks. Was that the same day? One word.');
+  const newDay = new Date().toDateString() !== day; // the prompt's date changed: one full read is right then
+  const reads = eng.loadLog.slice(n0).filter(l => /^--- answer/.test(l)).map(l => +l.match(/(\d+) prompt tokens/)[1]);
+  const hidden = s.s.messages.filter(x => x._hidden).length;
+  const inModel = s.messagesForModel().some(x => typeof x.content === 'string' && /^\[[^\]]+\] Hi! My dog/.test(x.content));
+  m.context = ctx0;
+  try { await reg.unloadLocal(); } catch {}
+  if (old.mem != null) await vfs.write('/memory/MEMORY.md', old.mem); else await vfs.rm('/memory/MEMORY.md').catch(() => {});
+  for (const k of ['maxTokens', 'thinking', 'temperature']) setSetting('agent.' + k, old.agent[k]);
+  return { before, err: s.s.error, reply, said: /their own words/.test(sum?.content || '') && (sum?.content || '').includes('My dog is called Biscuit.'), hidden, inModel, reads, newDay };
+});
+check('a long chat is summarized when it outgrows the context, without an error', long.err == null && long.hidden >= 4 && long.reads.length >= 3, JSON.stringify(long));
+check('…the user\'s own words from the summarized part go with the summary', long.said && !long.inModel, JSON.stringify(long));
+check('…the model still knows a fact from the start of the chat and one from MEMORY.md', /biscuit/i.test(long.reply) && /teal/i.test(long.reply), long.reply);
+check('…and the next message only reads what is new', long.reads[long.reads.length - 1] < 150 || long.newDay, JSON.stringify(long.reads) + (long.newDay ? ' (the date changed meanwhile)' : ''));
+
+// 9j. The context window is a setting per model (Studio → Models → Context). Each size shows what the model needs
+// with it: the KV cache and llama.cpp's compute buffers grow with the context (catalog.computeGB, from Qwen3.5 2B
+// measured on Safari's engine without subgroups: 176 + 32 MiB at 8K, 328 + 48 at 16K, 632 + 80 at 32K). Picking one
+// lets a loaded model go, and the next load uses it.
+const ctxSet = await page.evaluate(async () => {
+  const reg = await import('./src/models/registry.js');
+  const cat = await import('./src/models/catalog.js');
+  const vfs = await import('./src/core/vfs.js');
+  const { ggufMemInfo } = await import('./src/models/local/gguf-info.js');
+  const { showTab } = await import('./src/ui/layout.js');
+  const { bus } = await import('./src/core/bus.js');
+  const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B'); m.gpu = false;
+  const info = await ggufMemInfo(await vfs.getFile(`${m.dir}/${m.gguf.files[0]}`));
+  const two = { heads: 8 };
+  const compute = [8192, 16384, 32768].map(n => +(cat.computeGB(n, two, true) - 0.13).toFixed(3));
+  const measured = [176 + 32, 328 + 48, 632 + 80].map(x => +(x * 2 ** 20 / 1e9).toFixed(3));
+  try { await reg.unloadLocal(); } catch {}
+  await reg.getEngine(m.ref);
+  showTab('studio'); bus.emit('studio-tab', 'models');
+  return { info: { heads: info.heads, ctxTrain: info.ctxTrain }, catalog: cat.GGUF_CATALOG.find(x => x.name === 'Qwen3 0.6B').mem, compute, measured,
+    choices: reg.contextChoices(reg.manifestFor(m.ref)), loaded: reg.modelsStore.get().loaded === m.ref };
+});
+const ctxCard = page.locator('.mcard').filter({ hasText: 'Qwen3 0.6B' }).first();
+const ctxBtn = ctxCard.getByRole('button', { name: /^Context 8K$/ });
+await ctxBtn.waitFor({ timeout: 10000 }).catch(() => {});
+const hadBtn = await ctxBtn.count();
+let menuItems = [];
+if (hadBtn) {
+  await ctxBtn.click();
+  await page.locator('.menu .menu-item').first().waitFor({ timeout: 10000 }).catch(() => {});
+  menuItems = await page.locator('.menu .menu-item').allInnerTexts();
+  await page.locator('.menu .menu-item', { hasText: /^16K/ }).click().catch(() => {});
+  await page.waitForTimeout(1500);
+}
+const ctxAfter = await page.evaluate(async () => {
+  const reg = await import('./src/models/registry.js');
+  const vfs = await import('./src/core/vfs.js');
+  const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B');
+  const out = { saved: (await vfs.readJSON(`${m.dir}/manifest.json`, {})).context, window: reg.contextWindow(m.ref), unloaded: reg.modelsStore.get().loaded !== m.ref, card: [...document.querySelectorAll('.mcard')].find(c => c.innerText.includes('Qwen3 0.6B'))?.innerText.includes('16K context') };
+  m.gpu = false;
+  const eng = await reg.getEngine(m.ref);
+  out.nctx = +(eng.loadLog.find(l => /n_ctx\s+=/.test(l))?.match(/=\s*(\d+)/)?.[1] || 0);
+  await reg.setContextSize(m.ref, 8192);
+  out.back = reg.contextWindow(m.ref);
+  try { await reg.unloadLocal(); } catch {}
+  return out;
+});
+check('a GGUF header gives the model\'s attention heads and trained context, as in the catalog', ctxSet.info.heads === ctxSet.catalog.heads && ctxSet.info.ctxTrain === ctxSet.catalog.ctxTrain && ctxSet.info.heads === 16, JSON.stringify(ctxSet.info));
+check('the compute-buffer estimate matches what llama.cpp reserved for Qwen3.5 2B on Safari\'s GPU path', ctxSet.compute.every((c, i) => Math.abs(c - ctxSet.measured[i]) / ctxSet.measured[i] < 0.03), JSON.stringify({ estimate: ctxSet.compute, measured: ctxSet.measured }));
+check('a loaded model\'s card offers its context sizes up to what it was trained for, each with what it needs', hadBtn === 1 && JSON.stringify(ctxSet.choices) === '[4096,8192,16384,32768]' && menuItems.length === 4 && menuItems.every(t => /needs about \d+\.\d GB · (Runs|Tight|Probably)/.test(t)), JSON.stringify({ hadBtn, choices: ctxSet.choices, menuItems }));
+// A model too big at its context that fits with a smaller one: the warning before loading says which (here Qwen3
+// 0.6B set to 32K on an iPhone's 3.4 GB: its KV cache alone is 3.8 GB; 16K fits).
+const guard = await page.evaluate(async () => {
+  const reg = await import('./src/models/registry.js');
+  const plat = await import('./src/core/platform.js');
+  const { confirmBigModel } = await import('./src/ui/load-guard.js');
+  const m = reg.modelsStore.get().local.find(x => x.name === 'Qwen3 0.6B');
+  const was = plat.env.get().ios, ctx0 = m.context;
+  localStorage.removeItem('aia.modelMemory'); plat.env.set({ ios: true });
+  m.context = 32768; m.gpu = false;
+  try {
+    const risk = await reg.loadRisk(m.ref);
+    const asked = confirmBigModel(m.ref);
+    await new Promise(r => setTimeout(r, 600));
+    const text = document.querySelector('.sheet-body')?.innerText || '';
+    [...document.querySelectorAll('.sheet button')].find(b => b.innerText.trim() === 'Cancel')?.click();
+    return { tooBig: risk.tooBig, fitsAt: risk.fitsAt, text, loaded: await asked };
+  } finally { m.context = ctx0; plat.env.set({ ios: was }); }
+});
+check('a model too big at its context, but not at a smaller one, is told which size fits before loading', guard.tooBig && guard.fitsAt?.context === 16384 && /With a 16K context \(its Context button in Studio → Models\) it needs about \d\.\d GB, which fits/.test(guard.text) && guard.loaded === false, JSON.stringify(guard));
+check('…picking one saves it, lets the loaded model go, and the next load uses it', ctxAfter.saved === 16384 && ctxAfter.window === 16384 && ctxAfter.unloaded && ctxAfter.card && ctxAfter.nctx === 16384 && ctxAfter.back === 8192, JSON.stringify(ctxAfter));
 
 // 11. Engine updates reach phones that already cached the engine. A phone had the old (unpatched) vendor/wllama.mjs
 // in its engine cache, which was never refreshed. After an update, stale engine files are dropped and fetched anew.

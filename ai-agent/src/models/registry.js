@@ -161,11 +161,11 @@ export function allowLoadAfterCrash(ref) { allowedAfterCrash.add(ref); }
 
 // What loading this model takes in memory (catalog.memNeedGB). A GGUF model's facts come from its file's header,
 // read once and kept in its manifest (gguf.mem).
-export async function memNeedFor(m) {
+export async function memNeedFor(m, context = m.context || 8192) {
   const { memNeedGB } = await import('./catalog.js');
   if (m.engine === 'mlc' && m.mlc?.vram_required_MB) return m.mlc.vram_required_MB / 1000 + 0.35;
   let mem = m.gguf?.mem || null;
-  if (m.engine === 'gguf' && mem?.outB == null && m.gguf?.files?.length) {
+  if (m.engine === 'gguf' && (mem?.outB == null || mem.heads == null) && m.gguf?.files?.length) {
     try {
       const { ggufMemInfo } = await import('./local/gguf-info.js');
       mem = await ggufMemInfo(await Promise.all(m.gguf.files.map(f => vfs.getFile(`${m.dir}/${f}`))));
@@ -174,7 +174,29 @@ export async function memNeedFor(m) {
       m.gguf.mem = mem;
     } catch {}
   }
-  return memNeedGB((m.bytes || 0) / 1e9, m.context || 8192, mem, m.gguf?.splitFrom || m.gguf?.files?.[0]);
+  // On the CPU (after the GPU failed it) llama.cpp uses flash attention, so the compute buffers stay small.
+  const { gpuFailedNow, noFlashHere } = await import('./catalog.js');
+  return memNeedGB((m.bytes || 0) / 1e9, context, mem, m.gguf?.splitFrom || m.gguf?.files?.[0], { noFlash: noFlashHere() && m.gpu !== false && !gpuFailedNow(m) });
+}
+
+// Context sizes the model's settings offer (Studio → Models → Context), up to what it was trained for.
+export const CONTEXT_SIZES = [4096, 8192, 16384, 32768, 65536];
+export function contextChoices(m) {
+  const most = m.gguf?.mem?.ctxTrain || 0;
+  return CONTEXT_SIZES.filter(n => !most || n <= most || n === (m.context || 8192));
+}
+
+// Sets how many tokens a model sees at once (its manifest's context: llama.cpp's n_ctx, and where a conversation is
+// summarized). If the model is loaded, it is let go, and the next message loads it with the new size.
+export async function setContextSize(ref, n) {
+  const m = manifestFor(ref);
+  if (!m || !(n >= 512)) return;
+  const man = await vfs.readJSON(`${m.dir}/manifest.json`, {});
+  await vfs.writeJSON(`${m.dir}/manifest.json`, { ...man, context: n });
+  const reload = modelsStore.get().loaded === ref;
+  if (reload) await unloadLocal();
+  await refreshModels();
+  return { reload };
 }
 
 // Memory estimate for a local model against what this device lets a model use. tooBig/crashed → ask before loading.
@@ -187,7 +209,13 @@ export async function loadRisk(ref) {
   const need = await memNeedFor(m), usable = mm.gb;
   const fit = fitRating(need, usable);
   const crashes = m.loadCrashes || (m.loadCrashed ? 1 : 0);
-  return { name: m.name || m.id, needGB: need, usableGB: usable, tooBig: fit.cls === 'err', crashed: !!m.loadCrashed, crashes, crashWhere: crashWhere(m.lastCrash?.at), crashReserving: /^Reserving/.test(m.lastCrash?.at || ''), fit, suggest: suggestSmaller(usable, m.name || m.id), measured: !!mm.measured?.exact };
+  // The biggest smaller context it would fit with (Studio → Models → Context), if any.
+  let fitsAt = null;
+  if (fit.cls === 'err' && m.engine === 'gguf') for (const n of contextChoices(m).filter(n => n < (m.context || 8192)).reverse()) {
+    const g = await memNeedFor(m, n);
+    if (fitRating(g, usable).cls !== 'err') { fitsAt = { context: n, needGB: g }; break; }
+  }
+  return { name: m.name || m.id, needGB: need, usableGB: usable, tooBig: fit.cls === 'err', crashed: !!m.loadCrashed, crashes, crashWhere: crashWhere(m.lastCrash?.at), crashReserving: /^Reserving/.test(m.lastCrash?.at || ''), fit, suggest: suggestSmaller(usable, m.name || m.id), measured: !!mm.measured?.exact, fitsAt };
 }
 
 // The engine being loaded right now, so the Cancel button can stop it.
@@ -209,14 +237,19 @@ export async function loadReport(ref) {
   try { memLine = (await import('../core/mem-test.js')).memTestSummary(); } catch {}
   let version = '';
   try { version = (await (await fetch(new URL('../../asset-manifest.json', import.meta.url))).json()).version || ''; } catch {}
+  // A model that is loaded and working: its engine's own log so far (the load, the GPU, each answer's speed).
+  const failed = st?.ref === ref && st.state === 'error';
+  const live = !failed && active.ref === ref && active.engine?.loadLog ? active.engine : null;
+  let liveLog = null;
+  if (live) { try { liveLog = (await import('./local/wllama.js')).reportLines(live.loadLog); } catch { liveLog = live.loadLog.slice(-120); } }
   return [
     `Ai Agent model load report${version ? ' (app ' + version + ')' : ''} — ${new Date().toISOString()}`,
     `Model: ${m?.name || m?.id || ref} · ${m?.bytes ? (m.bytes / 1e9).toFixed(2) + ' GB' : '?'} · ${m?.engine || ''}`,
     env,
     ...(memLine ? [memLine] : []),
-    st?.ref === ref && st.state === 'error' ? `Result: ${st.text}` : `Status: ${st?.state || 'idle'}`,
+    failed ? `Result: ${st.text}` : live ? `Status: loaded${live.where ? ' ' + live.where : ''}` : `Status: ${st?.state || 'idle'}`,
     ...(m?.lastCrash ? ['', `Last crash: iOS closed the app ${crashWhere(m.lastCrash.at) || 'while loading it'} (${m.loadCrashes || 1}× so far, ${new Date(m.lastCrash.t).toISOString()}).${m.lastCrash.lastRead ? ` Last file read: ${m.lastCrash.lastRead}.` : ''}${m.lastCrash.reads ? ` ${m.lastCrash.reads}` : ''}`, ...(m.lastCrash.also ? [`Also in memory while it loaded: ${m.lastCrash.also}.`] : []), ...(m.lastCrash.key?.length ? ['Key engine lines:', ...m.lastCrash.key] : []), 'Last engine lines before it:', ...(m.lastCrash.tail?.length ? m.lastCrash.tail : ['(none)'])] : []),
-    '', 'Engine log:', ...(st?.ref === ref && st.log?.length ? st.log : ['(no log)']),
+    '', 'Engine log:', ...(failed && st.log?.length ? st.log : liveLog?.length ? liveLog : st?.ref === ref && st.log?.length ? st.log : ['(no log)']),
   ].join('\n');
 }
 
