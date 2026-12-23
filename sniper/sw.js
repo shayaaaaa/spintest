@@ -1,11 +1,12 @@
 // Offline cache: every file the game needs is stored on first visit, then served from the cache.
-const CACHE = 'deadeye-outpost-v19';
+const CACHE = 'deadeye-outpost-v20';
 const ASSETS = [
   './',
   './index.html',
   './manifest.webmanifest',
   './js/main.js',
   './js/game.js',
+  './js/herd.js',
   './js/horde.js',
   './js/ui.js',
   './js/world.js',

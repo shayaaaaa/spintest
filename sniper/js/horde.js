@@ -254,6 +254,7 @@ function scaffold(group, x, z) {
 // Methods mixed into Game.
 export const HordeMixin = {
   startHorde(index, map = 0) {
+    this.herdOn = false;
     this.bankProgress(true);
     const endless = index === 'endless';
     const L = endless ? hordeRound(1, map) : HORDE_LEVELS[index];

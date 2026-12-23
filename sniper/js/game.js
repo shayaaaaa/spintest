@@ -4,6 +4,7 @@ import { BASE_FOV, EYE, WALL_Z, WALL_HALF, ZOMBIES, MAPS, LEVELS, WALL_LEVELS, R
 import { save, persist, upgOf } from './save.js';
 import { buildWorld } from './world.js';
 import { buildHumanoid, zombieLook, survivorLook, buildWeapon, buildRocketProjectile, CYL, bas, disposeOwned } from './models.js';
+import { Herd, LOOKS } from './herd.js';
 import { FX } from './fx.js';
 import { HordeMixin } from './horde.js';
 
@@ -19,6 +20,10 @@ const POT_MIN_LEFT = 5;
 
 // Survival: every wave is fully on the field within this many seconds, however big it is.
 const WAVE_OUT = 150;
+
+// Survival: up to this many of the fallen get a full model of their own; the rest are drawn with the crowd.
+const FULL_DEATHS = 40;
+const FAR = 70;   // metres from the tower beyond which infected think every 4th frame instead of every 2nd
 function lerpAngle(a, b, t) {
   let d = b - a;
   while (d > Math.PI) d -= Math.PI * 2;
@@ -61,11 +66,18 @@ class Zombie {
   constructor(g, type, x, z, o = {}) {
     this.g = g; this.type = type;
     const d = this.def = ZOMBIES[type];
-    this.m = buildHumanoid({ ...zombieLook(type), scale: d.scale * (d.boss ? 1 : rand(0.93, 1.07)) });
-    this.root = this.m.root;
-    this.scale = this.root.scale.x;
+    const scale = d.scale * (d.boss ? 1 : rand(0.93, 1.07));
+    if (g.herdOn) {   // drawn with the crowd: no model of its own
+      this.m = null; this.look = Math.floor(Math.random() * LOOKS);
+      this.root = new THREE.Group(); this.root.scale.setScalar(scale);
+      this.spd = 0; this.ex = this.ez = 0; this.seenAt = g.wt; this.wait = Math.floor(Math.random() * 4);
+    } else {
+      this.m = buildHumanoid({ ...zombieLook(type), scale });
+      this.root = this.m.root;
+      for (const h of this.m.hit) h.userData.zombie = this;
+    }
+    this.scale = scale;
     this.root.position.set(x, 0, z);
-    for (const h of this.m.hit) h.userData.zombie = this;
     this.maxHp = this.hp = d.hp * (o.hpMult || 1);
     this.speed = d.speed * (o.speedMult || 1) * (d.boss ? 1 : rand(0.85, 1.15));
     this.target = new THREE.Vector3(clamp(x * 0.3 + rand(-13, 13), -WALL_HALF + 1.5, WALL_HALF - 1.5), 0, WALL_Z - 0.75 - 0.25 * this.scale);
@@ -76,7 +88,7 @@ class Zombie {
     this.groanT = rand(4, 16);
     this.attackT = rand(0.2, 1);
     this.react = 0;
-    this.helmet = !!this.m.helmet;
+    this.helmet = !!d.helmet;
     this.alive = true;
     this.removeMe = false;
     this.victim = null;
@@ -84,12 +96,36 @@ class Zombie {
     this.name = o.name || d.name;
     this.ambient = !!o.ambient;
     if (o.rise) this.root.position.y = -1.8 * this.scale;
+    if (this.m) g.actors.add(this.root);
+  }
+
+  // Leave the crowd: a full model takes over, standing exactly where and how this infected was drawn.
+  takeModel() {
+    const g = this.g, m = g.herd.model(this, g.wt, true);
+    this.phase = g.herd.now(this, g.wt).phase;
+    this.m = m; this.root = m.root;
+    for (const h of m.hit) h.userData.zombie = this;
+    if (m.helmet && !this.helmet) m.helmet.removeFromParent();
     g.actors.add(this.root);
+  }
+  // the model to measure on: its own, or the crowd's shared one put in this pose
+  body() { return this.m || this.g.herd.model(this, this.g.wt); }
+  // put a model in this infected's pose without moving time on
+  strike(m, phase) {
+    const own = this.m, ph = this.phase;
+    this.m = m; this.phase = phase;
+    m.body.position.y = 0; m.body.rotation.set(0, 0, 0); m.neck.rotation.set(0, 0, 0);
+    m.hipL.rotation.x = m.hipR.rotation.x = 0;
+    m.shL.rotation.set(0, 0, -0.1); m.shR.rotation.set(0, 0, 0.1);
+    if (this.state === 'rise') { m.shL.rotation.x = -2.7 + Math.sin(phase) * 0.2; m.shR.rotation.x = -2.6 - Math.sin(phase) * 0.2; }
+    else if (this.state === 'attack') this.animAttack(0);
+    else this.animWalk(0, 0);
+    this.m = own; this.phase = ph;
   }
 
   get pos() { return this.root.position; }
-  hitMeshes() { return this.m.hit.filter(h => h.userData.part !== 'helmet' || this.helmet); }
-  headWorld(out = new THREE.Vector3()) { return this.m.head.getWorldPosition(out); }
+  hitMeshes() { return !this.m ? [] : this.m.hit.filter(h => h.userData.part !== 'helmet' || this.helmet); }
+  headWorld(out = new THREE.Vector3()) { return this.body().head.getWorldPosition(out); }
 
   computeDamage(part, base, hs = 1) {
     if (part === 'helmet' && this.helmet) return { dmg: base * 0.2, helmet: true, headshot: false };
@@ -114,16 +150,23 @@ class Zombie {
   knockHelmet(dir) {
     if (!this.helmet) return;
     this.helmet = false;
-    const h = this.m.helmet;
+    const own = this.m || this.g.herd.model(this, this.g.wt, true), h = own.helmet;
     this.g.fx.sparks(h.getWorldPosition(V1), UP, 12);
     this.g.fx.throwPart(h, new THREE.Vector3(dir.x * 3 + rand(-1, 1), 4 + rand(0, 2), dir.z * 3 + rand(-1, 1)), 12, 5, 0.1 * this.scale);
+    if (!this.m) disposeOwned(own.root);   // the helmet is on its own now
     this.g.audio.ping();
     this.g.ui.feed('HELMET KNOCKED OFF', 'dim');
     this.g.rebuildHittables();
   }
 
   die(dir, r, base) {
-    const g = this.g, m = this.m, d = this.def;
+    const g = this.g, d = this.def;
+    if (!this.m) {
+      if (g.fullDeaths >= FULL_DEATHS) { this.dieInCrowd(dir, r, base); return; }
+      this.takeModel();
+      g.fullDeaths++;
+    }
+    const m = this.m;
     this.alive = false;
     this.state = 'dying';
     this.dyingT = 0;
@@ -153,13 +196,38 @@ class Zombie {
     g.onZombieDown(this);
   }
 
+  // One of many dying at once: the crowd drawing does the fall and throws the head and arms.
+  dieInCrowd(dir, r, base) {
+    const g = this.g, d = this.def, h = this.root.rotation.y, q = g.herd.now(this, g.wt);
+    this.root.position.set(q.x, q.y, q.z); this.phase = q.phase;
+    this.alive = false; this.state = 'dying'; this.diedAt = this.seenAt = g.wt;
+    this.fx = dir.x; this.fz = dir.z; this.seed = Math.random() * 100;
+    // what comes off: 1 head, 2 arms, 4 falls forward, 8 no body left
+    const gib = d.explode || (!d.boss && base >= this.maxHp * 1.15 && base >= 200);
+    this.off = (gib ? 3 : r.headshot ? 1 : 0) + (dir.x * Math.sin(h) + dir.z * Math.cos(h) < 0 ? 0 : 4) + (d.explode ? 8 : 0);
+    if (gib) g.crowdBlood(V1.set(q.x, q.y + 0.89 * this.scale, q.z), dir);
+    if (d.explode) { const p = this.pos.clone(); g.later(0.08, () => g.explodeAt(p, 6, 340, { fromBloater: true })); }
+    g.onZombieDown(this);
+  }
+  updateInCrowd() {
+    const g = this.g, age = g.wt - this.diedAt;
+    if (this.state === 'dying' && age > 0.6) {
+      this.state = 'dead';
+      if (!(this.off & 8) && g.stains-- > 0) {
+        g.fx.puff(V1.set(this.pos.x, 0.15, this.pos.z), 0x8a7a60, 0.6 * this.scale, 0.9, 3, 0.3);
+        g.fx.decal(this.pos, 0.6 * this.scale, 0x4a0606);
+      }
+    }
+    if (age > g.herd.gone(this)) this.removeMe = true;
+  }
+
   update(dt) {
     const g = this.g, m = this.m, d = this.def, p = this.root.position;
     if (dt <= 0) return;
     if (this.state === 'rise') {
       p.y += dt * (this.riseRate || 1.1) * this.scale;
-      m.shL.rotation.x = -2.7 + Math.sin(this.phase += dt * 5) * 0.2;
-      m.shR.rotation.x = -2.6 - Math.sin(this.phase) * 0.2;
+      this.phase += dt * 5;
+      if (m) { m.shL.rotation.x = -2.7 + Math.sin(this.phase) * 0.2; m.shR.rotation.x = -2.6 - Math.sin(this.phase) * 0.2; }
       if (Math.random() < 0.3) g.fx.puff(V1.set(p.x + rand(-0.4, 0.4), 0.1, p.z + rand(-0.4, 0.4)), 0x6a5a40, 0.4, 0.8, 1, 0.3);
       if (p.y >= 0) { p.y = 0; this.state = 'walk'; }
       return;
@@ -250,6 +318,8 @@ class Zombie {
   animWalk(dt, spd) {
     const m = this.m, d = this.def;
     this.phase += dt * (1.8 + spd * 1.7);
+    this.spd = dt > 0 ? spd : this.spd;
+    if (!m) return;
     const s = Math.sin(this.phase), c = Math.cos(this.phase);
     const amp = d.lean ? 0.95 : 0.55;
     m.hipL.rotation.x = s * amp;
@@ -272,6 +342,7 @@ class Zombie {
   animAttack(dt, grab = false) {
     const m = this.m;
     this.phase += dt * (grab ? 9 : 6.5);
+    if (!m) return;
     const s = Math.sin(this.phase);
     m.shL.rotation.x = -1.95 + s * (grab ? 0.25 : 0.75);
     m.shR.rotation.x = -1.95 - s * (grab ? 0.25 : 0.75);
@@ -549,6 +620,8 @@ export class Game {
     this.zombies = []; this.survivors = []; this.hitList = null;
     this.crowd = new CrowdGrid();
     this.queue = []; this.streams = []; this.timers = [];
+    this.wt = 0;              // time in the world: stops in pauses and the kill cam, slows in Focus
+    this.herd = null; this.herdOn = false; this.fullDeaths = 0; this.stains = 0; this.bloodDrops = 0; this.bloodPuffs = 0;
     this.focusT = 0;
     this.kc = null;
     this.lastKillcam = -99;
@@ -661,6 +734,7 @@ export class Game {
 
   // ------------------------------------------------------------ mission setup
   startCampaign(index) {
+    this.herdOn = false;
     this.bankProgress(true);
     const L = LEVELS[index];
     this.mode = 'campaign';
@@ -685,6 +759,8 @@ export class Game {
     this.bankProgress(true);
     this.bestAtStart = save.best[MAPS[mapIndex].id] || 0;
     this.mode = 'survival';
+    this.herdOn = true;
+    if (!this.herd) this.herd = new Herd(this.scene, ZOMBIES, WALL_Z);
     this.level = { type: 'survival', map: mapIndex, name: 'Survival' };
     this.begin(mapIndex);
     this.wave = 0;
@@ -960,12 +1036,20 @@ export class Game {
     this.wallHp = Math.max(0, this.wallHp - amount);
     this.world.barricade.setHealth(this.wallHp / this.wallMax);
     this.fx.splinters(V1.set(z.pos.x, 0.9, WALL_Z - 0.1), z.def.boss ? 14 : 5);
-    if (Math.random() < 0.6 || z.def.boss) this.audio.wood(this.panOf(z.pos), z.def.boss ? 0.7 : 0.3);
+    if ((Math.random() < 0.6 || z.def.boss) && this.time - (this.lastWood || 0) > 0.04) { this.lastWood = this.time; this.audio.wood(this.panOf(z.pos), z.def.boss ? 0.7 : 0.3); }   // 25 a second at most
     if (z.def.boss) this.shake += 0.8;
     this.ui.wallHit();
   }
 
+  // Blood for one infected in a big blast. The pools hold 500 drops and 260 puffs, so more would only replace these.
+  crowdBlood(p, dir) {
+    if (this.bloodDrops > 0) { this.bloodDrops--; this.fx.blood(p, dir, 30, 1.8); }
+    else if (this.bloodPuffs > 0) this.fx.puff(p, 0x7a1010, 0.25, 0.45, 2);
+    this.bloodPuffs--;
+  }
+
   explodeAt(p, radius, dmg, o = {}) {
+    this.bloodPuffs = 130;
     this.fx.explosion(p, radius / 6);
     const d0 = Math.hypot(p.x, p.z);
     this.audio.explosion(clamp(1.2 - d0 / 120, 0.3, 1));
@@ -979,7 +1063,7 @@ export class Game {
       // in Horde mode the bloater's blast is softened for the player's own horde
       const f = this.mode === 'horde' && o.fromBloater ? 0.6 : 1;
       const out = z.hit('body', o.rocket || o.mortar ? dmg : 0, null, dir, { dmg: dmg * f * (1 - d / radius * 0.6), headshot: false });
-      if (out.killed) { kills++; this.onKill(z, false, true); }
+      if (out.killed) { kills++; this.onKill(z, false, true, kills > 3); }
     }
     if (!o.mortar) for (const s of this.survivors) if (s.alive && s.state !== 'climb' && Math.hypot(s.pos.x - p.x, s.pos.z - p.z) < radius * 0.7) s.kill();
     if (o.fromBloater && p.z > WALL_Z - 5) this.damageWall(120, { pos: p, def: {} });
@@ -1006,7 +1090,7 @@ export class Game {
     if (z === this.boss) { this.bossDead = true; }
   }
 
-  onKill(z, headshot, explosive = false) {
+  onKill(z, headshot, explosive = false, quiet = false) {
     if (this.mode === 'horde') { this.onUnitLost(z, headshot); return; }
     if (this.state !== 'playing' && this.state !== 'killcam') return;
     if (z.ambient) return;
@@ -1023,7 +1107,7 @@ export class Game {
     } else if (!explosive) {
       this.streak = 0;
     }
-    this.ui.feed(`${(d.boss ? z.name : d.name).toUpperCase()}${headshot ? '  HEADSHOT' : explosive ? '  BLAST' : ''}  +$${cash}`, headshot ? 'head' : '');
+    if (!quiet || d.boss) this.ui.feed(`${(d.boss ? z.name : d.name).toUpperCase()}${headshot ? '  HEADSHOT' : explosive ? '  BLAST' : ''}  +$${cash}`, headshot ? 'head' : '');
     if (d.boss) { this.ui.banner(`${z.name.toUpperCase()} DOWN`, `+$${cash}`); this.shake += 1; }
   }
 
@@ -1182,7 +1266,7 @@ export class Game {
     // Find where the crosshair points, then fly from the launcher's muzzle straight to that spot.
     this.scene.updateMatrixWorld();
     this.ray.set(origin, dir); this.ray.far = 420;
-    const hit = this.ray.intersectObjects(this.hittables, false)[0];
+    const hit = this.castRay()[0];
     const aim = hit ? hit.point.clone() : origin.clone().addScaledVector(dir, 420);
     const start = this.gun.muzzle.getWorldPosition(new THREE.Vector3());
     if (start.distanceTo(origin) > 2) start.copy(origin).addScaledVector(dir, 0.6);
@@ -1213,9 +1297,9 @@ export class Game {
       const k = this.rockets[i];
       const step = k.speed * dt;
       let boom = null;
-      if (dyn.length) {
+      if (dyn.length || this.herdOn) {
         this.ray.set(k.pos, k.dir); this.ray.far = step + 0.3;
-        const h = this.ray.intersectObjects(dyn, false)[0];
+        const h = this.castRay(dyn)[0];
         if (h) boom = h.point.clone();
       }
       if (!boom && k.traveled + step >= k.maxD) boom = k.pos.clone().addScaledVector(k.dir, k.maxD - k.traveled);
@@ -1235,11 +1319,18 @@ export class Game {
     }
   }
 
+  // Everything along this.ray, nearest first, the crowd included.
+  castRay(list = this.hittables) {
+    const hits = this.ray.intersectObjects(list, false);
+    if (!this.herdOn) return hits;
+    return hits.concat(this.herd.cast(this.ray, this.zombies, this.wt)).sort((a, b) => a.distance - b.distance);
+  }
+
   traceShot(origin, dir) {
     this.scene.updateMatrixWorld();
     this.ray.set(origin, dir);
     this.ray.far = 800;
-    const hits = this.ray.intersectObjects(this.hittables, false);
+    const hits = this.castRay();
     const res = [];
     let pen = this.rifle.pen;
     const seen = new Set();
@@ -1457,6 +1548,7 @@ export class Game {
 
   quitToMenu() {
     this.bankProgress(true);
+    this.herdOn = false;
     this.state = 'menu';
     this.mode = null;
     this.level = null;
@@ -1507,8 +1599,21 @@ export class Game {
   }
 
   updateWorld(wdt, dt) {
+    const wt = this.wt += wdt;
     this.crowd.build(this.zombies);
-    for (const z of this.zombies) z.update(wdt);
+    this.fullDeaths = 0; this.stains = 40; this.bloodDrops = 34;
+    if (this.herdOn) for (const z of this.zombies) if (z.m && !z.alive) this.fullDeaths++;
+    for (const z of this.zombies) {
+      if (z.m) z.update(wdt);
+      else if (!z.alive) z.updateInCrowd();
+      else if (--z.wait <= 0) {   // everyone is drawn every frame, but thinks only every 2nd or 4th
+        const q = this.herd.now(z, wt), x = q.x, y = q.z;
+        z.update(wt - z.seenAt);
+        z.seenAt = wt;
+        z.ex = x - z.pos.x; z.ez = y - z.pos.z;
+        z.wait = Math.hypot(z.pos.x, z.pos.z) > FAR ? 4 : 2;
+      }
+    }
     for (const s of this.survivors) s.update(wdt);
     let removed = false;
     for (let i = this.zombies.length - 1; i >= 0; i--) {
@@ -1597,8 +1702,10 @@ export class Game {
     this.ray.setFromCamera({ x: 0, y: 0 }, this.camera);
     this.ray.far = 600;
     const meshes = [];
-    for (const z of this.zombies) if (z.alive) meshes.push(z.m.head, z.m.torsoMesh);
-    const hit = this.ray.intersectObjects(meshes, false)[0];
+    for (const z of this.zombies) if (z.alive && z.m) meshes.push(z.m.head, z.m.torsoMesh);
+    const near = this.ray.intersectObjects(meshes, false);
+    if (this.herdOn) near.push(...this.herd.cast(this.ray, this.zombies, this.wt, m => [m.head, m.torsoMesh]));
+    const hit = near.sort((a, b) => a.distance - b.distance)[0];
     if (hit) return hit.distance;
     const d = this.ray.ray.direction;
     if (d.y < -0.001) return Math.min(999, (EYE.y) / -d.y);
@@ -1606,6 +1713,7 @@ export class Game {
   }
 
   render() {
+    if (this.herd) { this.herd.group.visible = this.herdOn; if (this.herdOn) this.herd.draw(this.zombies, this.wt); }
     this.renderer.render(this.scene, this.camera);
   }
 }

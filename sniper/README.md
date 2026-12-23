@@ -49,6 +49,7 @@ Progress (cash, DNA, weapons, upgrades, stars) is saved on the device as you pla
 
 - `index.html`: layout, styles and HUD
 - `js/game.js`: gameplay, enemies, survivors, shooting and kill cam
+- `js/herd.js`: draws the whole Survival crowd together, so thousands of infected stay smooth
 - `js/horde.js`: Horde mode (AI defenders, sending zombies, abilities, sieges)
 - `js/world.js`: procedural maps
 - `js/models.js`: characters, weapons and the rocket
