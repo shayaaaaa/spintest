@@ -16,6 +16,9 @@ const pick = arr => arr[Math.floor(Math.random() * arr.length)];
 // but only while at least POT_MIN_LEFT are left in total (on the field plus still to spawn).
 const POT_PER_INFECTED = 12;
 const POT_MIN_LEFT = 5;
+
+// Survival: every wave is fully on the field within this many seconds, however big it is.
+const WAVE_OUT = 150;
 function lerpAngle(a, b, t) {
   let d = b - a;
   while (d > Math.PI) d -= Math.PI * 2;
@@ -543,9 +546,9 @@ export class Game {
     this.scoped = false; this.scopeShown = false; this.zoomT = 0.6;
     this.fov = BASE_FOV;
     this.recoil = 0; this.recoilYaw = 0; this.shake = 0;
-    this.zombies = []; this.survivors = []; this.hittables = [];
+    this.zombies = []; this.survivors = []; this.hitList = null;
     this.crowd = new CrowdGrid();
-    this.queue = []; this.timers = [];
+    this.queue = []; this.streams = []; this.timers = [];
     this.focusT = 0;
     this.kc = null;
     this.lastKillcam = -99;
@@ -642,12 +645,17 @@ export class Game {
     this.rockets = [];
   }
 
-  rebuildHittables() {
+  // Everything a shot can hit: scenery first, then the living. Built when something is fired, not on every
+  // spawn and death, so a blast that kills thousands builds it once.
+  get hittables() {
+    if (this.hitList) return this.hitList;
     const list = this.world ? [...this.world.colliders] : [];
     for (const z of this.zombies) if (z.alive) list.push(...z.hitMeshes());
     for (const s of this.survivors) if (s.alive) list.push(...s.m.hit);
-    this.hittables = list;
+    return (this.hitList = list);
   }
+
+  rebuildHittables() { this.hitList = null; }
 
   later(t, fn, real = false) { this.timers.push({ t, fn, real }); }
 
@@ -693,13 +701,19 @@ export class Game {
     return { W, q };
   }
 
+  // A survival wave coming onto the field, one infected every 0.7 to 2.4 s. A wave too big to be out within
+  // WAVE_OUT seconds at that pace comes faster. Nothing limits how many are on the field.
+  waveStream(q, delay) {
+    return { q, spawnT: delay, pace: Math.min(1, WAVE_OUT / (q.length * 1.55)) };
+  }
+
   nextSurvivalWave() {
     this.wave++;
     const { W, q } = this.survivalQueue(this.wave);
-    this.hpMult = 1; this.speedMult = W.speedMult; this.maxAlive = W.maxAlive;
-    this.queue = q;
+    this.hpMult = 1; this.speedMult = W.speedMult;
+    this.queue = [];
     this.waveBonus = W.bonus;
-    this.extra = [];                 // waves sent early, each spawning in parallel with this one
+    this.streams = [this.waveStream(q, this.wave === 1 ? 2.5 : rand(0.7, 2.4))];   // waves still coming out, side by side
     this.pendingBonus = W.bonus;     // clear bonuses owed once the field is empty
     this.wavesInClear = 1;           // waves fought since the last clear (more if some were sent early)
     this.pot = 0;                    // cash at stake from waves sent early, banked when the field is clear
@@ -725,7 +739,7 @@ export class Game {
     this.focusT = 0; this.audio.setFocus(false); this.ui.focus(false);
     this.stats = { kills: 0, heads: 0, shots: 0, hits: 0, earned: 0, saved: 0, lost: 0, friendly: 0 };
     this.banked = { cash: 0, kills: 0, heads: 0, shots: 0, hits: 0 };
-    this.extra = [];
+    this.streams = [];
     this.pot = 0; this.potLost = 0;
     this.committed = false; this.pendingResult = null;
     this.streak = 0;
@@ -759,8 +773,8 @@ export class Game {
 
   aliveCount() { let n = 0; for (const z of this.zombies) if (z.alive) n++; return n; }
   remainingCount() {
-    const extra = (this.extra || []).reduce((a, st) => a + st.q.length, 0);
-    return this.queue.filter(q => q.type || q.boss).length + extra + this.aliveCount();
+    const coming = this.streams.reduce((a, st) => a + st.q.length, 0);
+    return this.queue.filter(q => q.type || q.boss).length + coming + this.aliveCount();
   }
 
   spawnZombie(type, o = {}) {
@@ -813,25 +827,26 @@ export class Game {
     return best;
   }
 
-  updateSpawner(dt) {
+  updateSpawner(dt, real) {
     if (this.level?.type === 'rescue' && this.survivorQueue > 0) {
       this.survivorT -= dt;
       if (this.survivorT <= 0) { this.survivorQueue--; this.survivorT = rand(9, 13); this.spawnSurvivor(); }
     }
     if (this.waveBreak > 0) { this.waveBreak -= dt; return; }
-    if (this.mode === 'survival' && this.extra && this.extra.length) {
-      for (const st of this.extra) {
-        st.spawnT -= dt;
-        if (st.spawnT > 0 || !st.q.length || this.aliveCount() >= this.maxAlive) continue;
-        const e = st.q.shift();
-        if (e.boss) this.spawnBoss(e);
-        else this.spawnZombie(e.type, { waveHp: e.hm, waveSp: e.sm });
-        st.spawnT = rand(0.7, 2.4);
+    if (this.mode === 'survival') {
+      for (const st of this.streams) {
+        st.spawnT -= real;   // waves arrive on real time, even when slow frames slow the game down
+        while (st.spawnT <= 0 && st.q.length) {   // a big wave can owe several in one frame
+          const e = st.q.shift();
+          if (e.boss) this.spawnBoss(e);
+          else this.spawnZombie(e.type, { waveHp: e.hm, waveSp: e.sm });
+          st.spawnT += rand(0.7, 2.4) * st.pace;
+        }
       }
-      this.extra = this.extra.filter(st => st.q.length);
+      this.streams = this.streams.filter(st => st.q.length);
     }
     if (!this.queue.length) {
-      if (this.mode === 'survival' && this.aliveCount() === 0 && !(this.extra && this.extra.length)) {
+      if (this.mode === 'survival' && !this.streams.length && this.aliveCount() === 0) {
         this.stats.earned += this.pendingBonus;
         this.ui.feed(this.wavesInClear > 1 ? `WAVES ${this.wave - this.wavesInClear + 1}-${this.wave} CLEARED  +$${this.pendingBonus}`
           : `WAVE ${this.wave} CLEARED  +$${this.pendingBonus}`, 'gold');
@@ -903,11 +918,10 @@ export class Game {
     this.pot += add;
     this.wave++;
     const { W, q } = this.survivalQueue(this.wave);
-    this.extra.push({ q, spawnT: 0, n: this.wave });
+    this.streams.push(this.waveStream(q, 0));
     this.pendingBonus += W.bonus;
     this.wavesInClear++;
     this.speedMult = W.speedMult;
-    this.maxAlive += Math.ceil(W.maxAlive * 0.8);   // each wave sent adds room for its own infected; no upper limit
     this.waveBonus = W.bonus;
     this.waveBreak = 0;
     this.ui.banner(`WAVE ${this.wave} SENT EARLY`, this.pot > 0 ? `Pot $${this.pot.toLocaleString('en-US')} · clear the field to bank it` : 'Nothing added to the pot');
@@ -1462,7 +1476,7 @@ export class Game {
   }
 
   // ------------------------------------------------------------ per frame
-  update(dt) {
+  update(dt, real = dt) {
     this.time += dt;
     if (this.state === 'paused') return;
     if (this.state === 'playing') {
@@ -1486,7 +1500,7 @@ export class Game {
     else this.updateMenu(dt);
     this.updateWorld(dt * ws, dt);
     if (this.state === 'playing') {
-      this.updateSpawner(dt * ws);
+      this.updateSpawner(dt * ws, real * ws);
       this.checkEnd(dt);
       this.trackPerf(dt);
     }

@@ -19,9 +19,10 @@ function boot() {
   let last = performance.now();
   let first = true;
   function frame(now) {
-    const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
+    const real = Math.min(0.5, Math.max(0, (now - last) / 1000));
+    const dt = Math.min(0.05, real);   // below 20 frames a second the game runs in slow motion
     last = now;
-    game.update(dt);
+    game.update(dt, real);
     ui.frame(dt);
     game.render();
     if (first) { first = false; loading.hidden = true; }
