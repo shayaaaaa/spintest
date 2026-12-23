@@ -23,6 +23,8 @@ const WAVE_OUT = 150;
 
 // Survival: up to this many of the fallen get a full model of their own; the rest are drawn with the crowd.
 const FULL_DEATHS = 40;
+// The most your own rocket counts for when it lands next to your wall, however far it is upgraded.
+const OWN_WALL = { dmg: 7475, reach: 20.4 };
 const FAR = 70;   // metres from the tower beyond which infected think every 4th frame instead of every 2nd
 function lerpAngle(a, b, t) {
   let d = b - a;
@@ -292,7 +294,7 @@ class Zombie {
       }
       const want = Math.atan2(dx, dz);
       this.heading = lerpAngle(this.heading, want, 1 - Math.exp(-dt * 4));
-      const spd = this.speed * (1 - this.react * 0.85) * (this.horde && g.roarT > 0 ? 1.6 : 1);
+      const spd = this.speed * (1 - this.react * 0.85) * (this.horde && g.roarT > 0 ? g.roarPow : 1);
       p.x += Math.sin(this.heading) * spd * dt;
       p.z += Math.cos(this.heading) * spd * dt;
       if (!this.breach && p.z > WALL_Z - 0.6) p.z = WALL_Z - 0.6;
@@ -1068,10 +1070,10 @@ export class Game {
     if (!o.mortar) for (const s of this.survivors) if (s.alive && s.state !== 'climb' && Math.hypot(s.pos.x - p.x, s.pos.z - p.z) < radius * 0.7) s.kill();
     if (o.fromBloater && p.z > WALL_Z - 5) this.damageWall(120, { pos: p, def: {} });
     if (o.rocket) {
-      // a rocket that lands next to your own wall damages it
-      const dx = Math.max(0, Math.abs(p.x) - WALL_HALF), dw = Math.hypot(dx, p.z - WALL_Z);
-      if (dw < radius) {
-        this.damageWall(dmg * 0.12 * (1 - dw / radius), { pos: p, def: {} });
+      // a rocket that lands next to your own wall damages it (only so much, or a fully upgraded one would flatten it)
+      const dx = Math.max(0, Math.abs(p.x) - WALL_HALF), dw = Math.hypot(dx, p.z - WALL_Z), reach = Math.min(radius, OWN_WALL.reach);
+      if (dw < reach) {
+        this.damageWall(Math.min(dmg, OWN_WALL.dmg) * 0.12 * (1 - dw / reach), { pos: p, def: {} });
         if (this.time - (this.lastBlastWarn || 0) > 4) {
           this.lastBlastWarn = this.time;
           if (this.mode === 'horde') this.ui.feed('THEIR ROCKET HIT THEIR OWN WALL', 'good');

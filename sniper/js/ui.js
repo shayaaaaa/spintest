@@ -33,22 +33,25 @@ function zicon(key) {
 // Level display: pips for short tracks, a bar with "LV n/max" for long ones.
 function levels(n, max) {
   if (max <= 6) return `<div class="pips">${Array.from({ length: max }, (_, i) => `<i class="${i < n ? 'f' : ''}"></i>`).join('')}</div>`;
-  return `<div class="lvl"><span class="lvb"><i style="width:${Math.round(n / max * 100)}%"></i></span><span class="lvt">LV ${n}/${max}</span></div>`;
+  return `<div class="lvl"><span class="lvb"><i style="width:${Math.round(n / max * 100)}%"></i></span><span class="lvt">LV ${num(n)}/${num(max)}</span></div>`;
 }
-// The number an upgrade changes, for showing "now → next level". `fine` adds a decimal for the small steps late on a track.
-function upgValue(st, key, fine = false) {
-  if (key === 'dmg') return String(st.dmg);
-  if (key === 'mag') return String(st.mag);
-  if (key === 'rel') return st.reload.toFixed(fine ? 3 : 2) + 's';
+const num = n => n.toLocaleString('en-US');
+// Big prices on the bulk buttons: $18.7M instead of $18,712,350.
+const short = n => n >= 1e6 ? (n / 1e6).toFixed(n >= 1e8 ? 0 : 1) + 'M' : num(Math.round(n));
+// The number an upgrade changes, for showing "now → next level". `fine` (0-3) shows more detail for the small steps
+// late on a track; reload time then becomes reload speed, which keeps rising evenly.
+function upgValue(st, key, fine = 0) {
+  if (key === 'dmg') return num(st.dmg);
+  if (key === 'mag') return num(st.mag);
+  if (key === 'rel') return fine ? (weaponById(st.id).reload / st.reload).toFixed(2) + '×' : st.reload.toFixed(2) + 's';
   if (st.cls === 'rocket') return st.blast + ' m';
-  if (st.cls === 'sniper') return ((1.4 - st.sway) / 1.4 * 100).toFixed(fine ? 2 : 1) + '%';
-  return ((1 - st.spreadMax / 0.05) * 100).toFixed(fine ? 2 : 1) + '%';
+  if (st.cls === 'sniper') return ((1.4 - st.sway) / 1.4 * 100).toFixed(1 + fine) + '%';
+  return ((1 - st.spreadMax / 0.05) * 100).toFixed(1 + fine) + '%';
 }
-// Bulk buy: as many of the next 10 levels as the wallet covers. costAt(level) is a level's price, or null past the top.
-const BULK = 10;
-function bulkPlan(costAt, level, wallet) {
+// Bulk buy: as many of the next `size` levels as the wallet covers. costAt(level) is a level's price, or null past the top.
+function bulkPlan(costAt, level, wallet, size) {
   let n = 0, total = 0, avail = 0, full = 0;
-  for (let i = 0; i < BULK; i++) {
+  for (let i = 0; i < size; i++) {
     const c = costAt(level + i);
     if (c === null || c === undefined) break;
     avail++; full += c;
@@ -56,12 +59,16 @@ function bulkPlan(costAt, level, wallet) {
   }
   return { n, total, avail, full };
 }
-// The ×10 button: shows how many levels one tap buys and what they cost together (greyed out below 2 affordable).
-function bulkBtn(attr, plan, money) {
-  if (plan.avail < 2) return '';
-  const can = plan.n >= 2;
-  return `<button class="btn x10 ${can ? 'primary' : ''}" ${attr} ${can ? '' : 'disabled'}>×${can ? plan.n : plan.avail} · ${money(can ? plan.total : plan.full)}</button>`;
+// The ×10 and ×100 buttons: each shows how many levels one tap buys and what they cost together. Greyed out when the
+// wallet covers no more than the next smaller button buys.
+function bulkBtns(attr, costAt, level, wallet, money) {
+  return [[10, 2], [100, 11]].map(([size, min]) => {
+    const plan = bulkPlan(costAt, level, wallet, size), can = plan.n >= min;
+    if (plan.avail < min) return '';
+    return `<button class="btn x10 ${can ? 'primary' : ''}" ${attr} data-n="${size}" ${can ? '' : 'disabled'}>×${can ? plan.n : plan.avail} · ${money(can ? plan.total : plan.full)}</button>`;
+  }).join('');
 }
+const cashShort = n => '$' + short(n);
 const UNIT_NAME = key => key === 'boss' ? 'Butcher' : ZOMBIES[key].name;
 const AICON = {
   fog: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 10h11M7 14h13M3 18h12M9 6h8"/></svg>',
@@ -471,18 +478,20 @@ export class UI {
     const rate = Math.round(60 / st.bolt);
     const range = st.falloff ? st.falloff[1] : 0;
     const ctrl = st.spreadMax ? Math.round((1 - st.spreadMax / 0.05) * 100) : 0;
+    const root = f => Math.sqrt(f), secs = st.reload.toFixed(st.reload < 1 ? 2 : 1) + 's';
     const rows = {
-      // bar scales: a fully upgraded top weapon of the class fills the bar (upgrade tracks run to 120-150 levels)
-      sniper: [['DAMAGE', st.dmg / 1750, st.dmg], ['ZOOM', st.zoom / 12, st.zoom + '×'], ['FIRE RATE', (1 / st.bolt) / 3.2, rate + '/m'],
-        ['MAGAZINE', st.mag / 70, st.mag], ['RELOAD', (3.4 - st.reload) / 3.05, st.reload.toFixed(1) + 's'],
+      // bar scales: a fully upgraded top weapon of the class fills the bar. Damage and magazine grow about 100-fold, so
+      // their bars show the square root; otherwise a new weapon's bar would look empty.
+      sniper: [['DAMAGE', root(st.dmg / 28000), num(st.dmg)], ['ZOOM', st.zoom / 12, st.zoom + '×'], ['FIRE RATE', (1 / st.bolt) / 3.2, rate + '/m'],
+        ['MAGAZINE', root(st.mag / 610), num(st.mag)], ['RELOAD', (3.4 - st.reload) / 3.35, secs],
         ['STABILITY', (1.4 - st.sway) / 1.4, Math.round((1.4 - st.sway) / 1.4 * 100)], ['PIERCE', st.pen / 3, st.pen]],
-      auto: [['DAMAGE', st.dmg / 700, st.dmg], ['FIRE RATE', rate / 800, rate + '/m'], ['MAGAZINE', st.mag / 580, st.mag],
-        ['RELOAD', (6 - st.reload) / 5.65, st.reload.toFixed(1) + 's'], ['RANGE', range / 130, range + ' m'],
+      auto: [['DAMAGE', root(st.dmg / 6400), num(st.dmg)], ['FIRE RATE', rate / 800, rate + '/m'], ['MAGAZINE', root(st.mag / 4900), num(st.mag)],
+        ['RELOAD', (6 - st.reload) / 5.95, secs], ['RANGE', range / 130, range + ' m'],
         ['CONTROL', ctrl / 100, ctrl], ['ZOOM', st.zoom / 4, st.zoom + '×']],
-      pistol: [['DAMAGE', st.dmg / 1300, st.dmg], ['FIRE RATE', rate / 950, rate + '/m'], ['MAGAZINE', st.mag / 140, st.mag],
-        ['RELOAD', (2.6 - st.reload) / 2.4, st.reload.toFixed(1) + 's'], ['RANGE', range / 100, range + ' m'], ['CONTROL', ctrl / 100, ctrl]],
-      rocket: [['DAMAGE', st.dmg / 7500, st.dmg], ['BLAST', st.blast / 21, st.blast + ' m'], ['ROCKETS', st.mag / 21, st.mag],
-        ['RELOAD', (10 - st.reload) / 9.2, st.reload.toFixed(1) + 's'], ['ZOOM', st.zoom / 4, st.zoom + '×']],
+      pistol: [['DAMAGE', root(st.dmg / 11700), num(st.dmg)], ['FIRE RATE', rate / 950, rate + '/m'], ['MAGAZINE', root(st.mag / 1180), num(st.mag)],
+        ['RELOAD', (2.6 - st.reload) / 2.56, secs], ['RANGE', range / 100, range + ' m'], ['CONTROL', ctrl / 100, ctrl]],
+      rocket: [['DAMAGE', root(st.dmg / 69000), num(st.dmg)], ['BLAST', st.blast / 30, st.blast + ' m'], ['ROCKETS', root(st.mag / 183), num(st.mag)],
+        ['RELOAD', (10 - st.reload) / 9.85, secs], ['ZOOM', st.zoom / 4, st.zoom + '×']],
     }[st.cls];
     return rows.map(r => bar(...r)).join('');
   }
@@ -540,11 +549,10 @@ export class UI {
           const cost = upgradeCost(id, U.key, lvl);
           const stNow = weaponStats(id, u), stNext = cost === null ? null : weaponStats(id, { ...u, [U.key]: lvl + 1 });
           let now = upgValue(stNow, U.key), nxt = stNext && upgValue(stNext, U.key);
-          if (nxt === now && U.key !== 'mag' && U.key !== 'dmg') { now = upgValue(stNow, U.key, true); nxt = upgValue(stNext, U.key, true); }
-          const change = nxt === null ? `<b>${now}</b>` : nxt === now ? `<b>${now}</b> (rises at a later level)` : `<b>${now} → ${nxt}</b>`;
-          const plan = bulkPlan(l => upgradeCost(id, U.key, l), lvl, save.cash);
+          for (let f = 1; nxt === now && f <= 3 && (U.key === 'rel' || U.key === 'stb'); f++) { now = upgValue(stNow, U.key, f); nxt = upgValue(stNext, U.key, f); }
+          const change = nxt === null ? `<b>${now}</b>` : nxt === now ? `<b>${now}</b> (rises at a later level)` : `<b>${now} → ${nxt}${U.key === 'rel' && nxt.endsWith('×') ? ' speed' : ''}</b>`;
           html += `<div class="up"><div><div class="nm">${info.name} <span class="kv">· ${change}</span></div><div class="ds">${info.info}</div>${levels(lvl, info.max)}</div>
-            ${cost === null ? '<span class="kv"><b>MAX</b></span>' : `<div class="buys"><button class="btn ${save.cash >= cost ? 'primary' : ''}" data-up="${U.key}" ${save.cash >= cost ? '' : 'disabled'}>${fmt(cost)}</button>${bulkBtn(`data-up10="${U.key}"`, plan, fmt)}</div>`}</div>`;
+            ${cost === null ? '<span class="kv"><b>MAX</b></span>' : `<div class="buys"><button class="btn ${save.cash >= cost ? 'primary' : ''}" data-up="${U.key}" ${save.cash >= cost ? '' : 'disabled'}>${fmt(cost)}</button>${bulkBtns(`data-up10="${U.key}"`, l => upgradeCost(id, U.key, l), lvl, save.cash, cashShort)}</div>`}</div>`;
         }
       }
       body.innerHTML = html;
@@ -564,7 +572,7 @@ export class UI {
       }
       for (const b of body.querySelectorAll('[data-up10]')) {
         b.addEventListener('click', () => {
-          const key = b.dataset.up10, u = upgOf(id), plan = bulkPlan(l => upgradeCost(id, key, l), u[key] || 0, save.cash);
+          const key = b.dataset.up10, u = upgOf(id), plan = bulkPlan(l => upgradeCost(id, key, l), u[key] || 0, save.cash, +b.dataset.n);
           if (!plan.n) return;
           save.cash -= plan.total; u[key] = (u[key] || 0) + plan.n;
           persist(); this.g.refreshLoadout(); this.audio.buy(); this.updateCash(); this.renderArmory();
@@ -579,7 +587,7 @@ export class UI {
       const wl = save.wall, next = WALL_LEVELS[wl + 1];
       const wallCost = l => WALL_LEVELS[l + 1] ? WALL_LEVELS[l + 1].cost : null;
       html += `<div class="sectionT">OUTPOST</div><div class="up"><div><div class="nm">Reinforce the wall</div><div class="ds">Wall strength ${WALL_LEVELS[wl].hp.toLocaleString('en-US')}${next ? ' → ' + next.hp.toLocaleString('en-US') : ''}</div>${levels(wl, WALL_LEVELS.length - 1)}</div>
-        ${next ? `<div class="buys"><button class="btn ${save.cash >= next.cost ? 'primary' : ''}" id="wallBuy" ${save.cash >= next.cost ? '' : 'disabled'}>${fmt(next.cost)}</button>${bulkBtn('id="wallBuy10"', bulkPlan(wallCost, wl, save.cash), fmt)}</div>` : '<span class="kv"><b>MAX</b></span>'}</div>`;
+        ${next ? `<div class="buys"><button class="btn ${save.cash >= next.cost ? 'primary' : ''}" id="wallBuy" ${save.cash >= next.cost ? '' : 'disabled'}>${fmt(next.cost)}</button>${bulkBtns('data-wall10', wallCost, wl, save.cash, cashShort)}</div>` : '<span class="kv"><b>MAX</b></span>'}</div>`;
       body.innerHTML = html;
       for (const b of body.querySelectorAll('[data-item-buy]')) {
         b.addEventListener('click', () => {
@@ -595,8 +603,8 @@ export class UI {
         save.cash -= nx.cost; save.wall++;
         persist(); this.audio.buy(); this.updateCash(); this.renderArmory();
       });
-      $('wallBuy10')?.addEventListener('click', () => {
-        const plan = bulkPlan(wallCost, save.wall, save.cash);
+      for (const b of body.querySelectorAll('[data-wall10]')) b.addEventListener('click', () => {
+        const plan = bulkPlan(wallCost, save.wall, save.cash, +b.dataset.n);
         if (!plan.n) return;
         save.cash -= plan.total; save.wall += plan.n;
         persist(); this.audio.buy(); this.updateCash(); this.renderArmory();
@@ -931,21 +939,21 @@ export class UI {
   renderLab() {
     const H = save.horde;
     const btn = (attr, cost, label) => cost === null ? '<span class="kv"><b>MAX</b></span>'
-      : `<button class="btn ${H.dna >= cost ? 'primary' : ''}" ${attr} ${H.dna >= cost ? '' : 'disabled'}>${label ? label + ' · ' : ''}${cost} DNA</button>`;
-    const dna = c => `${c} DNA`;
-    // a single-level button plus the ×10 button underneath
+      : `<button class="btn ${H.dna >= cost ? 'primary' : ''}" ${attr} ${H.dna >= cost ? '' : 'disabled'}>${label ? label + ' · ' : ''}${num(cost)} DNA</button>`;
+    const dna = c => `${short(c)} DNA`;
+    // a single-level button plus the ×10 and ×100 buttons underneath
     const buys = (attr, attr10, costAt, level) => {
       const cost = costAt(level);
-      return cost === null ? btn(attr, null) : `<div class="buys">${btn(attr, cost, '')}${bulkBtn(attr10, bulkPlan(costAt, level, H.dna), dna)}</div>`;
+      return cost === null ? btn(attr, null) : `<div class="buys">${btn(attr, cost, '')}${bulkBtns(attr10, costAt, level, H.dna, dna)}</div>`;
     };
     const mutCost = k => l => mutationCost(k, l);
     const abilCost = A => up => up < A.max ? A.cost[up] : null;
     const hiveCost = l => l < HIVE.max ? HIVE.cost[l] : null;
     const pips = levels;
-    let left = `<div class="sectionT" style="margin-top:0">ZOMBIES</div><p class="kv" style="margin:0 0 4px">Each mutation adds ${Math.round(MUTATION.hp * 100)}% health, ${MUTATION.speed * 100}% speed (up to +${Math.round(MUTATION.speed * MUTATION.speedLevels * 100)}%) and ${Math.round(MUTATION.wall * 100)}% wall damage, up to ${MUTATION.max} times.</p>`;
+    let left = `<div class="sectionT" style="margin-top:0">ZOMBIES</div><p class="kv" style="margin:0 0 4px">Each mutation adds ${Math.round(MUTATION.hp * 100)}% health, ${MUTATION.speed * 100}% speed (up to +${Math.round(MUTATION.speed * MUTATION.speedLevels * 100)}%) and ${Math.round(MUTATION.wall * 100)}% wall damage, up to ${num(MUTATION.max)} times.</p>`;
     for (const U of HORDE_UNITS) {
       const owned = !!H.units[U.key], lvl = H.mut[U.key] || 0;
-      const boost = owned && lvl ? `<div class="ds">Now <b>+${Math.round(MUTATION.hp * lvl * 100)}% health, +${Math.round(MUTATION.speed * Math.min(lvl, MUTATION.speedLevels) * 1000) / 10}% speed, +${Math.round(MUTATION.wall * lvl * 100)}% wall damage</b></div>` : '';
+      const boost = owned && lvl ? `<div class="ds">Now <b>+${num(Math.round(MUTATION.hp * lvl * 100))}% health, +${Math.round(MUTATION.speed * Math.min(lvl, MUTATION.speedLevels) * 1000) / 10}% speed, +${num(Math.round(MUTATION.wall * lvl * 100))}% wall damage</b></div>` : '';
       left += `<div class="up"><div class="li">${zicon(U.key)}<div><div class="nm">${UNIT_NAME(U.key)} <span class="kv">· ${U.cost} brains</span></div><div class="ds">${U.desc}</div>${boost}${owned ? pips(lvl, MUTATION.max) : ''}</div></div>
         ${owned ? buys(`data-mut="${U.key}"`, `data-mut10="${U.key}"`, mutCost(U.key), lvl) : btn(`data-unit="${U.key}"`, U.unlock, 'Unlock')}</div>`;
     }
@@ -953,8 +961,9 @@ export class UI {
     for (const A of HORDE_ABILITIES) {
       const lvl = H.abil[A.key] || 0, st = abilityStats(A.key);
       const info = st ? (A.key === 'burrow' ? `${st.n} zombies, every ${st.cd}s` : `Lasts ${st.dur}s, every ${st.cd}s`) : '';
+      const boost = st && A.pow ? ` <b>${A.key === 'fog' ? `Aim ${((0.15 + st.pow) * 100).toFixed(1)}% slower` : `Speed +${((st.pow - 1) * 100).toFixed(1)}%`}.</b>` : '';
       const next = lvl === 0 ? A.unlock : lvl - 1 < A.max ? A.cost[lvl - 1] : null;
-      right += `<div class="up"><div><div class="nm">${A.name}${info ? ` <span class="kv">· ${info}</span>` : ''}</div><div class="ds">${A.desc}</div>${lvl ? pips(lvl - 1, A.max) : ''}</div>
+      right += `<div class="up"><div><div class="nm">${A.name}${info ? ` <span class="kv">· ${info}</span>` : ''}</div><div class="ds">${A.desc}${boost}</div>${lvl ? pips(lvl - 1, A.max) : ''}</div>
         ${lvl ? buys(`data-abil="${A.key}"`, `data-abil10="${A.key}"`, abilCost(A), lvl - 1) : btn(`data-abil="${A.key}"`, next, 'Unlock')}</div>`;
     }
     const inc = H.income || 0;
@@ -971,16 +980,16 @@ export class UI {
       if (pay(cost)) { H.abil[A.key] = lvl + 1; this.renderHorde(); }
     });
     for (const b of document.querySelectorAll('#hLab [data-hive]')) b.addEventListener('click', () => { const L = H.income || 0; if (L < HIVE.max && pay(HIVE.cost[L])) { H.income = L + 1; this.renderHorde(); } });
-    // ×10: as many of the next 10 levels as the DNA covers
-    const payBulk = (costAt, level) => { const plan = bulkPlan(costAt, level, H.dna); return plan.n && pay(plan.total) ? plan.n : 0; };
-    for (const b of document.querySelectorAll('#hLab [data-mut10]')) b.addEventListener('click', () => { const k = b.dataset.mut10, n = payBulk(mutCost(k), H.mut[k] || 0); if (n) { H.mut[k] = (H.mut[k] || 0) + n; this.renderHorde(); } });
+    // ×10 and ×100: as many of the next levels as the DNA covers
+    const payBulk = (costAt, level, b) => { const plan = bulkPlan(costAt, level, H.dna, +b.dataset.n); return plan.n && pay(plan.total) ? plan.n : 0; };
+    for (const b of document.querySelectorAll('#hLab [data-mut10]')) b.addEventListener('click', () => { const k = b.dataset.mut10, n = payBulk(mutCost(k), H.mut[k] || 0, b); if (n) { H.mut[k] = (H.mut[k] || 0) + n; this.renderHorde(); } });
     for (const b of document.querySelectorAll('#hLab [data-abil10]')) b.addEventListener('click', () => {
       const A = HORDE_ABILITIES.find(a => a.key === b.dataset.abil10), lvl = H.abil[A.key] || 0;
       if (!lvl) return;
-      const n = payBulk(abilCost(A), lvl - 1);
+      const n = payBulk(abilCost(A), lvl - 1, b);
       if (n) { H.abil[A.key] = lvl + n; this.renderHorde(); }
     });
-    for (const b of document.querySelectorAll('#hLab [data-hive10]')) b.addEventListener('click', () => { const n = payBulk(hiveCost, H.income || 0); if (n) { H.income = (H.income || 0) + n; this.renderHorde(); } });
+    for (const b of document.querySelectorAll('#hLab [data-hive10]')) b.addEventListener('click', () => { const n = payBulk(hiveCost, H.income || 0, b); if (n) { H.income = (H.income || 0) + n; this.renderHorde(); } });
   }
 
   frameHorde() {

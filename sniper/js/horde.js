@@ -2,7 +2,7 @@
 // Brains (earned over time) pay for zombies during a siege; DNA (earned per siege) pays for the Lab.
 import * as THREE from './three.module.min.js';
 import { BASE_FOV, WALL_Z, WALL_HALF, ZOMBIES, HORDE_UNITS, HORDE_ABILITIES, HORDE_LEVELS, HORDE_UNLOCK_MISSION,
-  HIVE, MUTATION, ABIL_STEP, ABIL_KNEE, DEFENDER_SLOTS, hordeRound, weaponStats } from './data.js';
+  HIVE, MUTATION, ABIL_STEP, ABIL_KNEE, ABIL_TOP, DEFENDER_SLOTS, hordeRound, weaponStats } from './data.js';
 import { save, persist } from './save.js';
 import { buildHumanoid, buildWeapon, lam, BOX } from './models.js';
 
@@ -29,8 +29,10 @@ export function abilityStats(key) {
   if (!A || !lvl) return null;
   const up = lvl - 1, e = Math.min(up, ABIL_KNEE) / ABIL_STEP;
   const v = { cd: A.cd + A.cdPer * e, dur: (A.dur || 0) + (A.durPer || 0) * e, n: (A.n || 0) + (A.nPer || 0) * e };
-  if (up > ABIL_KNEE) { const t = Math.min(1, (up - ABIL_KNEE) / (A.max - ABIL_KNEE)); for (const k in A.top) v[k] += (A.top[k] - v[k]) * t; }
-  return { ...A, up, cd: Math.round(v.cd), dur: +v.dur.toFixed(1), n: Math.round(v.n) };
+  if (up > ABIL_KNEE) { const t = Math.min(1, (up - ABIL_KNEE) / (ABIL_TOP - ABIL_KNEE)); for (const k in A.top) v[k] += (A.top[k] - v[k]) * t; }
+  const far = Math.max(0, up - ABIL_TOP) / (A.max - ABIL_TOP);
+  if (A.last) v.n += (A.last - v.n) * far;
+  return { ...A, up, cd: Math.round(v.cd), dur: +v.dur.toFixed(1), n: Math.round(v.n), pow: A.pow ? A.pow[0] + (A.pow[1] - A.pow[0]) * far : 0 };
 }
 export const brainIncome = () => HIVE.base * (1 + HIVE.per * (save.horde.income || 0));
 export const fmtTime = s => `${Math.floor(s / 60)}:${String(Math.max(0, Math.floor(s % 60))).padStart(2, '0')}`;
@@ -156,7 +158,7 @@ class Defender {
     this.face(this.kind === 'rocket' ? this.aimPoint : this.target.pos);
     this.state = 'aiming';
     const need = this.kind === 'sniper' ? 1.5 - this.acc * 0.6 : this.kind === 'gunner' ? 0.35 : 1.5;
-    this.aimT += dt * (g.fogT > 0 ? 0.45 : 1);
+    this.aimT += dt * (g.fogT > 0 ? 0.85 - g.fogPow : 1);
     this.showAim(Math.min(1, this.aimT / need));
     if (this.aimT >= need && this.coolT <= 0) this.fire();
   }
@@ -197,8 +199,8 @@ class Defender {
       const dist = eye.distanceTo(z.pos);
       const fog = g.fogT > 0;
       const p = this.kind === 'sniper'
-        ? this.acc - (z.def.lean ? 0.12 : 0) - (fog ? 0.4 : 0)
-        : this.acc * 0.85 * (1 - dist / this.range * 0.4) * (fog ? 0.4 : 1);
+        ? this.acc - (z.def.lean ? 0.12 : 0) - (fog ? g.fogPow : 0)
+        : this.acc * 0.85 * (1 - dist / this.range * 0.4) * (fog ? 0.8 - g.fogPow : 1);
       let part = Math.random() < (this.kind === 'sniper' ? this.acc * 0.6 : 0.12) ? 'head' : 'body';
       if (part === 'head' && z.helmet) part = 'helmet';
       const at = part === 'body' ? z.m.torso.getWorldPosition(new THREE.Vector3()) : z.headWorld();
@@ -275,7 +277,7 @@ export const HordeMixin = {
     this.brains = HIVE.start;
     this.income = brainIncome();
     this.cardCD = {}; this.abilCD = {};
-    this.fogT = 0; this.roarT = 0; this.burrowN = 0; this.bossUsed = false;
+    this.fogT = 0; this.roarT = 0; this.fogPow = 0.4; this.roarPow = 1.6; this.burrowN = 0; this.bossUsed = false;
     this.selCard = 'walker';
     this.hstats = { sent: 0, lost: 0, dmg: 0, dodged: 0 };
     this.hbanked = { dna: 0 };
@@ -513,12 +515,12 @@ export const HordeMixin = {
     if (!A || (this.abilCD[key] || 0) > 0) return;
     this.abilCD[key] = A.cd;
     if (key === 'fog') {
-      this.fogT = A.dur; this.fogPuffT = 0;
+      this.fogT = A.dur; this.fogPow = A.pow; this.fogPuffT = 0;
       this.fogPuff(14);
       this.audio.fog();
       this.ui.feed('FOG ROLLS IN: THE DEFENDERS ARE HALF BLIND', 'good');
     } else if (key === 'roar') {
-      this.roarT = A.dur;
+      this.roarT = A.dur; this.roarPow = A.pow;
       this.audio.roar();
       for (const z of this.zombies) if (z.alive && z.horde) this.fx.puff(z.pos.clone().add(UP), 0xb04030, 0.4, 0.5, 1, 0.8);
       this.ui.feed('ROAR: THE HORDE CHARGES', 'good');
