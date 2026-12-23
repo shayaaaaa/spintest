@@ -1029,7 +1029,7 @@ export class Game {
       const a = Math.min(amount, this.wallHp);
       this.wallHp -= a;
       this.hstats.dmg += a;
-      this.brains += a * 0.05;
+      this.brains += a * 0.05 * (this.level.feeds ? this.level.feeds / this.wallMax : 1);   // a tougher wall feeds no more in all
       this.world.barricade.setHealth(this.wallHp / this.wallMax);
       this.fx.splinters(V1.set(z.pos.x, 0.9, WALL_Z - 0.1), z.def.boss ? 14 : 5);
       if (Math.random() < 0.4 || z.def.boss) this.audio.wood(this.panOf(z.pos), z.def.boss ? 0.6 : 0.25);

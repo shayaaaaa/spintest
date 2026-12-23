@@ -2,7 +2,7 @@
 // Brains (earned over time) pay for zombies during a siege; DNA (earned per siege) pays for the Lab.
 import * as THREE from './three.module.min.js';
 import { BASE_FOV, WALL_Z, WALL_HALF, ZOMBIES, HORDE_UNITS, HORDE_ABILITIES, HORDE_LEVELS, HORDE_UNLOCK_MISSION,
-  HIVE, MUTATION, ABIL_STEP, ABIL_KNEE, ABIL_TOP, DEFENDER_SLOTS, hordeRound, weaponStats } from './data.js';
+  HIVE, MUTATION, ABIL_STEP, ABIL_KNEE, ABIL_TOP, DEFENDER_SLOTS, hordeRound, defenderUpg, weaponStats } from './data.js';
 import { save, persist } from './save.js';
 import { buildHumanoid, buildWeapon, lam, BOX } from './models.js';
 
@@ -11,7 +11,8 @@ const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 const UP = new THREE.Vector3(0, 1, 0);
 const V = new THREE.Vector3(), V2 = new THREE.Vector3();
 export const DEPLOY = { zMin: -78, zMax: -32, xMax: 44 };
-const MAX_UNITS = 28;
+const MAX_UNITS = 300;
+export const GROUPS = [1, 5, 20];   // how many zombies one tap can send
 const CONE = new THREE.ConeGeometry(1, 1, 4);
 const RING = (() => { const g = new THREE.RingGeometry(0.82, 1, 28); g.rotateX(-Math.PI / 2); return g; })();
 // bright ring under each of the player's zombies so the horde is easy to follow from above
@@ -49,7 +50,8 @@ class Defender {
   constructor(g, spec, root) {
     this.g = g; this.spec = spec; this.kind = spec.kind;
     this.name = DEF_NAME[spec.kind];
-    this.w = weaponStats(spec.w);
+    this.w = weaponStats(spec.w, defenderUpg(spec.kind, g.level.gear || 0));
+    this.quick = this.w.rate;   // better guns are also aimed and cycled faster
     this.acc = spec.acc;
     const S = DEFENDER_SLOTS[spec.slot];
     this.m = buildHumanoid({ human: true, skin: [0xf1c27d, 0xc68642, 0xe0ac69, 0x8d5524][Math.floor(Math.random() * 4)],
@@ -157,7 +159,7 @@ class Defender {
     if (!this.target) { this.state = 'idle'; this.hideAim(); return; }
     this.face(this.kind === 'rocket' ? this.aimPoint : this.target.pos);
     this.state = 'aiming';
-    const need = this.kind === 'sniper' ? 1.5 - this.acc * 0.6 : this.kind === 'gunner' ? 0.35 : 1.5;
+    const need = this.kind === 'sniper' ? (1.5 - this.acc * 0.6) / this.quick : this.kind === 'gunner' ? 0.35 / this.quick : Math.max(0.7, 1.5 / this.quick);
     this.aimT += dt * (g.fogT > 0 ? 0.85 - g.fogPow : 1);
     this.showAim(Math.min(1, this.aimT / need));
     if (this.aimT >= need && this.coolT <= 0) this.fire();
@@ -192,7 +194,7 @@ class Defender {
     if (this.kind === 'rocket') {
       g.spawnRocket(from, this.aimPoint.clone(), w, true);
       g.audio.rocket();
-      this.coolT = w.bolt + 0.8;
+      this.coolT = w.bolt + 0.8 / this.quick;
       this.target = null; this.aimT = 0; this.hideAim();
     } else {
       const eye = this.eye(new THREE.Vector3());
@@ -217,11 +219,11 @@ class Defender {
         g.fx.shootTracer(from, miss, 0.5, 0.045);
         if (this.kind === 'sniper') g.hstats.dodged++;
       }
-      if (this.kind === 'sniper') { g.audio.shot(0.8); this.coolT = w.bolt + 0.35; this.target = null; this.aimT = 0; this.hideAim(); }
+      if (this.kind === 'sniper') { g.audio.shot(0.8); this.coolT = w.bolt + 0.35 / this.quick; this.target = null; this.aimT = 0; this.hideAim(); }
       else {
-        g.audio.auto(w.dmg >= 45);
-        this.coolT = w.bolt;
-        if (++this.burst >= 6) { this.burst = 0; this.coolT += 0.8; }
+        if (g.time - (g.lastShotSound ?? -1) > 0.055) { g.lastShotSound = g.time; g.audio.auto(w.dmg >= 45); }
+        this.coolT = Math.max(0.05, w.bolt);
+        if (++this.burst >= 6) { this.burst = 0; this.coolT += 0.8 / this.quick; }
       }
     }
     g.fx.puff(from, 0xffe0a0, 0.18, 0.12, 1, 0);
@@ -431,7 +433,7 @@ export const HordeMixin = {
     const o = this.ray.ray.origin, d = this.ray.ray.direction;
     if (d.y >= -0.01) return false;
     const t = -o.y / d.y;
-    return this.deployUnit(key, o.x + d.x * t, o.z + d.z * t);
+    return this.deployGroup(key, o.x + d.x * t, o.z + d.z * t);
   },
 
   selectCard(key) {
@@ -439,7 +441,31 @@ export const HordeMixin = {
     this.selCard = key;
   },
 
-  deployUnit(key, x, z) {
+  // ×1, ×5, ×20: how many zombies each tap sends. Remembered between sieges.
+  nextGroup() {
+    const H = save.horde;
+    H.group = GROUPS[(GROUPS.indexOf(H.group || 1) + 1) % GROUPS.length];
+    persist();
+    this.ui.feed(H.group === 1 ? 'EACH TAP SENDS 1 ZOMBIE' : `EACH TAP SENDS UP TO ${H.group}`, 'good');
+    this.audio.ui();
+  },
+
+  // One tap: a group of up to `size` zombies around the spot, as many as the brains and the field allow.
+  deployGroup(key, x, z, size = save.horde.group || 1) {
+    if ((this.cardCD[key] || 0) > 0) return false;
+    let sent = 0;
+    for (let i = 0; i < size; i++) {
+      const a = i * 2.4, r = 1.25 * Math.sqrt(i);
+      const px = i ? clamp(x + Math.cos(a) * r, -DEPLOY.xMax, DEPLOY.xMax) : x, pz = i ? clamp(z + Math.sin(a) * r, DEPLOY.zMin, DEPLOY.zMax) : z;
+      if (i && (this.brains < unitDef(key).cost || this.aliveCount() >= MAX_UNITS || unitDef(key).once)) break;
+      this.cardCD[key] = 0;
+      if (!this.deployUnit(key, px, pz, i > 0)) break;
+      sent++;
+    }
+    return sent > 0;
+  },
+
+  deployUnit(key, x, z, follow = false) {   // follow: not the first of its group, so no sound or marker of its own
     if (this.mode !== 'horde' || this.state !== 'playing' || this.ending) return false;
     const U = unitDef(key);
     if (!U || !save.horde.units[key]) return false;
@@ -479,8 +505,9 @@ export const HordeMixin = {
     zb.hordeRing = ring;
     if (key === 'boss') { this.boss = zb; this.ui.banner('THE BUTCHER RISES', ''); }
     this.hstats.sent++;
+    this.fx.puff(new THREE.Vector3(x, 0.2, z), 0x6a5a40, 0.6, 0.8, follow ? 1 : 4, 0.4);
+    if (follow) return true;
     this.audio.deploy();
-    this.fx.puff(new THREE.Vector3(x, 0.2, z), 0x6a5a40, 0.6, 0.8, 4, 0.4);
     const mk = this.marks[this.markIdx++ % this.marks.length];
     mk.mesh.position.set(x, 0.12, z); mk.t = 0.7; mk.mesh.visible = true;
     mk.mesh.material.color.setHex(burrow ? 0xd8a640 : 0x9cf08a);
@@ -596,7 +623,7 @@ export const HordeMixin = {
     this.brains += 40 + this.round * 10;
     this.burrowN = 0; this.boss = null;
     this.rig = { x: 0, z: -40, d: 95 };
-    this.ui.banner(`ROUND ${this.round}`, `${L.defenders.length} defenders · wall ${L.wall.toLocaleString('en-US')}`);
+    this.ui.banner(`ROUND ${this.round}`, `${L.defenders.length} defenders${L.gear ? ` with level ${L.gear.toLocaleString('en-US')} guns` : ''} · wall ${L.wall.toLocaleString('en-US')}`);
     this.audio.horn();
   },
 

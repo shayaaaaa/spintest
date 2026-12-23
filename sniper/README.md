@@ -24,6 +24,7 @@ Progress (cash, DNA, weapons, upgrades, stars) is saved on the device as you pla
 | Switch weapon | Weapon bar under the item buttons | 1 / 2 / 3 / 4 |
 | Focus / Mortar / Repair | Item buttons, top right | Z / X / C |
 | Horde: pick zombie / abilities | Cards along the bottom / buttons bottom right | 1 to 6 / Z X C |
+| Horde: zombies per tap | ×1 / ×5 / ×20 button, bottom left | G |
 
 ## What's in it
 
@@ -38,11 +39,11 @@ Progress (cash, DNA, weapons, upgrades, stars) is saved on the device as you pla
 - Every weapon has 1,500 damage levels and 1,200 levels each of magazine, reload & fire rate and a class-specific fourth upgrade (stability or control; a launcher's blast radius has 200 levels and stops at 30 m). The wall has 1,500 reinforcement levels. Reloads get faster down to 1 second; from there the same levels raise the fire rate instead, up to 10×, and bolt-actions and launchers can be held to fire once they pass 4 shots a second. Prices climb gradually, so the top levels are a long-term goal: a fully upgraded Phantom X costs about $300M. ×10 and ×100 buttons buy many levels at once. Your own rockets never hurt your wall more than a level 150 one would. Older saves are converted so no upgrade loses strength.
 - Five infected types: walkers, runners, brutes, helmeted soldiers (aim for the face) and bloaters that explode.
 - **Horde mode** (opens after the 8 Hollow Creek campaign missions): play as the infected against an outpost held by AI defenders.
-  - Spend **brains** (earned every second) to send zombies: drag a card onto the green zone, or pick a card and tap the field. Drag to pan, pinch or use +/- to zoom.
+  - Spend **brains** (earned every second) to send zombies: drag a card onto the green zone, or pick a card and tap the field. Drag to pan, pinch or use +/- to zoom. The ×1 / ×5 / ×20 button sets how many each tap sends, and up to 300 can be on the field.
   - Defenders only shoot what they can see, so tall cover hides your horde. The sniper shows a red laser before it fires and its status turns green while it reloads; the rocket launcher marks its target with a red ring; the machine gunner covers the last stretch before the wall.
   - Abilities: Fog (defenders aim slower and miss more), Roar (the horde runs faster), Burrow (your next zombies dig up at the wall).
   - Earn **DNA** from sieges and spend it in the **Lab** to unlock zombie types and abilities, mutate zombies up to 1,500 levels (health, wall damage, and speed up to +50%), upgrade abilities up to 1,200 levels and raise brain income over 1,500 levels, with ×10 and ×100 buttons. DNA is separate from the campaign's cash.
-  - 12 sieges across the three maps, plus an endless siege where each rebuilt outpost is stronger. In the endless siege, **Rush** (button under the round, or N) skips 30 seconds of the current outpost's clock and pays those 30 seconds of brain income at once, plus 10% (at 10 brains/s: 330 brains); it stacks while more than 30 seconds remain.
+  - 12 sieges across the three maps, plus an endless siege where each rebuilt outpost is stronger. After the 5th outpost, walls grow another 10% each time and the defenders' guns gain 20 upgrade levels, so there is always an outpost that needs a stronger Lab. In the endless siege, **Rush** (button under the round, or N) skips 30 seconds of the current outpost's clock and pays those 30 seconds of brain income at once, plus 10% (at 10 brains/s: 330 brains); it stacks while more than 30 seconds remain.
 - Headshot dismemberment, slow-motion bullet kill cam on the final and boss kills, radar, wall damage, and field items.
 
 ## Files

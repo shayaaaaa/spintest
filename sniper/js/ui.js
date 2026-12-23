@@ -273,6 +273,7 @@ export class UI {
         else if (k === 'x') g.useAbility('roar');
         else if (k === 'c') g.useAbility('burrow');
         else if (k === 'n') g.rushOutpost();
+        else if (k === 'g') g.nextGroup();
         else if (k === 'escape' || k === 'p') this.pause();
         return;
       }
@@ -854,7 +855,7 @@ export class UI {
     cards.addEventListener('pointerup', end);
     cards.addEventListener('pointercancel', end);
     $('abils').addEventListener('pointerdown', e => { const b = e.target.closest('.abil'); if (!b) return; e.preventDefault(); g.useAbility(b.dataset.ab); });
-    $('hzoom').addEventListener('pointerdown', e => { const b = e.target.closest('button'); if (!b) return; e.preventDefault(); g.hordeZoom(+b.dataset.z); });
+    $('hzoom').addEventListener('pointerdown', e => { const b = e.target.closest('button'); if (!b) return; e.preventDefault(); if (b.id === 'hGroup') g.nextGroup(); else g.hordeZoom(+b.dataset.z); });
     $('hPause').addEventListener('click', () => this.pause());
     $('hRush').addEventListener('pointerdown', e => { e.preventDefault(); g.rushOutpost(); });
     $('hTabs').addEventListener('click', e => {
@@ -910,7 +911,7 @@ export class UI {
     let html;
     if (this.hSel === 'endless') {
       html = `<div class="lbl">Endless siege · ${MAPS[this.hMap].name}</div><h2>Endless Siege</h2>
-        <p>Break one outpost after another. Each rebuilt wall is stronger and better defended, and unspent brains carry over. You have 2:30 per outpost.</p>
+        <p>Break one outpost after another. Each rebuilt wall is stronger, and after the 5th the defenders' guns get better every time too. Unspent brains carry over. You have 2:30 per outpost.</p>
         <div class="row kv"><span>Best <b>${H.best || 0} outposts</b></span><span>Reward <b>80 DNA</b> per outpost</span></div>`;
     } else {
       const L = HORDE_LEVELS[this.hSel];
@@ -995,10 +996,11 @@ export class UI {
   frameHorde() {
     const g = this.g, c = this.cache, H = save.horde;
     const set = (id, v) => { if (c[id] !== v) { c[id] = v; $(id).textContent = v; } };
-    set('brainNum', String(Math.floor(g.brains)));
+    set('brainNum', g.brains >= 1e4 ? short(Math.floor(g.brains / 100) / 10 * 1e3).replace(/,(\d)\d\d$/, '.$1K') : num(Math.floor(g.brains)));   // 48.2K: there is little room in portrait
+    set('hGroup', `×${H.group || 1}`);
     set('brainRate', `+${(Math.round(g.income * 10) / 10)}/s`);
     const wf = Math.max(0, g.wallHp / g.wallMax);
-    set('hWallNum', String(Math.ceil(g.wallHp)));
+    set('hWallNum', num(Math.ceil(g.wallHp)));
     if (c.hwf !== wf) {
       if (c.hwf !== undefined && wf < c.hwf) { const b = $('hWallBar'); b.classList.add('hit'); clearTimeout(this.hitTO); this.hitTO = setTimeout(() => b.classList.remove('hit'), 120); }
       c.hwf = wf; $('hWallFill').style.transform = `scaleX(${wf})`;
@@ -1012,7 +1014,7 @@ export class UI {
     if (c.rv !== rv) { c.rv = rv; $('hRush').hidden = !rv; }
     const rok = g.hTime > 30;
     if (c.rok !== rok) { c.rok = rok; $('hRush').classList.toggle('off', !rok); }
-    if (rv) set('rushLabel', `RUSH · −30s · +${g.rushGain()} BRAINS`);
+    if (rv) set('rushLabel', `RUSH · −30s · +${num(g.rushGain())} BRAINS`);
     // cards
     const ukey = HORDE_UNITS.filter(u => H.units[u.key]).map(u => u.key).join();
     if (c.cards !== ukey) {
@@ -1081,9 +1083,9 @@ export class UI {
       ${!endless && r.win ? `<div class="stars">${[1, 2, 3].map(i => STAR(r.stars >= i)).join('')}</div>` : ''}
       <div class="tally"><div><b>${st.sent}</b><span>SENT</span></div><div><b>${st.lost}</b><span>LOST</span></div><div><b>${Math.round(st.dmg).toLocaleString('en-US')}</b><span>WALL DAMAGE</span></div><div><b>${st.dodged}</b><span>SNIPER MISSES</span></div></div>
       <div class="payout">
-        <div class="row"><span>Wall damage</span><b>${r.dna} DNA</b></div>
-        ${endless ? `<div class="row"><span>Outposts broken</span><b>${r.bonus} DNA</b></div>` : `<div class="row"><span>Siege reward${r.win && !r.first ? ' (replay)' : ''}</span><b>${r.bonus} DNA</b></div>`}
-        <div class="row tot"><span>Total earned</span><b>${r.total} DNA</b></div>
+        <div class="row"><span>Wall damage</span><b>${num(r.dna)} DNA</b></div>
+        ${endless ? `<div class="row"><span>Outposts broken</span><b>${num(r.bonus)} DNA</b></div>` : `<div class="row"><span>Siege reward${r.win && !r.first ? ' (replay)' : ''}</span><b>${r.bonus} DNA</b></div>`}
+        <div class="row tot"><span>Total earned</span><b>${num(r.total)} DNA</b></div>
       </div>
       <div class="actions">
         ${hasNext ? '<button class="btn primary" id="hNext">Next siege</button>' : ''}

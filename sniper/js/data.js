@@ -332,10 +332,17 @@ export const HORDE_LEVELS = [
 ].map((L, i) => ({ ...L, i }));
 
 // Endless siege: break one outpost after another; each rebuilt wall is stronger and better defended.
+// After outpost `from` every wall is also `wall` times stronger than the last, and the defenders' guns gain `gear`
+// upgrade levels each time, so there is always an outpost that a stronger Lab is needed for.
+export const TOUGHER = { from: 5, wall: 1.1, gear: 20 };
+// the upgrades that much gear stands for: full damage, less of the rest
+export const defenderUpg = (kind, L) => ({ dmg: L, mag: Math.min(400, L * 0.5), rel: Math.min(500, L * 0.4), stb: kind === 'rocket' ? Math.min(60, L * 0.06) : 0 });
 export function hordeRound(n, map) {
+  const past = Math.max(0, n - TOUGHER.from), plain = 700 + 220 * n;
   const defenders = [HS(n < 3 ? 'ranger' : n < 6 ? 'vulture' : n < 9 ? 'longbow' : 'thunder', Math.min(0.88, 0.6 + n * 0.025))];
   if (n >= 2) defenders.push(HG(n < 6 ? 'viper' : n < 10 ? 'ironclad' : 'grinder', Math.min(0.45, 0.24 + n * 0.02)));
   if (n >= 4) defenders.push(HR(n < 8 ? 'thumper' : 'hydra'));
   if (n >= 7) defenders.push(HS2(n < 11 ? 'hornet' : 'phantom', Math.min(0.75, 0.55 + n * 0.015)));
-  return { name: `Round ${n}`, map, wall: 700 + 220 * n, time: 150, reward: 0, defenders, endless: true, i: -1 };
+  return { name: `Round ${n}`, map, wall: Math.round(plain * TOUGHER.wall ** past / 10) * 10, feeds: plain,
+    gear: past * TOUGHER.gear, time: 150, reward: 0, defenders, endless: true, i: -1 };
 }
