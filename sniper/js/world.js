@@ -2,6 +2,7 @@
 import * as THREE from './three.module.min.js';
 import { WALL_Z, WALL_HALF } from './data.js';
 import { BOX } from './models.js';
+import { quickRays } from './rays.js';
 
 export function mulberry32(seed) {
   return function () {
@@ -789,7 +790,7 @@ export function buildWorld(M) {
 
   return {
     root, obstacles, barricade,
-    colliders: [ground, staticMesh, barricade.mesh],
+    colliders: [quickRays(ground), quickRays(staticMesh), barricade.mesh],
     update(dt, t) { for (const e of extra) e.update(dt, t); },
     dispose() {
       root.traverse(o => {

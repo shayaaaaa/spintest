@@ -35,7 +35,7 @@ Progress (cash, DNA, weapons, upgrades, stars) is saved on the device as you pla
   - **Pistols** (3): always carried, swap in a quarter of a second, never run out.
   - **Rockets** (2): unlimited rockets with a long reload and a splash blast. A rocket that lands next to your own wall damages it.
 - Reloads keep running in the background after you switch weapons, so you can fire a rocket and go back to sniping while it reloads.
-- Every weapon has 1,500 damage levels and 1,200 levels each of magazine, reload and a class-specific fourth upgrade (stability or control; a launcher's blast radius has 200 levels and stops at 30 m). The wall has 1,500 reinforcement levels. Prices climb gradually, so the top levels are a long-term goal: a fully upgraded Phantom X costs about $300M. ×10 and ×100 buttons buy many levels at once. Your own rockets never hurt your wall more than a level 150 one would. Older saves are converted so no upgrade loses strength.
+- Every weapon has 1,500 damage levels and 1,200 levels each of magazine, reload & fire rate and a class-specific fourth upgrade (stability or control; a launcher's blast radius has 200 levels and stops at 30 m). The wall has 1,500 reinforcement levels. Reloads get faster down to 1 second; from there the same levels raise the fire rate instead, up to 10×, and bolt-actions and launchers can be held to fire once they pass 4 shots a second. Prices climb gradually, so the top levels are a long-term goal: a fully upgraded Phantom X costs about $300M. ×10 and ×100 buttons buy many levels at once. Your own rockets never hurt your wall more than a level 150 one would. Older saves are converted so no upgrade loses strength.
 - Five infected types: walkers, runners, brutes, helmeted soldiers (aim for the face) and bloaters that explode.
 - **Horde mode** (opens after the 8 Hollow Creek campaign missions): play as the infected against an outpost held by AI defenders.
   - Spend **brains** (earned every second) to send zombies: drag a card onto the green zone, or pick a card and tap the field. Drag to pan, pinch or use +/- to zoom.
@@ -50,6 +50,7 @@ Progress (cash, DNA, weapons, upgrades, stars) is saved on the device as you pla
 - `index.html`: layout, styles and HUD
 - `js/game.js`: gameplay, enemies, survivors, shooting and kill cam
 - `js/herd.js`: draws the whole Survival crowd together, so thousands of infected stay smooth
+- `js/rays.js`: lets bullets check the scenery quickly
 - `js/horde.js`: Horde mode (AI defenders, sending zombies, abilities, sieges)
 - `js/world.js`: procedural maps
 - `js/models.js`: characters, weapons and the rocket

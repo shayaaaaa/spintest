@@ -93,12 +93,16 @@ export const UPG_STEP = { dmg: 1, mag: 2, rel: 2.2, stb: 3.4, blast: 2 };
 // they improve by the same share every level: at 120 the reload-speed bonus is 3x what level 40 gives, and two thirds
 // of the sway, recoil and spread left at 40 is gone. From 120 to 1,200 the reload speed rises evenly to 10x the bonus
 // of level 120, and nine tenths of the sway, recoil and spread left at 120 goes.
+// No reload gets shorter than RELOAD_MIN. From the level where a gun reaches it, the same rise in speed goes into its
+// fire rate instead, ending at 10x the gun's own rate at level 1,200 whatever its reload time was.
 export const UPG_KNEE = 40;
 const UPG_TOP = 120, UPG_MAX = UPG_TOP * LONG;
 const REL40 = Math.pow(0.95, UPG_KNEE / UPG_STEP.rel);
 const RELOAD_PAST = Math.pow(1 / (1 + 3 * (1 / REL40 - 1)) / REL40, 1 / (UPG_TOP - UPG_KNEE));
 const STEADY_PAST = Math.pow(1 / 3, 1 / (UPG_TOP - UPG_KNEE));
 const SPEED_TOP = 1 + 3 * (1 / REL40 - 1);   // reload speed at level 120, as a multiple of the weapon's own
+const SPEED_END = 1 + LONG * (SPEED_TOP - 1);  // and what it would be at level 1,200
+const RELOAD_MIN = 1;
 const past = L => Math.max(0, L - UPG_TOP) / (UPG_MAX - UPG_TOP);
 const BLAST_MAX = 200;                       // the blast track ends here, at 30 m for the biggest launcher
 
@@ -115,7 +119,7 @@ export function upgradeInfo(cls, key) {
     dmg: ['Damage', '+7% damage per level', 1500],
     mag: cls === 'rocket' ? ['Rockets', '+1 rocket per load about every 7 levels', UPG_MAX]
       : cls === 'sniper' ? ['Magazine', '+1 round every 4 levels (every 2 on semi-autos)', UPG_MAX] : ['Magazine', '+4% rounds per level', UPG_MAX],
-    rel: ['Reload', `Faster reload every level, up to ${Math.round(1 + LONG * (SPEED_TOP - 1))}× as fast`, UPG_MAX],
+    rel: ['Reload & fire rate', `Faster reload down to ${RELOAD_MIN} second, then faster fire, up to ${LONG}×`, UPG_MAX],
     stb: cls === 'rocket' ? ['Blast radius', '+2% blast radius per level', BLAST_MAX]
       : cls === 'sniper' ? ['Stability', 'Less scope sway and recoil', UPG_MAX] : ['Control', 'Less recoil and bullet spread', UPG_MAX],
   }[key];
@@ -142,6 +146,8 @@ export function weaponStats(id, upg = {}) {
   const reloadK = rel <= UPG_KNEE ? relK(rel)
     : rel <= UPG_TOP ? relK(UPG_KNEE) * Math.pow(RELOAD_PAST, rel - UPG_KNEE)
       : 1 / (SPEED_TOP + (LONG - 1) * (SPEED_TOP - 1) * past(rel));
+  const quick = 1 / reloadK, need = w.reload / RELOAD_MIN;   // how much faster it reloads, and how much it takes to reach the minimum
+  const rate = quick > need ? 1 + (LONG - 1) * (quick - need) / (SPEED_END - need) : 1;
   const steady = per => {
     const k = L => Math.max(0, 1 - per * L / stbStep);
     return stb <= UPG_KNEE ? k(stb) : k(UPG_KNEE) * Math.pow(STEADY_PAST, Math.min(stb, UPG_TOP) - UPG_KNEE) * Math.pow(1 / LONG, past(stb));
@@ -153,9 +159,12 @@ export function weaponStats(id, upg = {}) {
     ...w,
     dmg: Math.round(w.dmg * (1 + 0.07 * dmgL)),
     mag: w.mag + magBonus,
-    reload: w.reload * reloadK,
+    reload: Math.max(RELOAD_MIN, w.reload * reloadK),
+    rate, bolt: w.bolt / rate,
     sway: (w.sway ?? 1) * steady(0.065),
-    recoil: w.recoil * steady(0.04),
+    // kick and spread per second stay the same however fast it fires
+    recoil: w.recoil * steady(0.04) / rate,
+    heat: (w.heat || 0) / rate,
     spreadMax: (w.spreadMax || 0) * steady(0.05),
     blast: w.blast ? +(w.blast * (1 + 0.04 * stb / stbStep)).toFixed(1) : 0,
   };

@@ -39,11 +39,11 @@ const num = n => n.toLocaleString('en-US');
 // Big prices on the bulk buttons: $18.7M instead of $18,712,350.
 const short = n => n >= 1e6 ? (n / 1e6).toFixed(n >= 1e8 ? 0 : 1) + 'M' : num(Math.round(n));
 // The number an upgrade changes, for showing "now → next level". `fine` (0-3) shows more detail for the small steps
-// late on a track; reload time then becomes reload speed, which keeps rising evenly.
+// late on a track. For reload it is the reload time, and shots a minute once the reload is as short as it gets.
 function upgValue(st, key, fine = 0) {
   if (key === 'dmg') return num(st.dmg);
   if (key === 'mag') return num(st.mag);
-  if (key === 'rel') return fine ? (weaponById(st.id).reload / st.reload).toFixed(2) + '×' : st.reload.toFixed(2) + 's';
+  if (key === 'rel') return st.rate > 1 ? (60 / st.bolt).toLocaleString('en-US', { minimumFractionDigits: fine, maximumFractionDigits: fine }) : st.reload.toFixed(2 + fine) + 's';
   if (st.cls === 'rocket') return st.blast + ' m';
   if (st.cls === 'sniper') return ((1.4 - st.sway) / 1.4 * 100).toFixed(1 + fine) + '%';
   return ((1 - st.spreadMax / 0.05) * 100).toFixed(1 + fine) + '%';
@@ -478,20 +478,20 @@ export class UI {
     const rate = Math.round(60 / st.bolt);
     const range = st.falloff ? st.falloff[1] : 0;
     const ctrl = st.spreadMax ? Math.round((1 - st.spreadMax / 0.05) * 100) : 0;
-    const root = f => Math.sqrt(f), secs = st.reload.toFixed(st.reload < 1 ? 2 : 1) + 's';
+    const root = f => Math.sqrt(f), secs = st.reload.toFixed(1) + 's';
     const rows = {
-      // bar scales: a fully upgraded top weapon of the class fills the bar. Damage and magazine grow about 100-fold, so
-      // their bars show the square root; otherwise a new weapon's bar would look empty.
-      sniper: [['DAMAGE', root(st.dmg / 28000), num(st.dmg)], ['ZOOM', st.zoom / 12, st.zoom + '×'], ['FIRE RATE', (1 / st.bolt) / 3.2, rate + '/m'],
-        ['MAGAZINE', root(st.mag / 610), num(st.mag)], ['RELOAD', (3.4 - st.reload) / 3.35, secs],
+      // bar scales: a fully upgraded top weapon of the class fills the bar. Damage, magazine and fire rate grow 10- to
+      // 100-fold, so their bars show the square root; otherwise a new weapon's bar would look empty.
+      sniper: [['DAMAGE', root(st.dmg / 28000), num(st.dmg)], ['ZOOM', st.zoom / 12, st.zoom + '×'], ['FIRE RATE', root(rate / 1875), num(rate) + '/m'],
+        ['MAGAZINE', root(st.mag / 610), num(st.mag)], ['RELOAD', (3.4 - st.reload) / 2.4, secs],
         ['STABILITY', (1.4 - st.sway) / 1.4, Math.round((1.4 - st.sway) / 1.4 * 100)], ['PIERCE', st.pen / 3, st.pen]],
-      auto: [['DAMAGE', root(st.dmg / 6400), num(st.dmg)], ['FIRE RATE', rate / 800, rate + '/m'], ['MAGAZINE', root(st.mag / 4900), num(st.mag)],
-        ['RELOAD', (6 - st.reload) / 5.95, secs], ['RANGE', range / 130, range + ' m'],
+      auto: [['DAMAGE', root(st.dmg / 6400), num(st.dmg)], ['FIRE RATE', root(rate / 7500), num(rate) + '/m'], ['MAGAZINE', root(st.mag / 4900), num(st.mag)],
+        ['RELOAD', (6 - st.reload) / 5, secs], ['RANGE', range / 130, range + ' m'],
         ['CONTROL', ctrl / 100, ctrl], ['ZOOM', st.zoom / 4, st.zoom + '×']],
-      pistol: [['DAMAGE', root(st.dmg / 11700), num(st.dmg)], ['FIRE RATE', rate / 950, rate + '/m'], ['MAGAZINE', root(st.mag / 1180), num(st.mag)],
-        ['RELOAD', (2.6 - st.reload) / 2.56, secs], ['RANGE', range / 100, range + ' m'], ['CONTROL', ctrl / 100, ctrl]],
+      pistol: [['DAMAGE', root(st.dmg / 11700), num(st.dmg)], ['FIRE RATE', root(rate / 9230), num(rate) + '/m'], ['MAGAZINE', root(st.mag / 1180), num(st.mag)],
+        ['RELOAD', (2.6 - st.reload) / 1.6, secs], ['RANGE', range / 100, range + ' m'], ['CONTROL', ctrl / 100, ctrl]],
       rocket: [['DAMAGE', root(st.dmg / 69000), num(st.dmg)], ['BLAST', st.blast / 30, st.blast + ' m'], ['ROCKETS', root(st.mag / 183), num(st.mag)],
-        ['RELOAD', (10 - st.reload) / 9.85, secs], ['ZOOM', st.zoom / 4, st.zoom + '×']],
+        ['RELOAD', (10 - st.reload) / 9, secs], ['FIRE RATE', root(rate / 1333), num(rate) + '/m'], ['ZOOM', st.zoom / 4, st.zoom + '×']],
     }[st.cls];
     return rows.map(r => bar(...r)).join('');
   }
@@ -550,7 +550,7 @@ export class UI {
           const stNow = weaponStats(id, u), stNext = cost === null ? null : weaponStats(id, { ...u, [U.key]: lvl + 1 });
           let now = upgValue(stNow, U.key), nxt = stNext && upgValue(stNext, U.key);
           for (let f = 1; nxt === now && f <= 3 && (U.key === 'rel' || U.key === 'stb'); f++) { now = upgValue(stNow, U.key, f); nxt = upgValue(stNext, U.key, f); }
-          const change = nxt === null ? `<b>${now}</b>` : nxt === now ? `<b>${now}</b> (rises at a later level)` : `<b>${now} → ${nxt}${U.key === 'rel' && nxt.endsWith('×') ? ' speed' : ''}</b>`;
+          const change = nxt === null ? `<b>${now}</b>` : nxt === now ? `<b>${now}</b> (rises at a later level)` : `<b>${now} → ${nxt}${U.key === 'rel' && !nxt.endsWith('s') ? '/min' : ''}</b>`;
           html += `<div class="up"><div><div class="nm">${info.name} <span class="kv">· ${change}</span></div><div class="ds">${info.info}</div>${levels(lvl, info.max)}</div>
             ${cost === null ? '<span class="kv"><b>MAX</b></span>' : `<div class="buys"><button class="btn ${save.cash >= cost ? 'primary' : ''}" data-up="${U.key}" ${save.cash >= cost ? '' : 'disabled'}>${fmt(cost)}</button>${bulkBtns(`data-up10="${U.key}"`, l => upgradeCost(id, U.key, l), lvl, save.cash, cashShort)}</div>`}</div>`;
         }
@@ -763,7 +763,7 @@ export class UI {
       if (this.keys.has('ArrowUp') || this.keys.has('w')) g.look(0, -s);
       if (this.keys.has('ArrowDown') || this.keys.has('s')) g.look(0, s);
     }
-    if (this.fireHeld && (g.rifle.semi || g.rifle.auto)) g.fire();
+    if (this.fireHeld) g.holdFire();
     const c = this.cache;
     const set = (id, v, prop = 'textContent') => { if (c[id] !== v) { c[id] = v; $(id)[prop] = v; } };
     set('cash', fmt(g.stats.earned));

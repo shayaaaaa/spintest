@@ -1054,7 +1054,7 @@ export class Game {
     this.bloodPuffs = 130;
     this.fx.explosion(p, radius / 6);
     const d0 = Math.hypot(p.x, p.z);
-    this.audio.explosion(clamp(1.2 - d0 / 120, 0.3, 1));
+    if (this.time - (this.lastBoom ?? -1) > 0.04) { this.lastBoom = this.time; this.audio.explosion(clamp(1.2 - d0 / 120, 0.3, 1)); }
     this.shake += d0 < 30 ? 1.4 : 0.5;
     let kills = 0;
     for (const z of this.zombies) {
@@ -1104,12 +1104,12 @@ export class Game {
     if (headshot) {
       this.stats.heads++;
       this.streak++;
-      this.ui.bigText(this.streak > 1 ? `HEADSHOT ×${this.streak}` : 'HEADSHOT', 'head');
-      this.audio.headshot();
+      this.headDue = true;   // shown by showHeadshot(), which very fast guns can't flood
+      this.showHeadshot();
     } else if (!explosive) {
       this.streak = 0;
     }
-    if (!quiet || d.boss) this.ui.feed(`${(d.boss ? z.name : d.name).toUpperCase()}${headshot ? '  HEADSHOT' : explosive ? '  BLAST' : ''}  +$${cash}`, headshot ? 'head' : '');
+    if (d.boss || (!quiet && this.feedRoom >= 1 && this.feedRoom--)) this.ui.feed(`${(d.boss ? z.name : d.name).toUpperCase()}${headshot ? '  HEADSHOT' : explosive ? '  BLAST' : ''}  +$${cash}`, headshot ? 'head' : '');
     if (d.boss) { this.ui.banner(`${z.name.toUpperCase()} DOWN`, `+$${cash}`); this.shake += 1; }
   }
 
@@ -1223,14 +1223,17 @@ export class Game {
     const slot = this.cur, r = slot.w;
     if (slot.ammo <= 0) { this.audio.dry(); this.startReload(slot); return; }
     slot.ammo--;
-    slot.chamber = r.bolt;
+    slot.chamber += r.bolt;   // chamber is 0 or just below: the part of this frame that was left over
     this.stats.shots++;
-    if (r.cls === 'sniper') { this.audio.shot(r.recoil); if (!r.semi && slot.ammo > 0) this.audio.bolt(0.12); }
+    const heard = this.time - (this.lastShotSound ?? -1) > 0.055;   // very fast guns: 18 shot sounds a second are enough
+    if (heard) this.lastShotSound = this.time;
+    if (!heard) { /* silent */ }
+    else if (r.cls === 'sniper') { this.audio.shot(r.recoil); if (!r.semi && r.bolt > 0.45 && slot.ammo > 0) this.audio.bolt(0.12); }
     else if (r.cls === 'auto') this.audio.auto(r.dmg >= 45);
     else if (r.cls === 'pistol') this.audio.pistol(r.dmg >= 80);
     else this.audio.rocket();
     this.gun.fire(r.cls === 'auto' ? 0.45 : 1);
-    if (this.scopeShown && r.cls === 'sniper') this.ui.scopeFlash();
+    if (this.scopeShown && r.cls === 'sniper' && this.time - (this.lastFlash ?? -1) > 0.3) { this.lastFlash = this.time; this.ui.scopeFlash(); }   // never a strobe
     this.camera.updateMatrixWorld();
     const origin = this.camera.getWorldPosition(new THREE.Vector3());
     const dir = new THREE.Vector3(0, 0, -1);
@@ -1262,6 +1265,17 @@ export class Game {
     }
     if (cam) this.startKillcam(shot, cam);
     else this.applyShot(shot);
+  }
+
+  // The trigger is held down: fire every shot that is due this frame. Bolt-actions and launchers join in once they are
+  // too fast to tap.
+  holdFire() {
+    const r = this.rifle;
+    if (!(r.semi || r.auto || r.bolt < 0.25)) return;
+    for (let i = 0; i < 8 && this.state === 'playing' && this.rifle === r && this.chamber <= 0 && this.reloading <= 0; i++) {
+      this.fire();
+      if (this.ammo <= 0) return;
+    }
   }
 
   launchRocket(origin, dir, r) {
@@ -1601,6 +1615,8 @@ export class Game {
   }
 
   updateWorld(wdt, dt) {
+    this.feedRoom = Math.min(4, (this.feedRoom ?? 4) + dt * 14);   // the kill feed takes 14 lines a second at most
+    this.showHeadshot();
     const wt = this.wt += wdt;
     this.crowd.build(this.zombies);
     this.fullDeaths = 0; this.stains = 40; this.bloodDrops = 34;
@@ -1636,10 +1652,17 @@ export class Game {
     this.gun.update(dt, this);
   }
 
+  showHeadshot() {
+    if (!this.headDue || this.time - (this.lastHead ?? -1) < 0.055) return;
+    this.headDue = false; this.lastHead = this.time;
+    this.ui.bigText(this.streak > 1 ? `HEADSHOT ×${this.streak}` : 'HEADSHOT', 'head');
+    this.audio.headshot();
+  }
+
   updatePlayer(dt) {
     const r = this.rifle;
     for (const sl of Object.values(this.slots)) {
-      if (sl.chamber > 0) sl.chamber = Math.max(0, sl.chamber - dt);
+      sl.chamber = sl.chamber > 0 ? sl.chamber - dt : 0;   // may dip below 0 for one frame, so fast guns keep exact time
       if (sl.reloading > 0) {
         sl.reloading -= dt;
         if (sl.reloading <= 0) {

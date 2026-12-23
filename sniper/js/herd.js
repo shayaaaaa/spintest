@@ -201,9 +201,12 @@ export class Herd {
 
   // What a ray hits, in the form Raycaster gives: only infected close to its path are checked, on the full model.
   cast(ray, list, t, parts = m => m.hit) {
-    const hits = [];
+    const hits = [], o = ray.ray.origin, dir = ray.ray.direction;
     for (const z of list) {
       if (z.m || !z.alive) continue;
+      // well clear of the ray? (it can have moved a little since its last thought)
+      const x = z.pos.x - o.x, y = z.pos.y + 0.9 * z.scale - o.y, w = z.pos.z - o.z, along = x * dir.x + y * dir.y + w * dir.z, clear = 1.45 * z.scale + 3;
+      if (x * x + y * y + w * w - along * along > clear * clear) continue;
       const q = this.now(z, t);
       SPHERE.center.set(q.x, q.y + 0.9 * z.scale, q.z); SPHERE.radius = 1.45 * z.scale;
       const d = ray.ray.origin.distanceTo(SPHERE.center);
