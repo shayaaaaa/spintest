@@ -940,7 +940,7 @@ export class UI {
     const H = save.horde;
     const btn = (attr, cost, label) => cost === null ? '<span class="kv"><b>MAX</b></span>'
       : `<button class="btn ${H.dna >= cost ? 'primary' : ''}" ${attr} ${H.dna >= cost ? '' : 'disabled'}>${label ? label + ' · ' : ''}${num(cost)} DNA</button>`;
-    const dna = c => `${short(c)} DNA`;
+    const dna = c => `${c >= 1e4 && c < 1e6 ? (c / 1e3).toFixed(c >= 1e5 ? 0 : 1) + 'K' : short(c)} DNA`;   // the column is narrow
     // a single-level button plus the ×10 and ×100 buttons underneath
     const buys = (attr, attr10, costAt, level) => {
       const cost = costAt(level);
