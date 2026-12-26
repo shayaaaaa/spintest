@@ -1187,6 +1187,26 @@ export class UI {
     }
   }
 
+  // The Survival crowd on the radar. Of the dots that would land on the same spot only the top one is drawn.
+  radarCrowd(x, cx, cy, sc, s, blink) {
+    const c = this.g.crowd, defs = this.g.herd.types.map(k => ZOMBIES[k]), S = 2, W = Math.ceil(this.radar.width / S), H = Math.ceil(this.radar.height / S);
+    if (!this.radarTop || this.radarTop.length !== W * H) this.radarTop = new Int32Array(W * H);
+    const top = this.radarTop.fill(-1), spot = i => {
+      const px = cx + c.x[i] * sc, py = cy + c.z[i] * sc;
+      return px < 0 || py < 0 || px >= W * S || py >= H * S ? -1 : Math.floor(py / S) * W + Math.floor(px / S);
+    };
+    for (let i = 0; i < c.n; i++) if (c.live[i]) { const k = spot(i); if (k >= 0) top[k] = i; }
+    let last = '';
+    const dot = i => {
+      const d = defs[c.type[i]], color = d.boss ? '#ff3a2a' : d.explode ? '#d8ff3a' : c.state[i] === 1 && blink ? '#ffffff' : '#ff5a44';
+      if (color !== last) { if (last) x.fill(); x.fillStyle = last = color; x.beginPath(); }
+      const px = cx + c.x[i] * sc, py = cy + c.z[i] * sc, r = (d.boss ? 4.5 : d.wide ? 3 : 2.2) * s;
+      x.moveTo(px + r, py); x.arc(px, py, r, 0, Math.PI * 2);
+    };
+    for (let i = 0; i < c.n; i++) if (c.live[i]) { const k = spot(i); if (k >= 0 && top[k] === i) dot(i); }
+    if (last) x.fill();
+  }
+
   drawRadar() {
     const c = this.radar, x = this.rctx, W = c.width, H = c.height, s = W / 132;
     const g = this.g;
@@ -1210,7 +1230,8 @@ export class UI {
     x.strokeStyle = 'rgba(214,170,100,0.95)'; x.lineWidth = 2 * s;
     x.beginPath(); x.moveTo(cx - 22 * sc, cy - 14 * sc); x.lineTo(cx + 22 * sc, cy - 14 * sc); x.stroke();
     const blink = (this.frameN >> 3) % 2;
-    for (const z of g.zombies) {
+    if (g.herdOn) this.radarCrowd(x, cx, cy, sc, s, blink);
+    else for (const z of g.zombies) {
       if (!z.alive) continue;
       const px = cx + z.pos.x * sc, py = cy + z.pos.z * sc;
       if (py < 0) continue;

@@ -2,12 +2,15 @@
 // The graphics chip does the walk, the fall and the flying heads and arms, from the same numbers as game.js.
 import * as THREE from './three.module.min.js';
 import { buildHumanoid, zombieLook, disposeOwned, CIRCLE } from './models.js';
+import { EASE, ST } from './crowd.js';
 
 export const LOOKS = 30;                 // outfits per type
 const SINK = 5.1;                        // seconds after death when a body starts to sink
 const ROW = 12;
-const EASE = 0.2;
-const V = new THREE.Vector3(), SPHERE = new THREE.Sphere();
+// Dots (pixels) per metre at which an infected stops needing its full shape, and its front one. One is 1.75 m tall.
+const DOTS_FULL = 60, DOTS_FRONT = 26;
+const CIRCLE6 = new THREE.CircleGeometry(1.06, 6);   // a far shadow is a dot or two high
+const V = new THREE.Vector3(), SEEN = new THREE.Vector3(), CAM = new THREE.Vector3(), INV = new THREE.Matrix4(), SPHERE = new THREE.Sphere();
 const seeded = s => () => (s = (s * 16807) % 2147483647) / 2147483647;
 
 // An outfit is always built the same way, so an infected keeps its clothes when a full model takes over.
@@ -60,26 +63,76 @@ void pose(){
   if(part>5.5&&iB.z>7.5) gR*=0.;   // helmet knocked off
 }`;
 
-// every part of one outfit in a single shape, each corner tagged with the part it moves with
+// Every part of one outfit in a single shape, each corner tagged with the part it moves with. Made in several
+// versions, because most of a big crowd is far away and only a few dozen dots tall:
+//   0 full     everything that can ever be seen
+//   1 front    the same without the sides a standing infected never shows the tower
+//   2 far      also without teeth and other details about a dot big at that distance
+//   3 fallen   for the far dead, who tumble and show every side, without those details
+export const FULL = 0, FRONT = 1, DISTANT = 2, FALLEN = 3;
+const HIP = 1, HIP2 = 2, ARM = 3, ARM2 = 4;
+
 function mergeLook(type, look) {
-  const m = buildLook(type, look), out = { position: [], normal: [], color: [], part: [], glow: [] };
+  const m = buildLook(type, look), blocks = [];
   const parts = new Map([[m.hipL, 1], [m.hipR, 2], [m.shL, 3], [m.shR, 4], [m.headG, 5], [m.helmet, 6]]);
   m.body.traverse(o => {
     if (!o.isMesh) return;
-    let p = o.parent, k = 0;
-    while (p && p !== m.body) { if (parts.has(p)) { k = parts.get(p); break; } p = p.parent; }
-    const a = o.geometry.attributes, up = k === 6 ? m.helmet.position.y : 0, lit = o.material.isMeshBasicMaterial ? 1 : 0;
-    for (let i = 0; i < a.position.count; i++) {
-      out.position.push(a.position.getX(i), a.position.getY(i) + up, a.position.getZ(i));
-      out.normal.push(a.normal.getX(i), a.normal.getY(i), a.normal.getZ(i));
-      out.color.push(a.color.getX(i), a.color.getY(i), a.color.getZ(i));
-      out.part.push(k); out.glow.push(lit);
+    let p = o.parent, part = 0;
+    while (p && p !== m.body) { if (parts.has(p)) { part = parts.get(p); break; } p = p.parent; }
+    const a = o.geometry.attributes, up = part === 6 ? m.helmet.position.y : 0, lit = o.material.isMeshBasicMaterial ? 1 : 0, list = o.geometry.userData.blocks;
+    list.forEach((b, k) => blocks.push({ ...b, y: b.y + up, up, part, lit, a, end: k + 1 < list.length ? list[k + 1].at : a.position.count }));
+  });
+  const shapes = [FULL, FRONT, DISTANT, FALLEN].map(version => {
+    const out = { position: [], normal: [], color: [], part: [], glow: [] }, index = [];
+    const corner = (b, i) => {
+      out.position.push(b.a.position.getX(i), b.a.position.getY(i) + b.up, b.a.position.getZ(i));
+      out.normal.push(b.a.normal.getX(i), b.a.normal.getY(i), b.a.normal.getZ(i));
+      out.color.push(b.a.color.getX(i), b.a.color.getY(i), b.a.color.getZ(i));
+      out.part.push(b.part); out.glow.push(b.lit);
+      return out.part.length - 1;
+    };
+    for (const b of blocks) {
+      if (!b.box) { for (let i = b.at; i < b.end; i++) index.push(corner(b, i)); continue; }
+      for (let f = 0; f < 6; f++) {
+        if (buried(b, f, blocks) || !shows(b, f, version)) continue;
+        const i = b.at + f * 6, p = corner(b, i), q = corner(b, i + 1), r = corner(b, i + 4), t = corner(b, i + 2);
+        index.push(p, q, t, q, r, t);
+      }
     }
+    const attrs = {};
+    for (const k in out) attrs[k] = new THREE.Float32BufferAttribute(out[k], k === 'part' || k === 'glow' ? 1 : 3);
+    return { attrs, index: new THREE.Uint16BufferAttribute(index, 1) };
   });
   disposeOwned(m.root);
-  const attrs = {};
-  for (const k in out) attrs[k] = new THREE.Float32BufferAttribute(out[k], k === 'part' || k === 'glow' ? 1 : 3);
-  return { attrs, W: m.W };
+  return { shapes, W: m.W };
+}
+
+// The six sides of a box, in the order of its corners: right, left, top, bottom, front, back.
+const RIGHT = 0, LEFT = 1, TOP = 2, BOTTOM = 3, FACE = 4, BACK = 5;
+
+// Is this side of a box inside another box that always moves with it?
+function buried(b, f, blocks) {
+  const axis = f >> 1, c = [b.x, b.y, b.z], s = [b.w / 2, b.h / 2, b.d / 2], at = c[axis] + (f & 1 ? -1 : 1) * s[axis], e = 1e-4;
+  return blocks.some(o => {
+    if (o === b || !o.box || o.part !== b.part) return false;
+    const C = [o.x, o.y, o.z], S = [o.w / 2, o.h / 2, o.d / 2];
+    return [0, 1, 2].every(k => k === axis ? Math.abs(at - C[k]) < S[k] - e : c[k] - s[k] >= C[k] - S[k] - e && c[k] + s[k] <= C[k] + S[k] + e);
+  });
+}
+
+function shows(b, f, version) {
+  if (version === FULL) return true;
+  const arm = b.part === ARM || b.part === ARM2, leg = b.part === HIP || b.part === HIP2;
+  const flat = b.d < 0.045, strip = !leg && !arm && b.h < 0.08;   // painted-on details: mouth, eyes, stain, pockets; the belt
+  if (version === FALLEN) return flat ? b.lit && f === FACE : !strip;
+  if (f === TOP && ((b.part === 0 && b.w < 0.6 && b.d < 0.5) || (leg && b.h > 0.2))) return false;   // under the head, inside the hips
+  if (flat) return f === FACE && (version === FRONT || b.lit || b.w * b.h > 0.012);
+  if (arm) return f !== TOP && !(f === BOTTOM && b.y > -0.3) && !(f === BACK && version === DISTANT);
+  if (f === BACK) return false;
+  if (strip && version === DISTANT) return f === FACE;
+  if (f === BOTTOM) return leg && b.h < 0.2 && version === FRONT;   // soles
+  if (leg && b.h < 0.2 && version === DISTANT) return f === FACE;
+  return true;
 }
 
 class Batch {
@@ -115,26 +168,30 @@ export class Herd {
     this.wallZ = wallZ;
     this.group = new THREE.Group();
     scene.add(this.group);
-    this.batches = {}; this.models = new Map();
+    this.batches = {}; this.models = new Map(); this.types = Object.keys(defs); this.helmets = this.types.map(k => !!defs[k].helmet);
+    this.drawn = { zombies: 0, triangles: 0 };
     for (const type in defs) {
       const d = defs[type];
+      const uT = { value: new THREE.Vector3(d.lean || 0, d.boss ? 1 : 0, 1) };
+      const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
+      mat.onBeforeCompile = s => {
+        s.uniforms.uT = uT;
+        s.vertexShader = POSE + '\n' + s.vertexShader
+          .replace('#include <beginnormal_vertex>', 'pose(); vGlow=glow; vec3 objectNormal=gR*normal;')
+          .replace('#include <begin_vertex>', 'vec3 transformed=gR*(position*iB.x)+gT;');
+        s.fragmentShader = 'varying float vGlow;\n' + s.fragmentShader
+          .replace('#include <opaque_fragment>', 'outgoingLight=mix(outgoingLight,diffuseColor.rgb,vGlow);\n#include <opaque_fragment>');
+      };
+      mat.customProgramCacheKey = () => 'herd';
       this.batches[type] = Array.from({ length: LOOKS }, (_, look) => {
-        const { attrs, W } = mergeLook(type, look);
-        const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
-        const uT = { value: new THREE.Vector3(d.lean || 0, d.boss ? 1 : 0, W) };
-        mat.onBeforeCompile = s => {
-          s.uniforms.uT = uT;
-          s.vertexShader = POSE + '\n' + s.vertexShader
-            .replace('#include <beginnormal_vertex>', 'pose(); vGlow=glow; vec3 objectNormal=gR*normal;')
-            .replace('#include <begin_vertex>', 'vec3 transformed=gR*(position*iB.x)+gT;');
-          s.fragmentShader = 'varying float vGlow;\n' + s.fragmentShader
-            .replace('#include <opaque_fragment>', 'outgoingLight=mix(outgoingLight,diffuseColor.rgb,vGlow);\n#include <opaque_fragment>');
-        };
-        mat.customProgramCacheKey = () => 'herd';
-        const b = new Batch(attrs, null, mat);
-        b.W = W;
-        this.group.add(b.mesh);
-        return b;
+        const { shapes, W } = mergeLook(type, look);
+        uT.value.z = W;   // the same for every outfit of a type
+        return shapes.map(({ attrs, index }) => {
+          const b = new Batch(attrs, index, mat);
+          b.W = W;
+          this.group.add(b.mesh);
+          return b;
+        });
       });
     }
     const sm = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.32, depthWrite: false });
@@ -142,48 +199,73 @@ export class Herd {
       s.vertexShader = 'attribute vec4 iA; attribute vec4 iB;\n' + s.vertexShader
         .replace('#include <begin_vertex>', 'vec3 transformed=vec3(position.x*iB.x+iA.x,.03+iA.y,-position.y*iB.x+iA.z);');
     };
-    const c = CIRCLE.attributes;
-    this.shadows = new Batch({ position: c.position, normal: c.normal, uv: c.uv }, CIRCLE.index, sm);
-    this.shadows.mesh.renderOrder = 1;
-    this.group.add(this.shadows.mesh);
+    this.shadows = [CIRCLE, CIRCLE6].map(({ attributes: c, index }) => {
+      const b = new Batch({ position: c.position, normal: c.normal, uv: c.uv }, index, sm);
+      b.mesh.renderOrder = 1;
+      this.group.add(b.mesh);
+      return b;
+    });
   }
 
   // Where an infected is right now. It thinks every few frames and glides on in between; what a thought
   // changed about its place (room for its neighbours, a turn) is eased in over EASE seconds, not jumped to.
-  now(z, t, out = V) {
-    const p = z.pos, age = Math.max(0, t - z.seenAt), walk = z.state === 'walk', k = walk ? z.spd * age : 0, h = z.root.rotation.y;
-    out.x = p.x + Math.sin(h) * k;
-    out.z = walk ? Math.min(p.z + Math.cos(h) * k, Math.max(p.z, this.wallZ - 0.6)) : p.z;
-    const e = z.alive ? Math.max(0, 1 - age / EASE) : 0;
-    out.x += z.ex * e; out.z += z.ez * e;
-    out.y = z.state === 'rise' ? Math.min(0, p.y + age * (z.riseRate || 1.1) * z.scale) : p.y;
-    out.phase = z.phase + age * (walk ? 1.8 + z.spd * 1.7 : z.state === 'attack' ? 6.5 : z.state === 'rise' ? 5 : 0);
+  now(z, t, out = V) { return this.spot(z.c, z.slot, t, out); }
+  spot(c, i, t, out) {
+    const age = Math.max(0, t - c.seen[i]), st = c.state[i], walk = st === ST.walk, k = walk ? c.pace[i] * age : 0, h = c.turn[i], z = c.z[i];
+    out.x = c.x[i] + Math.sin(h) * k;
+    out.z = walk ? Math.min(z + Math.cos(h) * k, Math.max(z, this.wallZ - 0.6)) : z;
+    const e = c.live[i] ? Math.max(0, 1 - age / EASE) : 0;
+    out.x += c.ex[i] * e; out.z += c.ez[i] * e;
+    out.y = st === ST.rise ? Math.min(0, c.y[i] + age * 1.1 * c.scale[i]) : c.y[i];
+    out.phase = c.phase[i] + age * (walk ? 1.8 + c.pace[i] * 1.7 : st === ST.attack ? 6.5 : st === ST.rise ? 5 : 0);
     return out;
   }
 
-  draw(list, t) {
-    const S = this.shadows;
-    S.n = 0;
-    for (const type in this.batches) for (const b of this.batches[type]) b.n = 0;
-    for (const z of list) {
-      if (z.m) continue;
-      const b = this.batches[z.type][z.look], o = b.row(), d = b.data, q = this.now(z, t), age = z.alive ? 0 : t - z.diedAt;
-      d[o] = q.x; d[o + 1] = q.y; d[o + 2] = q.z; d[o + 3] = z.root.rotation.y;
-      d[o + 4] = z.scale; d[o + 5] = q.phase;
-      d[o + 6] = (!z.alive ? 3 : z.state === 'attack' ? 1 : z.state === 'rise' ? 2 : 0) + (z.def.helmet && !z.helmet ? 8 : 0);
-      d[o + 7] = z.alive ? z.react : age;
-      if (!z.alive) { d[o + 8] = z.fx; d[o + 9] = z.fz; d[o + 10] = z.seed; d[o + 11] = z.off; } else d[o + 11] = 0;
-      if (z.alive || (age < SINK && !(z.off & 8))) {
-        const k = S.row(), e = S.data;
-        e[k] = q.x; e[k + 1] = q.y; e[k + 2] = q.z; e[k + 4] = 0.45 * b.W * z.scale;
+  // Draw the crowd as `camera` sees it. `dots` is the height of the picture in dots: what is out of the picture is left
+  // out, and what is only a few dots tall gets a simpler shape. A scope makes things taller, so it always shows full ones.
+  draw(c, t, camera, dots) {
+    const S = this.shadows, B = this.batches, K = this.types, C = CAM, F = SEEN;
+    for (const b of S) b.n = 0;
+    for (const type of K) for (const look of B[type]) for (const b of look) b.n = 0;
+    camera.updateWorldMatrix(true, false);
+    C.setFromMatrixPosition(camera.matrixWorld);
+    INV.copy(camera.matrixWorld).invert();
+    const e = INV.elements, up = Math.tan(camera.fov * Math.PI / 360), side = up * camera.aspect;
+    const upLen = Math.sqrt(1 + up * up), sideLen = Math.sqrt(1 + side * side), scale = dots / (2 * up);
+    const home = Math.abs(C.x) < 2 && Math.abs(C.z) < 2;   // seen from the tower, not by the kill cam
+    let count = 0;
+    for (let i = 0; i < c.n; i++) {
+      if (c.gone[i]) continue;
+      const q = this.spot(c, i, t, F), size = c.scale[i], live = c.live[i] === 1, off = c.off[i], age = live ? 0 : t - c.died[i];
+      const X = q.x, Y = q.y + 0.9 * size, Z = q.z, R = (live || !(off & 3) ? 1.6 : 12) * size;   // heads and arms can fly far
+      const depth = -(e[2] * X + e[6] * Y + e[10] * Z + e[14]);
+      if (depth < -R) continue;
+      if (Math.abs(e[0] * X + e[4] * Y + e[8] * Z + e[12]) > depth * side + R * sideLen) continue;
+      if (Math.abs(e[1] * X + e[5] * Y + e[9] * Z + e[13]) > depth * up + R * upLen) continue;
+      count++;
+      const tall = scale / Math.max(0.1, depth), h = c.turn[i], st = c.state[i];   // dots per metre there
+      let v = FULL;
+      if (!live) { if (tall < DOTS_FRONT) v = FALLEN; }
+      else if (home && tall < DOTS_FULL && Math.sin(h) * (C.x - X) + Math.cos(h) * (C.z - Z) > 0.45 * Math.hypot(C.x - X, C.z - Z)) v = tall < DOTS_FRONT && st === ST.walk ? DISTANT : FRONT;
+      const b = B[K[c.type[i]]][c.look[i]][v], o = b.row(), d = b.data;
+      d[o] = X; d[o + 1] = q.y; d[o + 2] = Z; d[o + 3] = h;
+      d[o + 4] = size; d[o + 5] = q.phase;
+      d[o + 6] = (!live ? 3 : st) + (this.helmets[c.type[i]] && !c.helmet[i] ? 8 : 0);
+      d[o + 7] = live ? c.react[i] : age;
+      if (!live) { d[o + 8] = c.fx[i]; d[o + 9] = c.fz[i]; d[o + 10] = c.seed[i]; d[o + 11] = off; } else d[o + 11] = 0;
+      if (live || (age < SINK && !(off & 8))) {
+        const sh = S[tall < DOTS_FRONT ? 1 : 0], k = sh.row(), w = sh.data;
+        w[k] = X; w[k + 1] = q.y; w[k + 2] = Z; w[k + 4] = 0.45 * b.W * size;
       }
     }
-    for (const type in this.batches) for (const b of this.batches[type]) b.send();
-    S.send();
+    let tri = 0;
+    for (const type of K) for (const look of B[type]) for (const b of look) { b.send(); tri += b.n * b.index.count / 3; }
+    for (const b of S) { b.send(); tri += b.n * b.index.count / 3; }
+    this.drawn.zombies = count; this.drawn.triangles = tri;
   }
 
   // seconds a fallen infected stays: until the body has sunk and its flying parts are gone
-  gone(z) { return z.off & 8 ? 6 : Math.max(z.off & 3 ? 6 : 0, SINK + z.scale / 0.35); }
+  stays(off, scale) { return off & 8 ? 6 : Math.max(off & 3 ? 6 : 0, SINK + scale / 0.35); }
 
   // A full model standing exactly as this infected is drawn. Shared per outfit unless `own` is set.
   model(z, t, own = false) {
@@ -192,7 +274,7 @@ export class Herd {
     if (!m) { m = buildLook(z.type, z.look); if (!own) this.models.set(key, m); }
     const q = this.now(z, t);
     m.root.position.set(q.x, q.y, q.z);
-    m.root.rotation.y = z.root.rotation.y;
+    m.root.rotation.y = z.c.turn[z.slot];
     m.root.scale.setScalar(z.scale);
     z.strike(m, q.phase);
     m.root.updateMatrixWorld(true);
@@ -200,17 +282,17 @@ export class Herd {
   }
 
   // What a ray hits, in the form Raycaster gives: only infected close to its path are checked, on the full model.
-  cast(ray, list, t, parts = m => m.hit) {
-    const hits = [], o = ray.ray.origin, dir = ray.ray.direction;
-    for (const z of list) {
-      if (z.m || !z.alive) continue;
+  cast(ray, c, t, parts = m => m.hit) {
+    const hits = [], o = ray.ray.origin, d = ray.ray.direction, far = ray.far;
+    for (let i = 0; i < c.n; i++) {
+      if (!c.live[i]) continue;
       // well clear of the ray? (it can have moved a little since its last thought)
-      const x = z.pos.x - o.x, y = z.pos.y + 0.9 * z.scale - o.y, w = z.pos.z - o.z, along = x * dir.x + y * dir.y + w * dir.z, clear = 1.45 * z.scale + 3;
-      if (x * x + y * y + w * w - along * along > clear * clear) continue;
-      const q = this.now(z, t);
-      SPHERE.center.set(q.x, q.y + 0.9 * z.scale, q.z); SPHERE.radius = 1.45 * z.scale;
-      const d = ray.ray.origin.distanceTo(SPHERE.center);
-      if (d - SPHERE.radius > ray.far || !ray.ray.intersectsSphere(SPHERE)) continue;
+      const size = c.scale[i], x = c.x[i] - o.x, y = c.y[i] + 0.9 * size - o.y, w = c.z[i] - o.z, along = x * d.x + y * d.y + w * d.z, clear = 1.45 * size + 3;
+      if (x * x + y * y + w * w - along * along > clear * clear || along - clear > far) continue;
+      const q = this.spot(c, i, t, V);
+      SPHERE.center.set(q.x, q.y + 0.9 * size, q.z); SPHERE.radius = 1.45 * size;
+      if (o.distanceTo(SPHERE.center) - SPHERE.radius > far || !ray.ray.intersectsSphere(SPHERE)) continue;
+      const z = c.who[i];
       for (const h of ray.intersectObjects(parts(this.model(z, t)), false)) {
         const part = h.object.userData.part;
         if (part === 'helmet' && !z.helmet) continue;

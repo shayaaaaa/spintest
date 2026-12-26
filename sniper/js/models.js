@@ -55,10 +55,11 @@ const GLOWMAT = new THREE.MeshBasicMaterial({ vertexColors: true });
 const _col = new THREE.Color();
 
 class Parts {
-  constructor() { this.pos = []; this.nor = []; this.col = []; }
+  constructor() { this.pos = []; this.nor = []; this.col = []; this.blocks = []; }
   box(w, h, d, x, y, z, color, tpl = BOX_NI) {
     const p = tpl.attributes.position.array, n = tpl.attributes.normal.array;
     _col.setHex(color);
+    this.blocks.push({ at: this.pos.length / 3, box: tpl === BOX_NI, w, h, d, x, y, z });
     for (let i = 0; i < p.length; i += 3) {
       this.pos.push(p[i] * w + x, p[i + 1] * h + y, p[i + 2] * d + z);
       this.nor.push(n[i], n[i + 1], n[i + 2]);
@@ -72,7 +73,7 @@ class Parts {
     g.setAttribute('normal', new THREE.Float32BufferAttribute(this.nor, 3));
     g.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 3));
     g.computeBoundingSphere();
-    g.userData.own = true;
+    g.userData.own = true; g.userData.blocks = this.blocks;
     return new THREE.Mesh(g, mat);
   }
 }
