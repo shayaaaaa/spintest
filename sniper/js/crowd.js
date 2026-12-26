@@ -15,9 +15,13 @@ const CELL = 1.6, BIG = 1.6, W = 80, H = 100, X0 = 40, Z0 = 90;
 // An infected looks at no more than this many others per row of three squares. About 18 fit there side by side, so only
 // an absurd pile standing inside itself has more, and there the ones looked at change with every step.
 const ROOM = 300;
+// Bodies: up to this many lie as long as they always did. Of more, the oldest shrink away within LEAVE seconds, but
+// never before SETTLE seconds, when they have hit the ground. From HEAPS on they lie many deep, mostly out of sight, and
+// both times get shorter.
+const BODIES = 5000, SETTLE = 0.6, LEAVE = 0.35, HEAPS = 30000;
 
 const NUMBERS = ['x', 'y', 'z', 'turn', 'heading', 'phase', 'speed', 'tx', 'tz', 'scale', 'react', 'seen', 'ex', 'ez',
-  'pace', 'groan', 'attack', 'died', 'fx', 'fz', 'seed'];
+  'pace', 'groan', 'attack', 'died', 'leave', 'fx', 'fz', 'seed'];
 const FLAGS = ['state', 'wait', 'type', 'look', 'off', 'live', 'helmet', 'gone'];
 
 const rand = (a, b) => a + Math.random() * (b - a);
@@ -40,6 +44,8 @@ export class Crowd {
     this.at = new Int32Array(0);                                         // and where in `list` each row is
     this.sorted = false; this.stamp = 0;
     this.world = null; this.near = null;       // obstacles close to each square
+    this.tally = new Int32Array(64);           // how many bodies are lying, by how long ago they fell
+    this.cut = null; this.hurry = 1;           // which bodies have to go, and how fast
     this.grow(256);
   }
 
@@ -50,7 +56,7 @@ export class Crowd {
     this.cap = cap;
   }
 
-  clear() { this.n = this.alive = this.goneN = 0; this.who.length = 0; this.sorted = false; }
+  clear() { this.n = this.alive = this.goneN = 0; this.who.length = 0; this.sorted = false; this.cut = null; this.hurry = 1; }
 
   add(zombie) {
     if (this.n >= this.cap) this.grow(this.cap * 2);
@@ -151,16 +157,19 @@ export class Crowd {
   step(g, t) {
     if (this.world !== g.world) this.mapObstacles(g.world);
     this.sort();
-    const { x, y, z, turn, heading, phase, speed, tx, tz, scale, react, seen, ex, ez, pace, groan, attack, died, off,
+    const { x, y, z, turn, heading, phase, speed, tx, tz, scale, react, seen, ex, ez, pace, groan, attack, died, leave, off,
       state, wait, live, gone, from, list, lx, lz, ls, at, seenBy, who, near } = this;
     const n = this.n, wallZ = WALL_Z - 0.6;
-    let lastDt = -1, k4 = 0, k5 = 0;
+    const { tally, cut } = this, settle = SETTLE * this.hurry, leaving = this.leaving;
+    let lastDt = -1, k4 = 0, k5 = 0, lying = 0;
     for (let i = 0; i < n; i++) {
       if (gone[i]) continue;
       if (!live[i]) {
         const age = t - died[i];
-        if (state[i] === ST.dying && age > 0.6) { state[i] = ST.dead; g.crowdStain(x[i], z[i], scale[i], off[i]); }
-        if (age > g.herd.stays(off[i], scale[i])) { who[i].removeMe = true; this.drop(i); g.crowdGone = true; }
+        if (cut && !leave[i] && age > settle && (died[i] < cut.all || (died[i] < cut.some && Math.random() < cut.share))) leave[i] = t;
+        if (state[i] === ST.dying && (age > 0.6 || leave[i])) { state[i] = ST.dead; g.crowdStain(x[i], z[i], scale[i], off[i]); }
+        if (age > g.herd.stays(off[i], scale[i]) || (leave[i] && t - leave[i] > leaving)) { who[i].removeMe = true; this.drop(i); g.crowdGone = true; }
+        else if (!leave[i]) { lying++; tally[Math.min(63, Math.floor(age * 8))]++; }
         continue;
       }
       if (--wait[i] > 0) continue;
@@ -240,6 +249,23 @@ export class Crowd {
       wait[i] = x[i] * x[i] + z[i] * z[i] > FAR * FAR ? 4 : 2;
     }
     this.sorted = false;
+    this.clearBodies(t, lying);
+  }
+
+  // seconds a body that has to go takes to shrink away
+  get leaving() { return LEAVE * this.hurry; }
+
+  // Too many bodies on the field? Then the ones that fell first go, until BODIES are left. Finds the moment they fell
+  // before; the next step sends them off.
+  clearBodies(t, lying) {
+    const { tally } = this;
+    this.cut = null; this.hurry = Math.max(0.15, Math.min(1, HEAPS / Math.max(1, lying)));
+    let extra = lying - BODIES;
+    for (let k = 63; k >= 0 && extra > 0; k--) {
+      if (tally[k] >= extra) this.cut = { all: k < 63 ? t - (k + 1) / 8 : -Infinity, some: t - k / 8, share: extra / tally[k] };
+      extra -= tally[k];
+    }
+    tally.fill(0);
   }
 }
 
