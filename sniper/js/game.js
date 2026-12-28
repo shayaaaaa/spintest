@@ -104,6 +104,9 @@ class Zombie {
     if (this.m) g.actors.add(this.root);
   }
 
+  // Another one like this, for a squad that splits up.
+  twin() { return Object.assign(Object.create(Object.getPrototypeOf(this)), this); }
+
   // Leave the crowd: a full model takes over, standing exactly where and how this infected was drawn.
   takeModel() {
     const g = this.g, m = g.herd.model(this, g.wt, true);
@@ -142,6 +145,7 @@ class Zombie {
 
   hit(part, base, point, dir, pre) {
     const r = pre || this.computeDamage(part, base);
+    if (point && this.slot >= 0 && this.c.w[this.slot] > 1) this.c.part(this.g, this.slot, this.c.w[this.slot] - 1);   // a bullet finds one of a squad, the rest fight on
     if (r.helmet) this.knockHelmet(dir);
     this.hp -= r.dmg;
     this.react = this.def.boss ? 0.25 : this.def.wide ? 0.55 : 1;
@@ -167,6 +171,7 @@ class Zombie {
 
   die(dir, r, base) {
     const g = this.g, d = this.def;
+    this.fell = this.slot >= 0 ? this.c.w[this.slot] : 1;   // a whole squad, in a blast
     if (!this.m) {
       if (g.fullDeaths >= FULL_DEATHS) { this.dieInCrowd(dir, r, base); return; }
       this.takeModel();
@@ -197,7 +202,7 @@ class Zombie {
       const p = this.pos.clone();
       this.root.visible = false;
       this.removeMe = true;
-      g.later(0.08, () => g.explodeAt(p, 6, 340, { fromBloater: true }));
+      g.bloaterBlast(p, this.fell);
     }
     g.onZombieDown(this);
   }
@@ -212,7 +217,7 @@ class Zombie {
     const gib = d.explode || (!d.boss && base >= this.maxHp * 1.15 && base >= 200);
     this.off = (gib ? 3 : r.headshot ? 1 : 0) + (dir.x * Math.sin(h) + dir.z * Math.cos(h) < 0 ? 0 : 4) + (d.explode ? 8 : 0);
     if (gib) g.crowdBlood(V1.set(q.x, q.y + 0.89 * this.scale, q.z), dir);
-    if (d.explode) { const p = this.pos.clone(); g.later(0.08, () => g.explodeAt(p, 6, 340, { fromBloater: true })); }
+    if (d.explode) g.bloaterBlast(this.pos.clone(), this.fell);
     g.onZombieDown(this);
   }
 
@@ -621,7 +626,7 @@ export class Game {
     this.crowd = new Crowd(); this.models = [];   // Survival: the crowd's lists, and the fallen with a full model
     this.queue = []; this.streams = []; this.timers = [];
     this.wt = 0;              // time in the world: stops in pauses and the kill cam, slows in Focus
-    this.herd = null; this.herdOn = false; this.fullDeaths = 0; this.stains = 0; this.bloodDrops = 0; this.bloodPuffs = 0;
+    this.herd = null; this.herdOn = false; this.blasts = []; this.fullDeaths = 0; this.stains = 0; this.bloodDrops = 0; this.bloodPuffs = 0;
     this.focusT = 0;
     this.kc = null;
     this.lastKillcam = -99;
@@ -711,7 +716,7 @@ export class Game {
     for (const z of this.zombies) if (z.m) { this.actors.remove(z.root); disposeOwned(z.root); }
     for (const s of this.survivors) { this.actors.remove(s.root); disposeOwned(s.root); }
     this.zombies = []; this.survivors = []; this.models = [];
-    this.grid.clear(); this.crowd.clear();
+    this.grid.clear(); this.crowd.clear(); this.blasts = [];
     this.fx.clear();
     this.timers = [];
     for (const k of this.rockets) this.scene.remove(k.mesh);
@@ -1070,7 +1075,7 @@ export class Game {
       // in Horde mode the bloater's blast is softened for the player's own horde
       const f = this.mode === 'horde' && o.fromBloater ? 0.6 : 1;
       const out = z.hit('body', o.rocket || o.mortar ? dmg : 0, null, dir, { dmg: dmg * f * (1 - d / radius * 0.6), headshot: false });
-      if (out.killed) { kills++; this.onKill(z, false, true, kills > 3); }
+      if (out.killed) { kills += z.fell; this.onKill(z, false, true, kills > 3); }
     }
     if (!o.mortar) for (const s of this.survivors) if (s.alive && s.state !== 'climb' && Math.hypot(s.pos.x - p.x, s.pos.z - p.z) < radius * 0.7) s.kill();
     if (o.fromBloater && p.z > WALL_Z - 5) this.damageWall(120, { pos: p, def: {} });
@@ -1092,6 +1097,32 @@ export class Game {
     }
   }
 
+  // A bloater goes off a moment after it falls. In a packed crowd they take each other along by the thousand, so there all
+  // the blasts of a frame are worked out together.
+  bloaterBlast(p, n) {
+    if (this.herdOn && this.crowd.packed || n > 1) this.blasts.push({ x: p.x, z: p.z, n, at: this.wt + 0.08 });
+    else this.later(0.08, () => this.explodeAt(p, 6, 340, { fromBloater: true }));
+  }
+  manyBlasts() {
+    const due = this.blasts.filter(b => b.at <= this.wt);
+    if (!due.length) return;
+    this.blasts = this.blasts.filter(b => b.at > this.wt);
+    this.bloodPuffs = 130;
+    let atWall = 0, kills = 0, near = 0;
+    for (const b of due) { if (b.z > WALL_Z - 5) atWall += b.n; near = Math.max(near, 1.2 - Math.hypot(b.x, b.z) / 120); }
+    for (const b of shuffle(due.slice()).slice(0, 12)) {   // more would not be seen
+      this.fx.explosion(new THREE.Vector3(b.x, 0, b.z), 1);
+      this.shake += Math.hypot(b.x, b.z) < 30 ? 1.4 : 0.5;
+    }
+    if (this.time - (this.lastBoom ?? -1) > 0.04) { this.lastBoom = this.time; this.audio.explosion(clamp(near, 0.3, 1)); }
+    this.crowd.reached(due, 6, (i, force, x, z) => {
+      const it = this.crowd.who[i], dir = new THREE.Vector3(x, 0.5, z).normalize();
+      if (it.hit('body', 0, null, dir, { dmg: 340 * force, headshot: false }).killed) { kills += it.fell; this.onKill(it, false, true, kills > 3); }
+    });
+    if (atWall) this.damageWall(120 * atWall, { pos: due[0], def: {} });
+    if (kills >= 2) this.ui.feed(`CHAIN REACTION ×${kills}`, 'gold');
+  }
+
   onZombieDown(z) {
     this.rebuildHittables();
     if (z === this.boss) { this.bossDead = true; }
@@ -1104,7 +1135,8 @@ export class Game {
     const d = z.def;
     let cash = d.cash;
     if (headshot) cash = Math.round(cash * 1.5);
-    this.stats.kills++;
+    cash *= z.fell;
+    this.stats.kills += z.fell;
     this.stats.earned += cash;
     if (headshot) {
       this.stats.heads++;
@@ -1114,7 +1146,7 @@ export class Game {
     } else if (!explosive) {
       this.streak = 0;
     }
-    if (d.boss || (!quiet && this.feedRoom >= 1 && this.feedRoom--)) this.ui.feed(`${(d.boss ? z.name : d.name).toUpperCase()}${headshot ? '  HEADSHOT' : explosive ? '  BLAST' : ''}  +$${cash}`, headshot ? 'head' : '');
+    if (d.boss || (!quiet && this.feedRoom >= 1 && this.feedRoom--)) this.ui.feed(`${(d.boss ? z.name : d.name).toUpperCase()}${z.fell > 1 ? ` ×${z.fell}` : ''}${headshot ? '  HEADSHOT' : explosive ? '  BLAST' : ''}  +$${cash}`, headshot ? 'head' : '');
     if (d.boss) { this.ui.banner(`${z.name.toUpperCase()} DOWN`, `+$${cash}`); this.shake += 1; }
   }
 
@@ -1627,6 +1659,7 @@ export class Game {
     let removed = this.crowdGone = false;
     if (this.herdOn) {
       this.crowd.step(this, wt);
+      if (this.blasts.length) this.manyBlasts();
       for (const z of this.models) z.update(wdt);
     } else {
       this.grid.build(this.zombies);

@@ -233,7 +233,7 @@ export class Herd {
     const e = INV.elements, up = Math.tan(camera.fov * Math.PI / 360), side = up * camera.aspect;
     const upLen = Math.sqrt(1 + up * up), sideLen = Math.sqrt(1 + side * side), scale = dots / (2 * up);
     const home = Math.abs(C.x) < 2 && Math.abs(C.z) < 2;   // seen from the tower, not by the kill cam
-    const leaving = c.leaving;
+    const leaving = c.leaving, crowded = c.packed;   // no shadows under a heap: nobody sees the ground there
     let count = 0;
     for (let i = 0; i < c.n; i++) {
       if (c.gone[i]) continue;
@@ -255,7 +255,7 @@ export class Herd {
       d[o + 6] = (!live ? 3 : st) + (this.helmets[c.type[i]] && !c.helmet[i] ? 8 : 0);
       d[o + 7] = live ? c.react[i] : age;
       if (!live) { d[o + 8] = c.fx[i]; d[o + 9] = c.fz[i]; d[o + 10] = c.seed[i]; d[o + 11] = off; } else d[o + 11] = 0;
-      if (live || (left === 1 && age < SINK && !(off & 8))) {
+      if (live ? !crowded || !c.crowded(c.x[i], c.z[i]) : left === 1 && age < SINK && !(off & 8)) {
         const sh = S[tall < DOTS_FRONT ? 1 : 0], k = sh.row(), w = sh.data;
         w[k] = X; w[k + 1] = q.y; w[k + 2] = Z; w[k + 4] = 0.45 * b.W * size;
       }

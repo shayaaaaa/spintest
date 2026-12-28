@@ -51,6 +51,8 @@ Progress (cash, DNA, weapons, upgrades, stars) is saved on the device as you pla
 - `index.html`: layout, styles and HUD
 - `js/game.js`: gameplay, enemies, survivors, shooting and kill cam
 - `js/crowd.js`: the Survival crowd as plain lists of numbers; walking and spacing run straight over them. Above 5,000 bodies the oldest are cleared early
+  Above 20,000 living, infected buried deep in a heap share one row (a squad) that counts for all of them, so millions fit; below that nothing changes
+- `js/press.js`: the crowd's neighbour check, compiled from `wasm/press.c` with `sh wasm/build.sh`. Where WebAssembly is not allowed, `crowd.js` does the same in plain code
 - `js/herd.js`: draws the whole Survival crowd together: only what is in the picture, with simpler shapes for infected that are a few dozen dots tall
 - `js/rays.js`: lets bullets check the scenery quickly
 - `js/horde.js`: Horde mode (AI defenders, sending zombies, abilities, sieges)
