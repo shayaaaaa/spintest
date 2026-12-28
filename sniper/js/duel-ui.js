@@ -2,7 +2,7 @@
 import { MAPS } from './data.js';
 import { fmtTime } from './horde.js';
 import { SHOP, TRICKS, FLAG, PVP_VERSION, duelPrice, duelUnit, duelUnits } from './duel.js';
-import { Link, newCode, cleanCode, canLink, CODE_LEN } from './net.js';
+import { Link, canLink } from './net.js';
 import { save, persist } from './save.js';
 import { zicon, AICON, BRAIN, UNIT_NAME, num } from './icons.js';
 
@@ -10,27 +10,20 @@ const $ = id => document.getElementById(id);
 const OTHER = { sniper: 'horde', horde: 'sniper' }, SIDE = { sniper: 'Sniper', horde: 'Zombies' };
 const SCOPE = '<svg viewBox="0 0 24 24" fill="none" stroke="#f0b13a" stroke-width="1.7"><circle cx="12" cy="12" r="7.5"/><path d="M12 2v6M12 16v6M2 12h6M16 12h6"/></svg>';
 const WHY = {
-  offline: ['No connection', 'The pairing service could not be reached. Check that this phone is online, or use Same room.'],
-  nobody: ['No game found', 'Nobody is waiting under that code. Check the code and try again.'],
-  taken: ['That code is taken', 'Please create a new game.'],
-  wifi: ['No Wi-Fi', 'Same room needs both phones on the same Wi-Fi, or one on the other\'s hotspot. Turn it on and try again.'],
-  blocked: ['Could not connect', 'The two phones found each other but could not link up. Put both on the same Wi-Fi, or one on the other\'s hotspot, and try again.'],
+  wifi: ['No Wi-Fi', 'Both phones must be on the same Wi-Fi, or one on the other\'s hotspot. Turn it on and try again.'],
+  blocked: ['Could not connect', 'Put both phones on the same Wi-Fi and try again. Some public Wi-Fi keeps phones apart: then let one join the other\'s hotspot.'],
   left: ['Your friend left', 'The match is over.'],
   lost: ['Connection lost', 'The other phone could not be reached any more.'],
   version: ['Different versions', 'The two phones have different versions of the game. Open it once online on both, close it fully, and open it again.'],
-  camera: ['No camera', 'This needs the camera to read your friend\'s code. Allow the camera for this page, or play Online.'],
+  camera: ['No camera', 'This needs the camera to read your friend\'s code. Allow the camera for this page and try again.'],
   old: ['Not supported', 'This browser cannot connect to another phone.'],
 };
 const QUIET = 3.5, GONE = 30, GONE_PAUSED = 120;   // seconds without a word: freeze the match, then give up
 
 export const DuelUI = {
   bindDuel() {
-    this.pvpWay = 'online';
-    $('pvpSeg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; this.audio.ui(); this.pvpWay = b.dataset.v; this.pvpStep('start'); });
     $('pvpBack').addEventListener('click', () => { this.audio.ui(); if (this.pvpAt === 'start') this.show('menu'); else { this.pvpLeave(); this.pvpStep('start'); } });
     $('pvpBody').addEventListener('click', e => { const b = e.target.closest('[data-pvp]'); if (b && !b.disabled) { this.audio.ui(); this.pvpDo(b.dataset.pvp, b.dataset.v); } });
-    $('pvpBody').addEventListener('input', e => { if (e.target.id === 'codeIn') { const v = cleanCode(e.target.value); if (e.target.value !== v) e.target.value = v; $('codeGo').disabled = v.length !== CODE_LEN; } });
-    $('pvpBody').addEventListener('submit', e => { e.preventDefault(); this.pvpDo('knock'); });
     for (const id of ['btnShop', 'hShop']) $(id).addEventListener('pointerdown', e => { e.preventDefault(); this.shopOpen($('shopBox').hidden); });
     $('shopClose').addEventListener('pointerdown', e => { e.preventDefault(); this.shopOpen(false); });
     $('shopBox').addEventListener('pointerdown', e => { if (e.target.id === 'shopBox') this.shopOpen(false); });
@@ -41,27 +34,22 @@ export const DuelUI = {
       if (this.g.duelBuy(b.dataset.buy)) { this.audio.buy(); b.classList.remove('got'); void b.offsetWidth; b.classList.add('got'); } else this.audio.dry();
     });
     $('waitLeave').addEventListener('click', () => { this.audio.ui(); this.pvpQuit(); });
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) this.net?.link.wake(true); });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) this.net?.link.wake(); });
   },
 
   // ---------------------------------------------------------- finding each other
   pvpDo(what, v) {
-    const local = this.pvpWay === 'room', N = this.net;
+    const N = this.net;
     if (what === 'create') {
       if (!canLink()) { this.pvpFail('old'); return; }
-      const link = this.pvpLink(true);
-      this.net.seat = 'sniper';
-      if (local) link.offerCode().then(t => { this.net.code = t; this.pvpStep('show'); }).catch(e => this.pvpFail(e.message === 'wifi' ? 'wifi' : 'blocked'));
-      else { const code = this.net.code = newCode(); link.host(code, () => { if (this.pvpAt === 'busy') this.pvpStep('code'); }); }
-      this.pvpStep('busy');
+      const link = this.pvpLink(true), net = this.net;
+      net.seat = 'sniper';
+      this.pvpStep('busy'); $('busyText').textContent = 'Allow the camera: it reads your friend\'s code.';
+      // The camera is needed for step 2 anyway; see camOn for why it goes on first. Without it, the friend's address has to do.
+      this.camOn().catch(() => {}).then(() => this.net === net && link.offerCode()).then(t => { if (t && this.net === net) { net.code = t; this.pvpStep('show'); } })
+        .catch(e => { if (this.net === net) this.pvpFail(e.message === 'wifi' ? 'wifi' : 'blocked'); });
     } else if (what === 'join') {
-      if (!canLink()) this.pvpFail('old'); else if (local) { this.pvpLink(false); this.pvpStep('scan'); } else this.pvpStep('enter');
-    } else if (what === 'knock') {
-      const code = cleanCode($('codeIn').value);
-      if (code.length !== CODE_LEN) return;
-      document.activeElement?.blur();
-      this.pvpLink(false).join(code, () => { if (this.pvpAt === 'busy') $('busyText').textContent = 'No game with this code yet. Still looking…'; });
-      this.pvpStep('busy');
+      if (!canLink()) this.pvpFail('old'); else { this.pvpLink(false); this.pvpStep('scan'); }
     } else if (what === 'scan') this.pvpStep('scan');
     else if (what === 'start') { this.pvpLeave(); this.pvpStep('start'); }
     else if (what === 'swap') { if (N.host) { N.seat = OTHER[N.seat]; this.pvpRoom(); } else N.link.send({ swap: 1 }); }
@@ -73,7 +61,7 @@ export const DuelUI = {
     const net = this.net = { host, seat: null, map: 0, met: false, again: {}, times: {} };
     const mine = fn => (...a) => { if (this.net === net) fn(...a); };
     net.link = new Link({
-      open: mine(() => { this.scanStop(); net.link.send({ hi: PVP_VERSION }); }),
+      open: mine(() => { this.camOff(); net.link.send({ hi: PVP_VERSION }); }),
       message: mine(m => this.pvpHear(m)),
       close: mine(why => this.pvpLost(why)),
     });
@@ -103,7 +91,7 @@ export const DuelUI = {
   // hang up, telling the friend
   pvpLeave() {
     const N = this.net;
-    this.net = null; this.scanStop();
+    this.net = null; this.camOff();
     if (!N) return;
     if (N.link.ready) { N.link.send({ bye: 1 }); setTimeout(() => N.link.close(), 250); } else N.link.close();
   },
@@ -115,7 +103,7 @@ export const DuelUI = {
       return;
     }
     const playing = !!g.duel;
-    this.net.link.close(); this.net = null; this.scanStop();
+    this.net.link.close(); this.net = null; this.camOff();
     if (playing) g.quitToMenu();
     this.pvpWhy = why; this.pvpHeld = playing && held > 1 ? held : 0;
     this.show('pvp'); this.pvpStep('fail');
@@ -125,24 +113,18 @@ export const DuelUI = {
   // ---------------------------------------------------------- lobby screens
   pvpStep(step) {
     this.pvpAt = step;
-    if (step !== 'scan') this.scanStop();
-    const N = this.net, body = $('pvpBody'), local = this.pvpWay === 'room';
-    $('pvpSeg').hidden = step !== 'start';
-    for (const b of $('pvpSeg').querySelectorAll('button')) b.classList.toggle('on', b.dataset.v === this.pvpWay);
+    const N = this.net, body = $('pvpBody');
+    clearInterval(this.scanT);
     const box = html => { body.innerHTML = `<div class="panel pbox">${html}</div>`; };
     if (step === 'start') {
       const P = save.pvp;
-      body.innerHTML = `<div class="ptwo"><button class="panel pbig" data-pvp="create"><b>Create a game</b><span>${local ? 'Show a code on this phone for your friend to scan' : 'Get a short code and tell it to your friend'}</span></button>
-        <button class="panel pbig" data-pvp="join"><b>Join a game</b><span>${local ? 'Scan the code on your friend\'s phone' : 'Type in your friend\'s code'}</span></button></div>
-        <p class="pnote">${local ? 'No internet needed: both phones on the same Wi-Fi, or one on the other\'s hotspot.' : 'Both phones need internet. A free public service introduces them; the match then runs between the two phones.'}</p>
+      body.innerHTML = `<div class="ptwo"><button class="panel pbig" data-pvp="create"><b>Create a game</b><span>This phone shows a code for your friend to scan</span></button>
+        <button class="panel pbig" data-pvp="join"><b>Join a game</b><span>Scan the code on your friend's phone</span></button></div>
+        <p class="pnote">Your phones connect <b>directly</b>: no internet and no server. Both must be on the same Wi-Fi, or one on the other's hotspot.</p>
         <p class="pnote">One is the <b>sniper</b>, one sends the <b>zombies</b>. Both start from zero and upgrade during the match. How long can the wall hold?${P.held ? ` Your best hold: <b>${fmtTime(P.held)}</b>.` : ''}${P.broke ? ` Your fastest break: <b>${fmtTime(P.broke)}</b>.` : ''}</p>`;
-    } else if (step === 'code') box(`<div class="lbl">Your game code</div><div class="pcode">${N.code}</div><p>On your friend's phone: <b>PvP</b>, <b>Join a game</b>, then this code.</p><p class="pwait">Waiting for your friend…</p>`);
-    else if (step === 'enter') {
-      box(`<div class="lbl">Your friend's code</div><form><input id="codeIn" maxlength="8" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" enterkeyhint="go" aria-label="Game code"><button class="btn primary" id="codeGo" data-pvp="knock" type="button" disabled>Connect</button></form>`);
-      $('codeIn').focus();
     } else if (step === 'busy') box(`<p class="pwait" id="busyText">Connecting…</p>`);
     else if (step === 'show') {
-      body.innerHTML = `<div class="panel pqr"><canvas id="qr"></canvas><div>${N.host ? `<div class="lbl">Step 1 of 2</div><p>Your friend taps <b>PvP</b>, <b>Same room</b>, <b>Join a game</b>, and scans this.</p><p>Then a code shows up on their phone:</p><button class="btn primary" data-pvp="scan">Scan their code</button>`
+      body.innerHTML = `<div class="panel pqr"><canvas id="qr"></canvas><div>${N.host ? `<div class="lbl">Step 1 of 2</div><p>Your friend taps <b>PvP</b>, <b>Join a game</b>, and scans this.</p><p>Then a code shows up on their phone:</p><button class="btn primary" data-pvp="scan">Scan their code</button>`
         : '<div class="lbl">Step 2 of 2</div><p>Now let your friend scan this. The game connects by itself.</p><p class="pwait">Waiting for your friend…</p>'}</div></div>`;
       import('./lib/qr.js').then(q => { if ($('qr')) q.drawQR($('qr'), N.code); });
     } else if (step === 'scan') {
@@ -160,21 +142,28 @@ export const DuelUI = {
     }
   },
 
+  // Asks for the camera once and keeps it on until the phones are linked: Safari only uses a phone's own address on the
+  // Wi-Fi or hotspot for a page that may use the camera.
+  async camOn() {
+    if (this.cam?.getTracks().some(t => t.readyState === 'live')) return;
+    const N = this.net, cam = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } } });
+    if (this.net !== N) { cam.getTracks().forEach(t => t.stop()); return; }   // gave up meanwhile
+    this.cam = cam;
+  },
   async scanStart() {
     const N = this.net, still = () => this.net === N && this.pvpAt === 'scan' && $('cam');
     let q;
     try {
       q = await import('./lib/qr.js');
-      const cam = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } } });
-      if (!still()) { cam.getTracks().forEach(t => t.stop()); return; }
-      this.cam = cam;
+      await this.camOn();
+      if (!still()) return;
     } catch (e) { if (still()) this.pvpFail('camera'); return; }
     const v = $('cam'), cv = document.createElement('canvas'), x = cv.getContext('2d', { willReadFrequently: true });
     v.srcObject = this.cam; v.play().catch(() => {});
     let busy = false;
     this.scanT = setInterval(async () => {
       if (busy || !v.videoWidth) return;
-      if (!still()) { this.scanStop(); return; }
+      if (!still()) return;
       const k = Math.min(1, 720 / Math.max(v.videoWidth, v.videoHeight));
       cv.width = Math.round(v.videoWidth * k); cv.height = Math.round(v.videoHeight * k);
       x.drawImage(v, 0, 0, cv.width, cv.height);
@@ -183,14 +172,13 @@ export const DuelUI = {
       busy = true;
       try {
         if (N.host) { if (await N.link.accept(text)) { this.pvpStep('busy'); return; } }
-        // the camera stays on until the answer is made: only then does Safari tell the phone's own address
         else { const code = await N.link.answerCode(text); if (code) { N.code = code; if (still()) this.pvpStep('show'); return; } }
         if ($('scanText')) $('scanText').textContent = N.host ? 'That is not the code from step 2. Scan the one on your friend\'s phone.' : 'That is not a game code. Your friend taps Create a game first.';
       } catch (e) { if (this.net === N) this.pvpFail(e.message === 'wifi' ? 'wifi' : 'blocked'); return; }
       busy = false;
     }, 130);
   },
-  scanStop() { clearInterval(this.scanT); if (this.cam) { this.cam.getTracks().forEach(t => t.stop()); this.cam = null; } },
+  camOff() { clearInterval(this.scanT); if (this.cam) { this.cam.getTracks().forEach(t => t.stop()); this.cam = null; } },
 
   // ---------------------------------------------------------- pausing, for both at once
   duelHold(on) {

@@ -45,9 +45,8 @@ Progress (cash, DNA, weapons, upgrades, stars) is saved on the device as you pla
   - Abilities: Fog (defenders aim slower and miss more), Roar (the horde runs faster), Burrow (your next zombies dig up at the wall).
   - Earn **DNA** from sieges and spend it in the **Lab** to unlock zombie types and abilities, mutate zombies up to 1,500 levels (health, wall damage, and speed up to +50%), upgrade abilities up to 1,200 levels and raise brain income over 1,500 levels, with ×10 and ×100 buttons. DNA is separate from the campaign's cash.
   - 12 sieges across the three maps, plus an endless siege where each rebuilt outpost is stronger. After the 5th outpost, walls grow another 10% each time and the defenders' guns gain 20 upgrade levels, so there is always an outpost that needs a stronger Lab. In the endless siege, **Rush** (button under the round, or N) skips 30 seconds of the current outpost's clock and pays those 30 seconds of brain income at once, plus 10% (at 10 brains/s: 330 brains); it stacks while more than 30 seconds remain.
-- **PvP** (Play a friend): one player is the sniper, the other sends the horde. There is no timer: the horde keeps getting tougher until the wall falls, and the score is how long it held. A match takes about 5 to 8 minutes; then swap sides and see who holds longer.
-  - *Online*: one player creates a game and gets a 5-letter code, the other types it in. The two phones find each other through the free public PeerJS pairing service; the match itself runs directly between them (or through that service's relay where a network does not allow it).
-  - *Same room*: no internet needed, only the same Wi-Fi or one phone on the other's hotspot. Each phone scans a QR code on the other's screen.
+- **PvP** (play a friend in the same place): one player is the sniper, the other sends the horde. There is no timer: the horde keeps getting tougher until the wall falls, and the score is how long it held. A match takes about 5 to 8 minutes; then swap sides and see who holds longer.
+  - The two phones connect directly, with no server and no internet: they only share a Wi-Fi network, or one phone joins the other's hotspot. One player creates a game and shows a QR code, the friend scans it and shows one back. (A web page cannot wait for incoming calls, which is why the phones swap codes first.)
   - Both start from zero, whatever they own in the other modes, and nothing from PvP changes the saved game except two best times. The cart button opens the shop without stopping the match: the **Armory** for the sniper (dollars from kills), the **Hive** for the horde (brains over time and from wall damage).
   - Supply crates land about once a minute: the sniper shoots them open for dollars, or a zombie reaches them for brains. Every third minute a blood moon doubles both sides' earnings for 30 seconds. The horde can send fog and fakes (they fall at one hit and never hurt the wall); the sniper's flare clears the fog and marks the fakes white.
   - The sniper's phone runs the fight, so aiming never waits for the connection. Both phones need the same version of the game.
@@ -65,7 +64,7 @@ Progress (cash, DNA, weapons, upgrades, stars) is saved on the device as you pla
 - `js/horde.js`: Horde mode (AI defenders, sending zombies, abilities, sieges)
 - `js/duel.js`: PvP rules, prices and balance, and what the two phones tell each other. Raise `PVP_VERSION` when the messages or the rules change
 - `js/duel-ui.js`: PvP lobby, shop, HUD and result
-- `js/net.js`: the link between two phones (WebRTC), by room code or QR code
+- `js/net.js`: the direct link between two phones (WebRTC), set up with QR codes
 - `js/lib/qr.js`: draws and reads QR codes (see `js/lib/README.md`)
 - `js/icons.js`: small pictures shared by the menus
 - `js/world.js`: procedural maps

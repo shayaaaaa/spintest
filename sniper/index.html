@@ -257,9 +257,6 @@ body.duel #restartBtn { display: none; }
 .pnote { margin: 0; max-width: 62ch; text-align: center; font-size: 15px; color: var(--muted); } .pnote b { color: var(--bone); }
 .pbox { width: min(480px, 100%); display: grid; gap: 10px; justify-items: center; text-align: center; padding: 16px; }
 .pbox p, .pqr p { margin: 0; font-size: 16px; } .pbox h2 { margin: 0; font-family: var(--display); font-weight: 400; font-size: 26px; }
-.pcode { font-family: var(--mono); font-size: 52px; line-height: 1; letter-spacing: .16em; margin-right: -.16em; color: var(--brass); }
-.pbox form { display: flex; gap: 10px; }
-#codeIn { width: 200px; height: 52px; text-align: center; font-family: var(--mono); font-size: 30px; letter-spacing: .12em; text-transform: uppercase; border-radius: 8px; border: 1.5px solid var(--line); background: rgba(0, 0, 0, .45); color: var(--brass); -webkit-user-select: text; user-select: text; }
 .pwait { color: var(--muted); animation: pwait 1.6s ease-in-out infinite; } @keyframes pwait { 50% { opacity: .45; } }
 .pqr { display: grid; grid-template-columns: auto minmax(0, 300px); gap: 18px; align-items: center; }
 .pqr > div { display: grid; gap: 10px; justify-items: start; }
@@ -460,7 +457,7 @@ input[type=range] { width: 180px; accent-color: var(--brass); touch-action: pan-
   body.duel .tc { right: calc(116px + var(--sar)); }
   body.duel #brains small, body.duel #hWallBar em { display: none; }
   .pqr { grid-template-columns: 1fr; justify-items: center; } #qr { width: min(78vw, 300px); height: auto; } #cam { width: 78vw; }
-  .pbox form { flex-wrap: wrap; justify-content: center; } .psides { gap: 8px; } .psides .btn { padding: 0 10px; letter-spacing: .06em; } .pside { width: 112px; }
+  .psides { gap: 8px; } .psides .btn { padding: 0 10px; letter-spacing: .06em; } .pside { width: 112px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .pwait { animation: none; }
@@ -622,8 +619,7 @@ input[type=range] { width: 180px; accent-color: var(--brass); touch-action: pan-
 
   <!-- PvP: finding a friend -->
   <section class="screen dim" id="pvp" hidden>
-    <div class="topbar"><button class="back" id="pvpBack"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M15 5l-7 7 7 7"/></svg>BACK</button><h1>PvP</h1>
-      <div class="seg" id="pvpSeg"><button data-v="online" class="on">Online</button><button data-v="room">Same room</button></div></div>
+    <div class="topbar"><button class="back" id="pvpBack"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M15 5l-7 7 7 7"/></svg>BACK</button><h1>PvP</h1></div>
     <div id="pvpBody"></div>
   </section>
 
