@@ -224,6 +224,51 @@ body.scoped #cross { display: none; }
 .up .li svg.z { width: 38px; height: 38px; flex: none; }
 .lv .nn { font-size: 12px; font-weight: 800; letter-spacing: .06em; color: var(--muted); }
 
+/* ---------- PvP ---------- */
+.shopbtn { display: none !important; position: relative; }
+body.duel .shopbtn { display: grid !important; }
+.shopbtn.dot { border-color: var(--brass); color: var(--brass); }
+.shopbtn.dot::after { content: ""; position: absolute; right: 0; top: 0; width: 13px; height: 13px; border-radius: 50%; background: var(--brass); border: 2px solid var(--ink); }
+.item[data-item="flare"] { display: none; }
+body.duel .item { display: none; }
+body.duel .item[data-item="flare"]:not(.empty), body.duel .item[data-item="strike"]:not(.empty) { display: grid; }
+body.duel #restartBtn { display: none; }
+.pop { position: absolute; inset: 0; display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; padding: calc(8px + var(--sat)) calc(12px + var(--sar)) calc(8px + var(--sab)) calc(12px + var(--sal)); z-index: 5; }
+.shop { width: min(690px, 100%); max-height: 100%; overflow: auto; background: rgba(18, 22, 16, .93); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px 12px; touch-action: pan-y; }
+.shop header { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
+.shop h2 { margin: 0; flex: 1; font-family: var(--display); font-weight: 400; font-size: 24px; line-height: 1; }
+#shopPurse { display: flex; align-items: center; gap: 5px; font-size: 22px; font-weight: 800; color: var(--brass); font-variant-numeric: tabular-nums; }
+#shopPurse svg { width: 24px; height: 24px; }
+#shopClose { width: 44px; height: 44px; font-size: 20px; }
+#shopItems { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 7px; }
+.sitem { display: grid; gap: 1px; justify-items: start; align-content: start; text-align: left; padding: 7px 9px; min-height: 72px; border-radius: 8px; background: rgba(0, 0, 0, .35); border: 1.5px solid rgba(255, 255, 255, .12); color: var(--muted); touch-action: manipulation; }
+.sitem b { font-size: 15px; font-weight: 800; color: inherit; } .sitem b i { font-style: normal; font-size: 12px; padding: 0 5px; border-radius: 8px; background: rgba(255, 255, 255, .14); }
+.sitem span { font-size: 12.5px; line-height: 1.15; }
+.sitem em { font-style: normal; font-weight: 800; font-size: 16px; margin-top: auto; font-variant-numeric: tabular-nums; }
+.sitem.can { border-color: var(--brass); color: var(--bone); background: rgba(240, 177, 58, .14); } .sitem.can em { color: var(--brass); }
+.sitem.got { animation: got .35s; }
+@keyframes got { 0% { background: rgba(123, 214, 106, .7); } }
+#duelWait .card { text-align: center; }
+#pvp { overflow: auto; }
+#pvpBody { flex: 1; display: grid; align-content: center; justify-items: center; gap: 10px; padding: 8px 0; }
+.ptwo { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; width: min(640px, 100%); }
+.pbig { display: grid; gap: 5px; align-content: center; justify-items: center; min-height: 116px; text-align: center; color: var(--bone); }
+.pbig b { font-family: var(--display); font-weight: 400; font-size: 26px; color: var(--brass); } .pbig span { font-size: 15px; color: var(--muted); }
+.pnote { margin: 0; max-width: 62ch; text-align: center; font-size: 15px; color: var(--muted); } .pnote b { color: var(--bone); }
+.pbox { width: min(480px, 100%); display: grid; gap: 10px; justify-items: center; text-align: center; padding: 16px; }
+.pbox p, .pqr p { margin: 0; font-size: 16px; } .pbox h2 { margin: 0; font-family: var(--display); font-weight: 400; font-size: 26px; }
+.pcode { font-family: var(--mono); font-size: 52px; line-height: 1; letter-spacing: .16em; margin-right: -.16em; color: var(--brass); }
+.pbox form { display: flex; gap: 10px; }
+#codeIn { width: 200px; height: 52px; text-align: center; font-family: var(--mono); font-size: 30px; letter-spacing: .12em; text-transform: uppercase; border-radius: 8px; border: 1.5px solid var(--line); background: rgba(0, 0, 0, .45); color: var(--brass); -webkit-user-select: text; user-select: text; }
+.pwait { color: var(--muted); animation: pwait 1.6s ease-in-out infinite; } @keyframes pwait { 50% { opacity: .45; } }
+.pqr { display: grid; grid-template-columns: auto minmax(0, 300px); gap: 18px; align-items: center; }
+.pqr > div { display: grid; gap: 10px; justify-items: start; }
+#qr, #cam { display: block; height: min(64vh, 300px); border-radius: 8px; background: #000; } #qr { width: min(64vh, 300px); } #cam { width: min(85vh, 46vw); object-fit: cover; }
+.psides { display: flex; align-items: center; gap: 12px; }
+.pside { width: 170px; display: grid; gap: 2px; justify-items: center; opacity: .75; } .pside svg { width: 46px; height: 46px; } .pside b { font-size: 20px; } .pside span { font-size: 14px; color: var(--muted); }
+.pside.me { opacity: 1; border-color: var(--brass); } .pside.me span { color: var(--brass); }
+.pmaps { margin: 0; justify-content: center; } .pgo { min-width: 260px; }
+
 /* ---------- menus ---------- */
 .screen { position: absolute; inset: 0; display: flex; flex-direction: column; padding: calc(10px + var(--sat)) max(16px, calc(var(--sar) + 12px)) calc(10px + var(--sab)) max(16px, calc(var(--sal) + 12px)); }
 .shade { background: linear-gradient(90deg, rgba(8, 10, 7, .82), rgba(8, 10, 7, .35) 60%, rgba(8, 10, 7, .6)); }
@@ -411,7 +456,14 @@ input[type=range] { width: 180px; accent-color: var(--brass); touch-action: pan-
   #feed { position: fixed; left: calc(10px + var(--sal)); bottom: calc(215px + var(--sab)); justify-items: start; max-width: calc(100vw - 20px - var(--sal) - var(--sar)); }
   #feed div { white-space: normal; }
 }
+@media (orientation: portrait) {
+  body.duel .tc { right: calc(116px + var(--sar)); }
+  body.duel #brains small, body.duel #hWallBar em { display: none; }
+  .pqr { grid-template-columns: 1fr; justify-items: center; } #qr { width: min(78vw, 300px); height: auto; } #cam { width: 78vw; }
+  .pbox form { flex-wrap: wrap; justify-content: center; } .psides { gap: 8px; } .psides .btn { padding: 0 10px; letter-spacing: .06em; } .pside { width: 112px; }
+}
 @media (prefers-reduced-motion: reduce) {
+  .pwait { animation: none; }
   #rotate svg { animation: none; }
 }
 </style>
@@ -435,9 +487,11 @@ input[type=range] { width: 180px; accent-color: var(--brass); touch-action: pan-
       <div id="feed" class="feed"></div>
     </div>
     <div class="tr"><div id="cash">$0</div>
+      <button class="round shopbtn" id="btnShop" aria-label="Armory: buy upgrades"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 5h2.5l2 10h10l2-7H6.5"/><circle cx="9" cy="19" r="1.5"/><circle cx="16.5" cy="19" r="1.5"/></svg></button>
       <button class="round" id="btnPause" aria-label="Pause"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg></button>
     </div>
     <div class="items">
+      <button class="item" data-item="flare" aria-label="Fire a flare"><svg viewBox="0 0 24 24" fill="none" stroke="#ffe08a" stroke-width="2"><path d="M12 9v12M12 2v2M5 5l1.5 1.5M19 5l-1.5 1.5M3 12h2M19 12h2"/><circle cx="12" cy="9" r="2.5" fill="#ffe08a"/></svg><span class="cnt">0</span></button>
       <button class="item" data-item="focus" aria-label="Focus"><svg viewBox="0 0 24 24" fill="none" stroke="#9cc6ff" stroke-width="2"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l3 2M10 2h4M12 2v3"/></svg><span class="cnt">0</span></button>
       <button class="item" data-item="strike" aria-label="Mortar strike"><svg viewBox="0 0 24 24" fill="none" stroke="#f0b13a" stroke-width="2"><path d="M12 2c2 3 3 6 3 9a3 3 0 0 1-6 0c0-3 1-6 3-9zM9 15l-1 4h8l-1-4M7 22h10"/></svg><span class="cnt">0</span></button>
       <button class="item" data-item="repair" aria-label="Repair wall"><svg viewBox="0 0 24 24" fill="none" stroke="#7bd66a" stroke-width="2"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.2L3 17.8 6.2 21l6.3-6.3a4 4 0 0 0 5.2-5.4l-2.6 2.6-2.4-.6-.6-2.4z"/></svg><span class="cnt">0</span></button>
@@ -466,7 +520,7 @@ input[type=range] { width: 180px; accent-color: var(--brass); touch-action: pan-
       <div class="bar wall" id="hWallBar"><div class="fill" id="hWallFill"></div><span><em style="font-style:normal">THEIR WALL</em><b id="hWallNum"></b></span></div>
       <div id="hTimer">2:30</div>
     </div>
-    <div class="tr"><button class="round" id="hPause" aria-label="Pause"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg></button></div>
+    <div class="tr"><button class="round shopbtn" id="hShop" aria-label="Hive: buy upgrades"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 5h2.5l2 10h10l2-7H6.5"/><circle cx="9" cy="19" r="1.5"/><circle cx="16.5" cy="19" r="1.5"/></svg></button><button class="round" id="hPause" aria-label="Pause"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg></button></div>
     <div id="defs"></div>
     <div id="hzoom"><button class="round" data-z="0.8" aria-label="Zoom in">+</button><button class="round" data-z="1.25" aria-label="Zoom out">&minus;</button><button class="round" id="hGroup" aria-label="Zombies per tap">&times;1</button></div>
     <div id="cards"></div>
@@ -488,6 +542,7 @@ input[type=range] { width: 180px; accent-color: var(--brass); touch-action: pan-
       <button class="btn primary" data-go="campaign"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4l12 8-12 8z"/></svg>Campaign</button>
       <button class="btn" data-go="survival"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"/></svg>Survival</button>
       <button class="btn" data-go="horde"><svg class="brain" style="width:20px;height:20px" viewBox="0 0 24 24"><path d="M10.5 4.5a3 3 0 0 0-4.6 1.6A3.2 3.2 0 0 0 3.5 10a3.3 3.3 0 0 0 .6 4.5 3.2 3.2 0 0 0 3 4 3 3 0 0 0 3.4 1.2V4.5zm3 0a3 3 0 0 1 4.6 1.6A3.2 3.2 0 0 1 20.5 10a3.3 3.3 0 0 1-.6 4.5 3.2 3.2 0 0 1-3 4 3 3 0 0 1-3.4 1.2V4.5z" fill="#f29bb0" stroke="#8a3a52" stroke-width="1.2"/><path d="M7 9.5c1 .4 1.5 1.2 1.5 2.2M17 9.5c-1 .4-1.5 1.2-1.5 2.2M7.5 15c.9-.2 1.7.1 2.2.8M16.5 15c-.9-.2-1.7.1-2.2.8" stroke="#8a3a52" stroke-width="1.1" fill="none"/></svg>Horde<small id="hordeLock" class="lockTag"></small></button>
+      <button class="btn" data-go="pvp"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="7.5" cy="8" r="3"/><circle cx="16.5" cy="8" r="3"/><path d="M2.5 20c0-4 2-6.5 5-6.5s5 2.5 5 6.5M12.5 16c.8-1.7 2.2-2.5 4-2.5 3 0 5 2.5 5 6.5"/></svg>PvP<span class="lockTag">PLAY A FRIEND</span></button>
       <button class="btn" data-go="armory"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="7"/><path d="M12 2v6M12 16v6M2 12h6M16 12h6"/></svg>Armory</button>
       <button class="btn" data-go="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>Settings</button>
     </div>
@@ -564,6 +619,17 @@ input[type=range] { width: 180px; accent-color: var(--brass); touch-action: pan-
       <div class="panel" id="labAbil"></div>
     </div>
   </section>
+
+  <!-- PvP: finding a friend -->
+  <section class="screen dim" id="pvp" hidden>
+    <div class="topbar"><button class="back" id="pvpBack"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M15 5l-7 7 7 7"/></svg>BACK</button><h1>PvP</h1>
+      <div class="seg" id="pvpSeg"><button data-v="online" class="on">Online</button><button data-v="room">Same room</button></div></div>
+    <div id="pvpBody"></div>
+  </section>
+
+  <!-- PvP: the shop and the wait, over the running match -->
+  <div class="pop" id="shopBox" hidden><div class="shop"><header><h2 id="shopName">Armory</h2><div id="shopPurse"></div><button class="round" id="shopClose" aria-label="Close">✕</button></header><div id="shopItems"></div></div></div>
+  <section class="screen modal dim" id="duelWait" hidden><div class="card"><h2>One moment</h2><p class="sub pwait" id="waitText"></p><div class="actions"><button class="btn" id="waitLeave">Leave match</button></div></div></section>
 
   <!-- pause -->
   <section class="screen modal dim" id="pause" hidden>

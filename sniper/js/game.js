@@ -8,6 +8,7 @@ import { Herd, LOOKS } from './herd.js';
 import { Crowd, useRows } from './crowd.js';
 import { FX } from './fx.js';
 import { HordeMixin } from './horde.js';
+import { DuelMixin } from './duel.js';
 
 const UP = new THREE.Vector3(0, 1, 0);
 const V1 = new THREE.Vector3(), V2 = new THREE.Vector3();
@@ -190,7 +191,9 @@ class Zombie {
       g.fx.throwPart(m.headG, new THREE.Vector3(dir.x * 4 + rand(-1.2, 1.2), 3.5 + rand(0, 2.5), dir.z * 4 + rand(-1.2, 1.2)), 11, 6, 0.29 * this.scale);
       this.bleed = 0.9;
     }
-    const gib = d.explode || (!d.boss && base >= this.maxHp * 1.15 && base >= 200);
+    const bang = d.explode && !this.decoy;
+    const gib = bang || (!d.boss && base >= this.maxHp * 1.15 && base >= 200);
+    this.slain = { dir, head: r.headshot ? 1 : 0, gib: gib ? 1 : 0 };
     if (gib) {
       for (const part of [m.shL, m.shR]) {
         g.fx.throwPart(part, new THREE.Vector3(dir.x * 5 + rand(-3, 3), 3 + rand(0, 4), dir.z * 5 + rand(-3, 3)), 14, 5, 0.1 * this.scale);
@@ -198,7 +201,7 @@ class Zombie {
       if (!r.headshot) g.fx.throwPart(m.headG, new THREE.Vector3(dir.x * 5 + rand(-2, 2), 5 + rand(0, 3), dir.z * 5 + rand(-2, 2)), 12, 6, 0.29 * this.scale);
       g.fx.blood(m.torso.getWorldPosition(V1), dir, 30, 1.8);
     }
-    if (d.explode) {
+    if (bang) {
       const p = this.pos.clone();
       this.root.visible = false;
       this.removeMe = true;
@@ -224,6 +227,7 @@ class Zombie {
   update(dt) {
     const g = this.g, m = this.m, d = this.def, p = this.root.position;
     if (dt <= 0) return;
+    if (this.puppet) { g.duelFollow(this, dt); return; }   // PvP: the other phone moves this one
     if (this.state === 'rise') {
       p.y += dt * (this.riseRate || 1.1) * this.scale;
       this.phase += dt * 5;
@@ -250,9 +254,10 @@ class Zombie {
         this.state = 'chase';
         if (Math.hypot(tx - p.x, tz - p.z) < 0.85 * Math.max(1, this.scale)) { this.state = 'grab'; this.victim = s; s.grab(this); return; }
       } else this.state = 'walk';
+      if (this.lure) { tx = this.lure.x; tz = this.lure.z; }
       if (this.state === 'walk' && p.z >= this.target.z - 0.05) {
         this.state = 'attack';
-        if (d.explode && !this.ambient) { this.hp = 0; this.die(new THREE.Vector3(0, 0, -1), {}, 0); g.damageWall(100 * (this.dpsMult || 1), this); }
+        if (d.explode && !this.ambient && !this.decoy) { this.hp = 0; this.die(new THREE.Vector3(0, 0, -1), {}, 0); g.damageWall(100 * (this.dpsMult || 1), this); }
         return;
       }
       let dx = tx - p.x, dz = tz - p.z;
@@ -589,7 +594,7 @@ class ViewModel {
     gun.rotation.set(this.kick * 0.16 * kf - this.reloadK * 0.5 - this.raiseK * 0.8, 0.04 * (1 - this.adsK), this.reloadK * 0.5 + this.boltK * 0.25);
     if (gun.userData.bolt) gun.userData.bolt.position.z = 0.1 + this.boltK * 0.08;
     if (gun.userData.warheads) gun.userData.warheads.forEach((w, i) => { w.visible = i < g.ammo; });
-    this.holder.visible = (g.state === 'playing' || g.state === 'over' || g.state === 'paused') && !g.scopeShown && g.mode !== 'horde';
+    this.holder.visible = (g.state === 'playing' || g.state === 'over' || g.state === 'paused') && !g.scopeShown && !g.commander;
   }
 }
 
@@ -612,7 +617,7 @@ export class Game {
     this.ray = new THREE.Raycaster();
     this.time = 0;
     this.state = 'menu';
-    this.mode = null;
+    this.mode = null; this.duel = null;
     this.yaw = 0; this.pitch = -0.1;
     this.slots = {};
     this.cls = 'sniper';
@@ -730,6 +735,7 @@ export class Game {
     const list = this.world ? [...this.world.colliders] : [];
     if (!this.herdOn) for (const z of this.zombies) if (z.alive) list.push(...z.hitMeshes());
     for (const s of this.survivors) if (s.alive) list.push(...s.m.hit);
+    if (this.duel?.crate) list.push(this.duel.crate.m.box);
     return (this.hitList = list);
   }
 
@@ -1038,6 +1044,7 @@ export class Game {
       if (Math.random() < 0.4 || z.def.boss) this.audio.wood(this.panOf(z.pos), z.def.boss ? 0.6 : 0.25);
       return;
     }
+    if (this.duel) { if (this.ending) return; this.duelBite(Math.min(amount, this.wallHp), z); }
     this.wallHp = Math.max(0, this.wallHp - amount);
     this.world.barricade.setHealth(this.wallHp / this.wallMax);
     this.fx.splinters(V1.set(z.pos.x, 0.9, WALL_Z - 0.1), z.def.boss ? 14 : 5);
@@ -1062,6 +1069,7 @@ export class Game {
   explodeAt(p, radius, dmg, o = {}) {
     this.bloodPuffs = 130;
     this.fx.explosion(p, radius / 6);
+    if (this.duel) this.duelBoom(p, radius, dmg, o);
     const d0 = Math.hypot(p.x, p.z);
     if (this.time - (this.lastBoom ?? -1) > 0.04) { this.lastBoom = this.time; this.audio.explosion(clamp(1.2 - d0 / 120, 0.3, 1)); }
     this.shake += d0 < 30 ? 1.4 : 0.5;
@@ -1083,7 +1091,7 @@ export class Game {
       // a rocket that lands next to your own wall damages it (only so much, or a fully upgraded one would flatten it)
       const dx = Math.max(0, Math.abs(p.x) - WALL_HALF), dw = Math.hypot(dx, p.z - WALL_Z), reach = Math.min(radius, OWN_WALL.reach);
       if (dw < reach) {
-        this.damageWall(Math.min(dmg, OWN_WALL.dmg) * 0.12 * (1 - dw / reach), { pos: p, def: {} });
+        this.damageWall(Math.min(dmg, OWN_WALL.dmg) * 0.12 * (1 - dw / reach), { pos: p, def: {}, own: true });
         if (this.time - (this.lastBlastWarn || 0) > 4) {
           this.lastBlastWarn = this.time;
           if (this.mode === 'horde') this.ui.feed('THEIR ROCKET HIT THEIR OWN WALL', 'good');
@@ -1100,6 +1108,7 @@ export class Game {
   // A bloater goes off a moment after it falls. In a packed crowd they take each other along by the thousand, so there all
   // the blasts of a frame are worked out together.
   bloaterBlast(p, n) {
+    if (this.commander && this.duel) return;   // PvP: the sniper's phone works it out and says so
     if (this.herdOn && this.crowd.packed || n > 1) this.blasts.push({ x: p.x, z: p.z, n, at: this.wt + 0.08 });
     else this.later(0.08, () => this.explodeAt(p, 6, 340, { fromBloater: true }));
   }
@@ -1125,6 +1134,7 @@ export class Game {
 
   onZombieDown(z) {
     this.rebuildHittables();
+    if (this.duel) this.duelFell(z);
     if (z === this.boss) { this.bossDead = true; }
   }
 
@@ -1132,12 +1142,13 @@ export class Game {
     if (this.mode === 'horde') { this.onUnitLost(z, headshot); return; }
     if (this.state !== 'playing' && this.state !== 'killcam') return;
     if (z.ambient) return;
+    if (z.decoy) { if (!explosive) this.ui.feed('THAT WAS A FAKE', 'dim'); return; }
     const d = z.def;
-    let cash = d.cash;
+    let cash = this.duel ? this.duelBounty(z) : d.cash;
     if (headshot) cash = Math.round(cash * 1.5);
     cash *= z.fell;
     this.stats.kills += z.fell;
-    this.stats.earned += cash;
+    cash = this.earn(cash);
     if (headshot) {
       this.stats.heads++;
       this.streak++;
@@ -1227,6 +1238,7 @@ export class Game {
   }
 
   useItem(key) {
+    if (this.duel) { this.duelItem(key); return; }
     if (this.state !== 'playing' || !(save.items[key] > 0)) return;
     if (key === 'focus' && this.focusT > 0) return;
     if (key === 'repair' && this.wallHp >= this.wallMax) { this.ui.feed('WALL IS ALREADY INTACT', 'dim'); return; }
@@ -1242,15 +1254,18 @@ export class Game {
       for (let i = 0; i < 6; i++) this.fx.splinters(V1.set(rand(-WALL_HALF, WALL_HALF), 1, WALL_Z), 4);
       this.audio.wood(0, 0.5); this.later(0.25, () => this.audio.wood(-0.4, 0.5), true); this.later(0.5, () => this.audio.wood(0.4, 0.5), true);
       this.ui.feed('WALL REPAIRED', 'good');
-    } else if (key === 'strike') {
-      this.ui.feed('MORTAR STRIKE INBOUND', 'gold');
-      this.audio.whistle();
-      const targets = this.zombies.filter(z => z.alive && z.pos.z > WALL_Z - 45).map(z => z.pos.clone());
-      for (let i = 0; i < 12; i++) {
-        const p = targets.length && i < targets.length * 1.5 ? pick(targets).clone().add(new THREE.Vector3(rand(-2, 2), 0, rand(-2, 2)))
-          : new THREE.Vector3(rand(-WALL_HALF, WALL_HALF), 0, rand(WALL_Z - 35, WALL_Z - 4));
-        this.later(0.9 + i * 0.16, () => this.explodeAt(p, 6, 600, { silent: i < 11, mortar: true }), true);
-      }
+    } else if (key === 'strike') this.mortar(600);
+  }
+
+  // twelve shells, most of them onto infected near the wall
+  mortar(dmg) {
+    this.ui.feed('MORTAR STRIKE INBOUND', 'gold');
+    this.audio.whistle();
+    const targets = this.zombies.filter(z => z.alive && z.pos.z > WALL_Z - 45).map(z => z.pos.clone());
+    for (let i = 0; i < 12; i++) {
+      const p = targets.length && i < targets.length * 1.5 ? pick(targets).clone().add(new THREE.Vector3(rand(-2, 2), 0, rand(-2, 2)))
+        : new THREE.Vector3(rand(-WALL_HALF, WALL_HALF), 0, rand(WALL_Z - 35, WALL_Z - 4));
+      this.later(0.9 + i * 0.16, () => this.explodeAt(p, 6, dmg, { silent: i < 11, mortar: true }), true);
     }
   }
 
@@ -1291,7 +1306,7 @@ export class Game {
     // kill cam on the final kill, a boss kill, or now and then on a long headshot
     const kills = shot.res.filter(h => h.kind === 'z' && h.willKill);
     let cam = null;
-    if (r.cls === 'sniper' && save.settings.killcam && kills.length) {
+    if (r.cls === 'sniper' && save.settings.killcam && kills.length && !this.duel) {
       const L = this.level;
       const finalKill = this.mode === 'campaign' && L.type === 'defend' && !this.queue.some(q => q.type || q.boss) && this.aliveCount() === kills.length;
       const bossKill = kills.find(h => h.z.def.boss);
@@ -1399,6 +1414,10 @@ export class Game {
         const dm = z.computeDamage(ud.part, base, this.rifle.hs);
         res.push({ kind: 'z', z, part: ud.part, point: h.point.clone(), base, dmg: dm, willKill: z.hp - dm.dmg <= 0 });
         if (--pen <= 0) { end = h.point.clone(); break; }
+      } else if (ud.crate) {
+        res.push({ kind: 'crate', point: h.point.clone(), base: this.damageAt(h.distance) });
+        end = h.point.clone();
+        break;
       } else if (ud.survivor) {
         if (!ud.survivor.alive) continue;
         res.push({ kind: 's', s: ud.survivor, point: h.point.clone() });
@@ -1427,6 +1446,9 @@ export class Game {
         this.stats.hits++;
         if (out.killed) { kills++; this.onKill(z, out.headshot); }
         else this.audio.hit(this.panOf(z.pos));
+      } else if (h.kind === 'crate') {
+        hitAny = true;
+        this.duelCrateHit(h.base, h.point);
       } else if (h.kind === 's') {
         h.s.kill(true);
       } else {
@@ -1435,10 +1457,10 @@ export class Game {
         if (h.surface === 'metal' || h.surface === 'wood') this.audio.ricochet(pan); else this.audio.dirt(pan);
       }
     }
+    if (this.duel) this.duelShot(shot.end);
     if (hitAny) this.ui.hitmarker(kills > 0);
     if (kills >= 2) {
-      const bonus = 30 * kills;
-      this.stats.earned += bonus;
+      const bonus = this.earn((this.duel ? 8 : 30) * kills);
       this.ui.feed(`${kills === 2 ? 'DOUBLE' : kills === 3 ? 'TRIPLE' : 'MULTI'} KILL  +$${bonus}`, 'gold');
       this.ui.bigText(kills === 2 ? 'DOUBLE KILL' : 'TRIPLE KILL', 'gold');
     }
@@ -1610,6 +1632,7 @@ export class Game {
     if (this.focusT > 0) { this.focusT = 0; this.audio.setFocus(false); this.ui.focus(false); }
     if (this.kc) this.endKillcam();
     this.state = 'menu';
+    this.endDuel();
     this.clearHorde();
     this.camLook = null;
     this.ending = null;
@@ -1635,6 +1658,7 @@ export class Game {
       if (this.state === 'playing') this.trackPerf(dt);
       return;
     }
+    if (this.duel && (this.state === 'playing' || this.state === 'over')) { this.updateDuel(dt); return; }
     let ws = 1;
     if (this.state === 'playing' && this.focusT > 0) {
       ws = 0.35;
@@ -1780,5 +1804,6 @@ export class Game {
 }
 
 Object.assign(Game.prototype, HordeMixin);
+Object.defineProperties(Game.prototype, Object.getOwnPropertyDescriptors(DuelMixin));   // it has getters
 
 export { RIFLES };

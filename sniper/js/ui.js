@@ -3,6 +3,8 @@ import { WEAPONS, CLASSES, UPGRADES, ITEMS, WALL_LEVELS, MAPS, LEVELS, ZOMBIES, 
   HORDE_LEVELS, HORDE_UNITS, HORDE_ABILITIES, HIVE, MUTATION, HORDE_UNLOCK_MISSION, mutationCost } from './data.js';
 import { hordeOpen, unitDef, abilityStats, brainIncome, fmtTime } from './horde.js';
 import { save, persist, resetSave, upgOf } from './save.js';
+import { DuelUI } from './duel-ui.js';
+import { BRAIN, zicon, num, UNIT_NAME, AICON } from './icons.js';
 
 const $ = id => document.getElementById(id);
 const fmt = n => '$' + Math.round(n).toLocaleString('en-US');
@@ -16,26 +18,11 @@ const ICON = {
   lock: '<svg class="ty" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>',
 };
 const TYPE_NAME = { defend: 'Defend', rescue: 'Rescue', boss: 'Boss' };
-const BRAIN = '<svg viewBox="0 0 24 24"><path d="M10.5 4.5a3 3 0 0 0-4.6 1.6A3.2 3.2 0 0 0 3.5 10a3.3 3.3 0 0 0 .6 4.5 3.2 3.2 0 0 0 3 4 3 3 0 0 0 3.4 1.2V4.5zm3 0a3 3 0 0 1 4.6 1.6A3.2 3.2 0 0 1 20.5 10a3.3 3.3 0 0 1-.6 4.5 3.2 3.2 0 0 1-3 4 3 3 0 0 1-3.4 1.2V4.5z" fill="#f29bb0" stroke="#8a3a52" stroke-width="1.4"/></svg>';
-// Little zombie portraits for the Horde cards and the Lab.
-const ZLOOK = { walker: ['#8fb36a', '#7a4b3a', '#ffe14a'], runner: ['#8fb36a', '#a33a32', '#ff5a3a'], soldier: ['#8fb36a', '#5d6b3e', '#ffe14a'],
-  bloater: ['#a9b860', '#7a7a50', '#d8ff3a'], brute: ['#7d9a5e', '#8a8a7a', '#ffe14a'], boss: ['#9a8a72', '#5a4a44', '#ff2a1a'] };
-function zicon(key) {
-  const [skin, shirt, eye] = ZLOOK[key];
-  const bw = key === 'brute' || key === 'boss' || key === 'bloater' ? 28 : key === 'runner' ? 14 : 19;
-  let s = `<svg class="z" viewBox="0 0 40 40"><rect x="${20 - bw / 2}" y="24" width="${bw}" height="15" rx="2" fill="${shirt}"/>`;
-  if (key === 'boss') s += '<rect x="14" y="26" width="12" height="13" fill="#cfc6b0"/><path d="M5 26l3-6 3 6zM29 26l3-6 3 6z" fill="#e6dcc0"/>';
-  if (key === 'bloater') s += '<circle cx="13" cy="31" r="2.2" fill="#d8ff3a"/><circle cx="25" cy="29" r="1.8" fill="#d8ff3a"/><circle cx="21" cy="35" r="1.5" fill="#d8ff3a"/>';
-  s += `<rect x="10" y="5" width="20" height="19" rx="2" fill="${skin}"/><rect x="13" y="12" width="5" height="3" fill="${eye}"/><rect x="22" y="12" width="5" height="3" fill="${eye}"/><rect x="15" y="18" width="10" height="2" fill="#3a1414"/>`;
-  if (key === 'soldier') s += '<rect x="9" y="3" width="22" height="7" rx="2" fill="#4e5a39"/>';
-  return s + '</svg>';
-}
 // Level display: pips for short tracks, a bar with "LV n/max" for long ones.
 function levels(n, max) {
   if (max <= 6) return `<div class="pips">${Array.from({ length: max }, (_, i) => `<i class="${i < n ? 'f' : ''}"></i>`).join('')}</div>`;
   return `<div class="lvl"><span class="lvb"><i style="width:${Math.round(n / max * 100)}%"></i></span><span class="lvt">LV ${num(n)}/${num(max)}</span></div>`;
 }
-const num = n => n.toLocaleString('en-US');
 // Big prices on the bulk buttons: $18.7M instead of $18,712,350.
 const short = n => n >= 1e6 ? (n / 1e6).toFixed(n >= 1e8 ? 0 : 1) + 'M' : num(Math.round(n));
 // The number an upgrade changes, for showing "now → next level". `fine` (0-3) shows more detail for the small steps
@@ -69,12 +56,6 @@ function bulkBtns(attr, costAt, level, wallet, money) {
   }).join('');
 }
 const cashShort = n => '$' + short(n);
-const UNIT_NAME = key => key === 'boss' ? 'Butcher' : ZOMBIES[key].name;
-const AICON = {
-  fog: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 10h11M7 14h13M3 18h12M9 6h8"/></svg>',
-  roar: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16 9a4 4 0 0 1 0 6M19 6a8 8 0 0 1 0 12"/></svg>',
-  burrow: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 16h18M6 20h12"/><path d="M12 3v9M8 8l4 4 4-4"/></svg>',
-};
 const DEF_LABEL = { sniper: 'Sniper', gunner: 'Machine gunner', rocket: 'Rockets' };
 // Weapon class silhouettes for the HUD weapon bar and armory tabs.
 const WICON = {
@@ -130,6 +111,7 @@ export class UI {
     this.bindControls();
     this.bindMenus();
     this.bindHorde();
+    this.bindDuel();
     this.resize();
     window.addEventListener('orientationchange', () => setTimeout(() => this.checkOrientation(), 300));
     // iOS gives no warning before closing an app or when the battery dies, so save whenever the game is hidden
@@ -158,7 +140,7 @@ export class UI {
     let tap = null, pinch0 = 0;
     const spread = () => { const a = [...pts.values()]; return a.length < 2 ? 0 : Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y); };
     touch.addEventListener('pointerdown', e => {
-      if (g.mode === 'horde') {
+      if (g.commander) {
         if (e.isPrimary) { pts.clear(); pinch0 = 0; }   // no other finger is down, so anything left over is stale
         pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
         try { touch.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
@@ -172,7 +154,7 @@ export class UI {
       try { touch.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
     });
     touch.addEventListener('pointermove', e => {
-      if (g.mode === 'horde') {
+      if (g.commander) {
         const p = pts.get(e.pointerId);
         if (!p) return;
         const dx = e.clientX - p.x, dy = e.clientY - p.y;
@@ -207,7 +189,7 @@ export class UI {
     touch.addEventListener('pointerup', endLook);
     touch.addEventListener('pointercancel', endLook);
     touch.addEventListener('wheel', e => {
-      if (g.mode === 'horde') g.hordeZoom(1 + e.deltaY * 0.0012);
+      if (g.commander) g.hordeZoom(1 + e.deltaY * 0.0012);
       else if (g.scoped) g.setZoom(g.zoomT - e.deltaY * 0.0012);
       e.preventDefault();
     }, { passive: false });
@@ -267,14 +249,16 @@ export class UI {
     window.addEventListener('keydown', e => {
       if (e.repeat) return;
       const k = e.key.toLowerCase();
-      if (g.mode === 'horde' && g.state === 'playing' && this.screen === null) {
-        if (k >= '1' && k <= '6') { const u = HORDE_UNITS[+k - 1]; if (u) g.selectCard(u.key); }
+      if (g.duel && g.state === 'playing' && k === 'b') { this.shopOpen($('shopBox').hidden); return; }
+      if (g.commander && g.state === 'playing' && this.screen === null) {
+        if (k >= '1' && k <= '6') $('cards').children[+k - 1] && g.selectCard($('cards').children[+k - 1].dataset.unit);
+        else if (k === 'escape' || k === 'p') this.pause();
+        else if (k === 'g') g.nextGroup();
+        else if (g.duel) { if (k === 'z') g.duelTrick('fog'); else if (k === 'x') g.duelTrick('decoy'); else if (k === 'c') g.duelTrick('roar'); }
         else if (k === 'z') g.useAbility('fog');
         else if (k === 'x') g.useAbility('roar');
         else if (k === 'c') g.useAbility('burrow');
         else if (k === 'n') g.rushOutpost();
-        else if (k === 'g') g.nextGroup();
-        else if (k === 'escape' || k === 'p') this.pause();
         return;
       }
       if (g.state === 'playing' && this.screen === null) {
@@ -285,7 +269,7 @@ export class UI {
         else if (k >= '1' && k <= '4') g.switchWeapon(CLASSES[+k - 1].key);
         else if (k === 'z') g.useItem('focus');
         else if (k === 'x') g.useItem('strike');
-        else if (k === 'c') g.useItem('repair');
+        else if (k === 'c') g.useItem(g.duel ? 'flare' : 'repair');
         else if (k === 'escape' || k === 'p') this.pause();
       } else if (this.screen === 'pause' && (k === 'escape' || k === 'p')) this.resume();
     });
@@ -296,6 +280,7 @@ export class UI {
   }
 
   pause() {
+    if (this.g.duel) { this.duelHold(true); return; }
     if (this.g.state !== 'playing') return;
     this.g.state = 'paused';
     this.syncSettings();
@@ -303,6 +288,7 @@ export class UI {
   }
 
   resume() {
+    if (this.g.duel) { this.duelHold(false); return; }
     if (this.g.state !== 'paused') return;
     this.g.state = this.g.kc ? 'killcam' : 'playing';
     this.show(null);
@@ -313,7 +299,7 @@ export class UI {
     const g = this.g;
     $('resumeBtn').addEventListener('click', () => { this.audio.ui(); this.resume(); });
     $('restartBtn').addEventListener('click', () => { this.audio.ui(); this.restart(); });
-    $('quitBtn').addEventListener('click', () => { this.audio.ui(); g.quitToMenu(); this.show('menu'); });
+    $('quitBtn').addEventListener('click', () => { this.audio.ui(); this.pvpQuit(); });
     $('portraitBtn').addEventListener('click', () => { this.portraitOk = true; this.checkOrientation(); });
 
     for (const id of ['sens', 'sens2']) {
@@ -366,13 +352,14 @@ export class UI {
 
   show(name) {
     if (this.screen === 'armory' && name !== 'armory') { this.g.gun.showcase = false; this.g.refreshLoadout(); }
-    for (const id of ['menu', 'campaign', 'survival', 'armory', 'settings', 'pause', 'result', 'horde']) $(id).hidden = id !== name;
+    for (const id of ['menu', 'campaign', 'survival', 'armory', 'settings', 'pause', 'result', 'horde', 'pvp']) $(id).hidden = id !== name;
     this.screen = name;
     this.resetInput?.();
-    const horde = this.g && this.g.mode === 'horde';
+    const horde = this.g && this.g.commander;
     $('hud').hidden = name !== null || horde;
     $('hhud').hidden = !(name === null && horde);
     if (name === 'horde') this.renderHorde();
+    if (name === 'pvp') this.pvpStep('start');
     if (name === 'menu') this.renderMenu();
     if (name === 'campaign') this.renderCampaign();
     if (name === 'survival') this.renderSurvival();
@@ -670,7 +657,7 @@ export class UI {
   // ---------------------------------------------------------- HUD effects (called by the game)
   feedClear() { $('feed').innerHTML = ''; }
   feed(text, kind) {
-    const f = this.g && this.g.mode === 'horde' ? $('hfeed') : $('feed');
+    const f = this.g && this.g.commander ? $('hfeed') : $('feed');
     const d = document.createElement('div');
     d.textContent = text;
     if (kind) d.className = kind;
@@ -753,8 +740,10 @@ export class UI {
   frame(dt) {
     const g = this.g;
     this.frameN++;
+    if (g.duel) this.duelPulse();
     if (this.screen !== null) return;
     if (g.state !== 'playing' && g.state !== 'killcam' && g.state !== 'over') return;
+    if (g.duel && g.commander) { this.frameDuelHorde(); return; }
     if (g.mode === 'horde') { this.frameHorde(dt); return; }
     // keyboard aiming for desktop players
     if (this.keys.size && g.state === 'playing') {
@@ -767,7 +756,8 @@ export class UI {
     if (this.fireHeld) g.holdFire();
     const c = this.cache;
     const set = (id, v, prop = 'textContent') => { if (c[id] !== v) { c[id] = v; $(id)[prop] = v; } };
-    set('cash', fmt(g.stats.earned));
+    set('cash', fmt(g.duel ? Math.floor(g.duel.cash) : g.stats.earned));
+    if (g.duel) this.shopDot('btnShop');
     const wf = g.wallHp / g.wallMax;
     set('wallNum', String(Math.ceil(g.wallHp)));
     if (c.wf !== wf) { c.wf = wf; $('wallFill').style.transform = `scaleX(${wf})`; $('wallBar').classList.toggle('low', wf < 0.35); }
@@ -806,7 +796,7 @@ export class UI {
     const pr = Math.round(p * 50) / 50;
     if (c.p !== pr) { c.p = pr; $('btnFire').style.setProperty('--p', pr); }
     for (const b of document.querySelectorAll('.item')) {
-      const k = b.dataset.item, n = save.items[k] || 0;
+      const k = b.dataset.item, n = (g.bag || save.items)[k] || 0;
       const key = 'it' + k;
       const act = k === 'focus' && g.focusT > 0;
       const v = n + (act ? 'a' : '');
@@ -854,7 +844,7 @@ export class UI {
     };
     cards.addEventListener('pointerup', end);
     cards.addEventListener('pointercancel', end);
-    $('abils').addEventListener('pointerdown', e => { const b = e.target.closest('.abil'); if (!b) return; e.preventDefault(); g.useAbility(b.dataset.ab); });
+    $('abils').addEventListener('pointerdown', e => { const b = e.target.closest('.abil'); if (!b) return; e.preventDefault(); if (g.duel) g.duelTrick(b.dataset.ab); else g.useAbility(b.dataset.ab); });
     $('hzoom').addEventListener('pointerdown', e => { const b = e.target.closest('button'); if (!b) return; e.preventDefault(); if (b.id === 'hGroup') g.nextGroup(); else g.hordeZoom(+b.dataset.z); });
     $('hPause').addEventListener('click', () => this.pause());
     $('hRush').addEventListener('pointerdown', e => { e.preventDefault(); g.rushOutpost(); });
@@ -1128,6 +1118,7 @@ export class UI {
   objectiveText() {
     const g = this.g, L = g.level;
     if (!L) return '';
+    if (g.duel) return fmtTime(Math.max(0, g.duel.t)) + (g.duel.moon ? ' · BLOOD MOON' : '');
     if (g.mode === 'survival') return `WAVE ${g.wave} · ${g.remainingCount()} LEFT`;
     if (L.type === 'defend') return `INFECTED ${g.remainingCount()} · WAVE ${g.waveNum}/${L.waves}`;
     if (L.type === 'rescue') return `SAVED ${g.stats.saved}/${L.required} · LOST ${g.stats.lost}/${L.survivors - L.required}`;
@@ -1249,3 +1240,5 @@ export class UI {
     x.fillRect(cx - 2.5 * s, cy - 2.5 * s, 5 * s, 5 * s);
   }
 }
+
+Object.assign(UI.prototype, DuelUI);

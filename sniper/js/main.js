@@ -53,7 +53,7 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
     if (!hadController || reloaded) return;
     const tryReload = () => {
       const g = window.__game;
-      if (!g || g.state === 'menu') { reloaded = true; location.reload(); } else setTimeout(tryReload, 2000);
+      if (!g || (g.state === 'menu' && !g.ui.net)) { reloaded = true; location.reload(); } else setTimeout(tryReload, 2000);
     };
     tryReload();
   });

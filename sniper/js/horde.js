@@ -14,9 +14,9 @@ export const DEPLOY = { zMin: -78, zMax: -32, xMax: 44 };
 const MAX_UNITS = 300;
 export const GROUPS = [1, 5, 20];   // how many zombies one tap can send
 const CONE = new THREE.ConeGeometry(1, 1, 4);
-const RING = (() => { const g = new THREE.RingGeometry(0.82, 1, 28); g.rotateX(-Math.PI / 2); return g; })();
+export const RING = (() => { const g = new THREE.RingGeometry(0.82, 1, 28); g.rotateX(-Math.PI / 2); return g; })();
 // bright ring under each of the player's zombies so the horde is easy to follow from above
-const UNIT_RING_MAT = new THREE.MeshBasicMaterial({ color: 0x8cff6a, transparent: true, opacity: 0.85, depthWrite: false, fog: false, side: THREE.DoubleSide });
+export const UNIT_RING_MAT = new THREE.MeshBasicMaterial({ color: 0x8cff6a, transparent: true, opacity: 0.85, depthWrite: false, fog: false, side: THREE.DoubleSide });
 
 export const hordeOpen = () => save.unlocked >= HORDE_UNLOCK_MISSION;
 export const unitDef = key => HORDE_UNITS.find(u => u.key === key);
@@ -384,6 +384,11 @@ export const HordeMixin = {
       }
       if (this.roarT > 0) this.roarT -= dt;
     }
+    this.hordeView(dt);
+  },
+
+  // the rings, marks and view from above, in Horde mode and for the horde's side in PvP
+  hordeView(dt) {
     for (const z of this.zombies) if (z.hordeRing && z.hordeRing.visible && !z.alive) z.hordeRing.visible = false;
     for (const mk of this.marks) {
       if (!mk.mesh.visible) continue;
@@ -414,35 +419,37 @@ export const HordeMixin = {
   },
 
   hordePan(dx, dy) {
-    if (this.mode !== 'horde' || this.state !== 'playing' || this.ending) return;
+    if (!this.commander || this.state !== 'playing' || this.ending) return;
     const k = 0.93 * this.rig.d / Math.max(320, window.innerHeight);
     this.rig.x = clamp(this.rig.x + dx * k, -45, 45);
     this.rig.z = clamp(this.rig.z + dy * k * 1.4, -92, -8);
   },
 
   hordeZoom(f) {
-    if (this.mode !== 'horde' || this.ending) return;
+    if (!this.commander || this.ending) return;
     this.rig.d = clamp(this.rig.d * f, 30, 125);
   },
 
   // Screen point -> ground point -> send a zombie there.
-  hordeTap(cx, cy, key = this.selCard) {
-    if (this.mode !== 'horde' || this.state !== 'playing' || this.ending) return false;
+  hordeTap(cx, cy, key = this.duel ? this.duel.sel : this.selCard) {
+    if (!this.commander || this.state !== 'playing' || this.ending) return false;
     this.camera.updateMatrixWorld();
     this.ray.setFromCamera({ x: cx / window.innerWidth * 2 - 1, y: -(cy / window.innerHeight) * 2 + 1 }, this.camera);
     const o = this.ray.ray.origin, d = this.ray.ray.direction;
     if (d.y >= -0.01) return false;
     const t = -o.y / d.y;
-    return this.deployGroup(key, o.x + d.x * t, o.z + d.z * t);
+    return this.duel ? this.duelAsk(key, o.x + d.x * t, o.z + d.z * t) : this.deployGroup(key, o.x + d.x * t, o.z + d.z * t);
   },
 
   selectCard(key) {
+    if (this.duel) { this.duel.sel = key; return; }
     if (!save.horde.units[key]) return;
     this.selCard = key;
   },
 
   // ×1, ×5, ×20: how many zombies each tap sends. Remembered between sieges.
   nextGroup() {
+    if (this.duel) { this.duelPack(); return; }
     const H = save.horde;
     H.group = GROUPS[(GROUPS.indexOf(H.group || 1) + 1) % GROUPS.length];
     persist();
