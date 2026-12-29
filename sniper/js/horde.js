@@ -193,7 +193,7 @@ class Defender {
     const from = this.muzzle.getWorldPosition(new THREE.Vector3());
     if (this.kind === 'rocket') {
       g.spawnRocket(from, this.aimPoint.clone(), w, true);
-      g.audio.rocket();
+      g.audio.gunFar(w.id, 'rocket');
       this.coolT = w.bolt + 0.8 / this.quick;
       this.target = null; this.aimT = 0; this.hideAim();
     } else {
@@ -219,9 +219,9 @@ class Defender {
         g.fx.shootTracer(from, miss, 0.5, 0.045);
         if (this.kind === 'sniper') g.hstats.dodged++;
       }
-      if (this.kind === 'sniper') { g.audio.shot(0.8); this.coolT = w.bolt + 0.35 / this.quick; this.target = null; this.aimT = 0; this.hideAim(); }
+      if (this.kind === 'sniper') { g.audio.gunFar(w.id, 'sniper'); this.coolT = w.bolt + 0.35 / this.quick; this.target = null; this.aimT = 0; this.hideAim(); }
       else {
-        if (g.time - (g.lastShotSound ?? -1) > 0.055) { g.lastShotSound = g.time; g.audio.auto(w.dmg >= 45); }
+        if (g.time - (g.lastShotSound ?? -1) > 0.055) { g.lastShotSound = g.time; g.audio.gunFar(w.id, 'auto', 0, 0.9); }
         this.coolT = Math.max(0.05, w.bolt);
         if (++this.burst >= 6) { this.burst = 0; this.coolT += 0.8 / this.quick; }
       }

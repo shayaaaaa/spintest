@@ -31,7 +31,7 @@ export const DuelUI = {
       const b = e.target.closest('[data-buy]');
       if (!b) return;
       e.preventDefault();
-      if (this.g.duelBuy(b.dataset.buy)) { this.audio.buy(); b.classList.remove('got'); void b.offsetWidth; b.classList.add('got'); } else this.audio.dry();
+      if (this.g.duelBuy(b.dataset.buy)) { b.classList.remove('got'); void b.offsetWidth; b.classList.add('got'); } else this.g.snd?.deny();
     });
     $('waitLeave').addEventListener('click', () => { this.audio.ui(); this.pvpQuit(); });
     document.addEventListener('visibilitychange', () => { if (!document.hidden) this.net?.link.wake(); });
@@ -81,7 +81,7 @@ export const DuelUI = {
     else if (m.swap) { if (N.host && this.screen === 'pvp') { N.seat = OTHER[N.seat]; this.pvpRoom(); } }
     else if (m.go) { N.seat = OTHER[m.go.seat]; N.map = m.go.map; this.pvpBegin(); }
     else if (m.hold !== undefined) { N.held = !!m.hold; this.duelFreeze(); }
-    else if (m.again) { N.again.them = true; this.pvpAgain(); }
+    else if (m.again) { if (!N.again.them) this.audio.chime(); N.again.them = true; this.pvpAgain(); }
     else if (m.bye) this.pvpLost('left');
     else g.duelHear(m);
   },
@@ -192,6 +192,7 @@ export const DuelUI = {
     if (!g.duel || g.state === 'over' || g.state === 'menu') return;
     const quiet = !!N.silent, stop = N.paused || N.held || quiet;
     g.state = stop ? 'paused' : 'playing';
+    if (g.snd.held !== stop) { g.snd.hold(stop); if (!N.paused) this.audio.turn(!stop); }
     if (N.paused) { if (this.screen !== 'pause') { this.syncSettings(); this.show('pause'); } }
     else if (this.screen === 'pause') this.show(null);
     const other = stop && !N.paused;
@@ -300,6 +301,7 @@ export const DuelUI = {
     const { me, them } = N ? N.times : {}, both = me !== undefined && them !== undefined;
     let verdict = mine ? 'Swap sides and see if your friend can hold longer.' : `Swap sides and try to hold longer than ${fmtTime(T)}.`;
     if (both) { verdict = `You held ${fmtTime(me)}, your friend held ${fmtTime(them)}. ${me === them ? 'A draw!' : me > them ? 'You win!' : 'Your friend wins!'}`; N.times = {}; }
+    g.snd.result(both && me !== them ? me > them : undefined, best);
     $('resultCard').innerHTML = `<h2 class="${both ? (me >= them ? 'win' : 'lose') : 'win'}">${both ? (me === them ? 'DRAW' : me > them ? 'YOU WIN' : 'YOU LOSE') : `HELD FOR ${fmtTime(T)}`}</h2><p class="sub">${verdict}${best ? ` ${mine ? 'Your best hold' : 'Your fastest break'} so far!` : ''}</p>
       <div class="tally"><div><b>${fmtTime(T)}</b><span>TIME</span></div><div><b>${num(D.sent)}</b><span>ZOMBIES SENT</span></div><div><b>${num(g.stats.kills)}</b><span>SHOT</span></div><div><b>${D.crates.sniper} : ${D.crates.horde}</b><span>CRATES</span></div></div>
       <div class="actions"><button class="btn primary" id="againBtn">Rematch, swap sides</button><button class="btn" id="leaveBtn">Leave</button></div>`;

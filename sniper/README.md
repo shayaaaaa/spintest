@@ -2,7 +2,7 @@
 
 A zombie sniper defense game for iPhone (and any modern browser). You hold a watchtower behind a wooden wall and pick off the infected through a scope before they tear the wall down.
 
-Everything runs locally: 3D models are generated in code, sounds are synthesized, and a service worker caches every file so the game works with no connection after the first load.
+Everything runs locally: 3D models are generated in code, sounds come from one small file, and a service worker caches every file so the game works with no connection after the first load.
 
 ## Play it on iPhone, offline
 
@@ -71,8 +71,10 @@ Progress (cash, DNA, weapons, upgrades, stars) is saved on the device as you pla
 - `js/models.js`: characters, weapons and the rocket
 - `js/fx.js`: blood, dust, explosions and debris
 - `js/ui.js`: menus, armory, HUD, scope and radar
-- `js/audio.js`: synthesized sound
+- `js/audio.js`: plays the recordings, gives each gun its shot, reload and echo, and synthesizes the rest (and everything, if the recordings are missing)
+- `js/duel-sound.js`: the sound of a PvP match: voices from the left and right, drums that rise with the danger, a cue for each move
+- `sounds/`: the recordings in one file, and the script that builds it (see `sounds/README.md`)
 - `js/data.js`: weapons, enemies, missions, and Horde sieges, zombie costs and Lab prices (tweak balance here)
 - `sw.js`: offline cache. Bump `CACHE` when you change any file so phones pick up the update.
 
-Fonts: Saira Condensed and Saira Stencil One (SIL Open Font License, see `fonts/OFL.txt`). 3D: three.js r160 (MIT).
+Fonts: Saira Condensed and Saira Stencil One (SIL Open Font License, see `fonts/OFL.txt`). 3D: three.js r160 (MIT). Recordings: CC0.

@@ -601,7 +601,7 @@ class ViewModel {
 // ---------------------------------------------------------------- game
 export class Game {
   constructor(canvas, ui, audio) {
-    this.ui = ui; this.audio = audio;
+    this.ui = ui; this.audio = audio; this.snd = null;
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.maxPR = Math.min(window.devicePixelRatio || 1, 2);
     this.pr = save.settings.quality === 'low' ? 1 : this.maxPR;
@@ -712,6 +712,7 @@ export class Game {
     const M = MAPS[i];
     this.world = buildWorld(M);
     this.scene.add(this.world.root);
+    this.audio.setPlace(i);
     this.scene.fog = new THREE.Fog(M.fog, M.fogNear, M.fogFar);
     this.scene.background = new THREE.Color(M.fog);
     this.rebuildHittables();
@@ -1024,6 +1025,7 @@ export class Game {
   }
 
   groanAt(z) {
+    if (this.snd) { this.snd.groan(z); return; }
     const d = Math.hypot(z.pos.x, z.pos.z);
     const vol = (z.def.boss ? 0.6 : 0.3) * clamp(1 - d / 130, 0.05, 1);
     this.audio.groan(this.panOf(z.pos), vol, z.def.boss ? 0.75 : z.def.lean ? 1.25 : 1);
@@ -1048,7 +1050,7 @@ export class Game {
     this.wallHp = Math.max(0, this.wallHp - amount);
     this.world.barricade.setHealth(this.wallHp / this.wallMax);
     this.fx.splinters(V1.set(z.pos.x, 0.9, WALL_Z - 0.1), z.def.boss ? 14 : 5);
-    if ((Math.random() < 0.6 || z.def.boss) && this.time - (this.lastWood || 0) > 0.04) { this.lastWood = this.time; this.audio.wood(this.panOf(z.pos), z.def.boss ? 0.7 : 0.3); }   // 25 a second at most
+    if ((Math.random() < 0.6 || z.def.boss) && this.time - (this.lastWood || 0) > (this.duel ? 0.1 : 0.04)) { this.lastWood = this.time; this.audio.wood(this.panOf(z.pos), z.def.boss ? 0.7 : 0.3); }   // 25 a second at most
     if (z.def.boss) this.shake += 0.8;
     this.ui.wallHit();
   }
@@ -1146,6 +1148,7 @@ export class Game {
     const d = z.def;
     let cash = this.duel ? this.duelBounty(z) : d.cash;
     if (headshot) cash = Math.round(cash * 1.5);
+    if (this.snd) this.snd.kill(headshot);
     cash *= z.fell;
     this.stats.kills += z.fell;
     cash = this.earn(cash);
@@ -1206,7 +1209,7 @@ export class Game {
     this.gun.raise(this.cur.w.swap);
     this.switchT = this.cur.w.swap;
     this.spread = 0;
-    this.audio.click(0, 1700, 0.22); this.audio.click(0.12, 2300, 0.18);
+    this.audio.draw(this.cur.w);
     const slot = this.cur;
     if (slot.ammo === 0 && slot.reloading <= 0) this.later(slot.w.swap, () => this.startReload(slot), true);
   }
@@ -1234,7 +1237,7 @@ export class Game {
     if (this.state !== 'playing' && this.state !== 'killcam') return;
     if (!slot || slot.reloading > 0 || slot.ammo >= slot.w.mag) return;
     slot.reloading = slot.w.reload;
-    if (slot === this.cur) this.audio.reload(slot.w.reload);
+    if (slot === this.cur) this.audio.reload(slot.w);
   }
 
   useItem(key) {
@@ -1279,11 +1282,7 @@ export class Game {
     this.stats.shots++;
     const heard = this.time - (this.lastShotSound ?? -1) > 0.055;   // very fast guns: 18 shot sounds a second are enough
     if (heard) this.lastShotSound = this.time;
-    if (!heard) { /* silent */ }
-    else if (r.cls === 'sniper') { this.audio.shot(r.recoil); if (!r.semi && r.bolt > 0.45 && slot.ammo > 0) this.audio.bolt(0.12); }
-    else if (r.cls === 'auto') this.audio.auto(r.dmg >= 45);
-    else if (r.cls === 'pistol') this.audio.pistol(r.dmg >= 80);
-    else this.audio.rocket();
+    if (heard) this.audio.gun(r, slot.ammo);
     this.gun.fire(r.cls === 'auto' ? 0.45 : 1);
     if (this.scopeShown && r.cls === 'sniper' && this.time - (this.lastFlash ?? -1) > 0.3) { this.lastFlash = this.time; this.ui.scopeFlash(); }   // never a strobe
     this.camera.updateMatrixWorld();
@@ -1300,7 +1299,7 @@ export class Game {
     this.recoilYaw += (Math.random() - 0.5) * (r.cls === 'auto' ? 0.008 : 0.012) * r.recoil;
     this.shake += (r.cls === 'auto' ? 0.12 : 0.35) * r.recoil;
     if (slot.ammo === 0) this.later(r.bolt * 0.6, () => this.startReload(slot), true);
-    if (r.cls === 'rocket') { this.launchRocket(origin, dir, r); return; }
+    if (r.cls === 'rocket') { if (this.duel) this.duelShot(origin.clone().addScaledVector(dir, 20)); this.launchRocket(origin, dir, r); return; }
 
     const shot = this.traceShot(origin, dir);
     // kill cam on the final kill, a boss kill, or now and then on a long headshot
@@ -1632,6 +1631,7 @@ export class Game {
     if (this.focusT > 0) { this.focusT = 0; this.audio.setFocus(false); this.ui.focus(false); }
     if (this.kc) this.endKillcam();
     this.state = 'menu';
+    this.audio.quietHands();
     this.endDuel();
     this.clearHorde();
     this.camLook = null;

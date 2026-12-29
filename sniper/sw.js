@@ -1,5 +1,5 @@
 // Offline cache: every file the game needs is stored on first visit, then served from the cache.
-const CACHE = 'deadeye-outpost-v29';
+const CACHE = 'deadeye-outpost-v30';
 const ASSETS = [
   './',
   './index.html',
@@ -13,6 +13,7 @@ const ASSETS = [
   './js/horde.js',
   './js/duel.js',
   './js/duel-ui.js',
+  './js/duel-sound.js',
   './js/net.js',
   './js/icons.js',
   './js/lib/qr.js',
@@ -21,6 +22,7 @@ const ASSETS = [
   './js/models.js',
   './js/fx.js',
   './js/audio.js',
+  './sounds/sounds.bin',
   './js/data.js',
   './js/save.js',
   './js/three.module.min.js',
