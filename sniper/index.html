@@ -254,6 +254,10 @@ body.duel #restartBtn { display: none; }
 .ptwo { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; width: min(640px, 100%); }
 .pbig { display: grid; gap: 5px; align-content: center; justify-items: center; min-height: 116px; text-align: center; color: var(--bone); }
 .pbig b { font-family: var(--display); font-weight: 400; font-size: 26px; color: var(--brass); } .pbig span { font-size: 15px; color: var(--muted); }
+.pbot { grid-column: 1 / -1; min-height: 70px; } .pbot b { font-size: 21px; }
+.plink { background: none; border: 0; padding: 6px 4px; font: inherit; font-size: 14px; color: var(--muted); text-decoration: underline; touch-action: manipulation; }
+.learned { background: rgba(240, 177, 58, .1); border: 1px solid rgba(240, 177, 58, .35); border-radius: 8px; padding: 6px 12px; font-size: 15px; line-height: 1.3; }
+.learned b { color: var(--brass); font-size: 13px; letter-spacing: .08em; text-transform: uppercase; } .learned ul { margin: 2px 0 0; padding-left: 18px; }
 .pnote { margin: 0; max-width: 62ch; text-align: center; font-size: 15px; color: var(--muted); } .pnote b { color: var(--bone); }
 .pbox { width: min(480px, 100%); display: grid; gap: 10px; justify-items: center; text-align: center; padding: 16px; }
 .pbox p, .pqr p { margin: 0; font-size: 16px; } .pbox h2 { margin: 0; font-family: var(--display); font-weight: 400; font-size: 26px; }

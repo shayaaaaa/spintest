@@ -1052,7 +1052,7 @@ export class Game {
     this.fx.splinters(V1.set(z.pos.x, 0.9, WALL_Z - 0.1), z.def.boss ? 14 : 5);
     if ((Math.random() < 0.6 || z.def.boss) && this.time - (this.lastWood || 0) > (this.duel ? 0.1 : 0.04)) { this.lastWood = this.time; this.audio.wood(this.panOf(z.pos), z.def.boss ? 0.7 : 0.3); }   // 25 a second at most
     if (z.def.boss) this.shake += 0.8;
-    this.ui.wallHit();
+    if (!this.commander) this.ui.wallHit();
   }
 
   crowdDust(x, z) { this.fx.puff(V1.set(x + rand(-0.4, 0.4), 0.1, z + rand(-0.4, 0.4)), 0x6a5a40, 0.4, 0.8, 1, 0.3); }
@@ -1096,13 +1096,13 @@ export class Game {
         this.damageWall(Math.min(dmg, OWN_WALL.dmg) * 0.12 * (1 - dw / reach), { pos: p, def: {}, own: true });
         if (this.time - (this.lastBlastWarn || 0) > 4) {
           this.lastBlastWarn = this.time;
-          if (this.mode === 'horde') this.ui.feed('THEIR ROCKET HIT THEIR OWN WALL', 'good');
+          if (this.commander) this.ui.feed('THEIR ROCKET HIT THEIR OWN WALL', 'good');
           else this.ui.feed('YOUR BLAST HIT THE WALL', 'bad');
         }
       }
     }
     if (kills >= 2 && !o.silent) {
-      if (this.mode === 'horde') this.ui.feed(`${kills} OF YOURS CAUGHT IN THE BLAST`, 'bad');
+      if (this.commander) this.ui.feed(`${kills} OF YOURS CAUGHT IN THE BLAST`, 'bad');
       else this.ui.feed(`CHAIN REACTION ×${kills}`, 'gold');
     }
   }
@@ -1110,7 +1110,7 @@ export class Game {
   // A bloater goes off a moment after it falls. In a packed crowd they take each other along by the thousand, so there all
   // the blasts of a frame are worked out together.
   bloaterBlast(p, n) {
-    if (this.commander && this.duel) return;   // PvP: the sniper's phone works it out and says so
+    if (this.duel && !this.duel.host) return;   // PvP: the other phone works it out and says so
     if (this.herdOn && this.crowd.packed || n > 1) this.blasts.push({ x: p.x, z: p.z, n, at: this.wt + 0.08 });
     else this.later(0.08, () => this.explodeAt(p, 6, 340, { fromBloater: true }));
   }
@@ -1144,14 +1144,16 @@ export class Game {
     if (this.mode === 'horde') { this.onUnitLost(z, headshot); return; }
     if (this.state !== 'playing' && this.state !== 'killcam') return;
     if (z.ambient) return;
-    if (z.decoy) { if (!explosive) this.ui.feed('THAT WAS A FAKE', 'dim'); return; }
+    const mine = !this.commander;   // the bot's kills pay the bot, without a word on the horde's screen
+    if (z.decoy) { if (!explosive && mine) this.ui.feed('THAT WAS A FAKE', 'dim'); return; }
     const d = z.def;
     let cash = this.duel ? this.duelBounty(z) : d.cash;
     if (headshot) cash = Math.round(cash * 1.5);
-    if (this.snd) this.snd.kill(headshot);
+    if (this.snd && mine) this.snd.kill(headshot);
     cash *= z.fell;
     this.stats.kills += z.fell;
     cash = this.earn(cash);
+    if (!mine) { if (headshot) this.stats.heads++; return; }
     if (headshot) {
       this.stats.heads++;
       this.streak++;
@@ -1209,7 +1211,7 @@ export class Game {
     this.gun.raise(this.cur.w.swap);
     this.switchT = this.cur.w.swap;
     this.spread = 0;
-    this.audio.draw(this.cur.w);
+    if (!this.commander) this.audio.draw(this.cur.w);
     const slot = this.cur;
     if (slot.ammo === 0 && slot.reloading <= 0) this.later(slot.w.swap, () => this.startReload(slot), true);
   }
@@ -1237,7 +1239,7 @@ export class Game {
     if (this.state !== 'playing' && this.state !== 'killcam') return;
     if (!slot || slot.reloading > 0 || slot.ammo >= slot.w.mag) return;
     slot.reloading = slot.w.reload;
-    if (slot === this.cur) this.audio.reload(slot.w);
+    if (slot === this.cur && !this.commander) this.audio.reload(slot.w);
   }
 
   useItem(key) {
@@ -1262,8 +1264,7 @@ export class Game {
 
   // twelve shells, most of them onto infected near the wall
   mortar(dmg) {
-    this.ui.feed('MORTAR STRIKE INBOUND', 'gold');
-    this.audio.whistle();
+    if (!this.commander) { this.ui.feed('MORTAR STRIKE INBOUND', 'gold'); this.audio.whistle(); }
     const targets = this.zombies.filter(z => z.alive && z.pos.z > WALL_Z - 45).map(z => z.pos.clone());
     for (let i = 0; i < 12; i++) {
       const p = targets.length && i < targets.length * 1.5 ? pick(targets).clone().add(new THREE.Vector3(rand(-2, 2), 0, rand(-2, 2)))
@@ -1435,6 +1436,7 @@ export class Game {
   applyShot(shot, cinematic = false) {
     let kills = 0;
     let hitAny = false;
+    const mine = !this.commander;   // not the bot's
     for (const h of shot.res) {
       if (h.kind === 'z') {
         const z = h.z;
@@ -1444,7 +1446,7 @@ export class Game {
         const out = z.hit(h.part, h.base, h.point, shot.dir, dm);
         this.stats.hits++;
         if (out.killed) { kills++; this.onKill(z, out.headshot); }
-        else this.audio.hit(this.panOf(z.pos));
+        else if (mine) this.audio.hit(this.panOf(z.pos));
       } else if (h.kind === 'crate') {
         hitAny = true;
         this.duelCrateHit(h.base, h.point);
@@ -1452,16 +1454,17 @@ export class Game {
         h.s.kill(true);
       } else {
         this.fx.impact(h.point, h.normal, h.surface);
+        if (!mine) continue;
         const pan = this.panOf(h.point);
         if (h.surface === 'metal' || h.surface === 'wood') this.audio.ricochet(pan); else this.audio.dirt(pan);
       }
     }
     if (this.duel) this.duelShot(shot.end);
-    if (hitAny) this.ui.hitmarker(kills > 0);
+    if (hitAny && mine) this.ui.hitmarker(kills > 0);
     if (kills >= 2) {
       const bonus = this.earn((this.duel ? 8 : 30) * kills);
-      this.ui.feed(`${kills === 2 ? 'DOUBLE' : kills === 3 ? 'TRIPLE' : 'MULTI'} KILL  +$${bonus}`, 'gold');
-      this.ui.bigText(kills === 2 ? 'DOUBLE KILL' : 'TRIPLE KILL', 'gold');
+      if (mine) this.ui.feed(`${kills === 2 ? 'DOUBLE' : kills === 3 ? 'TRIPLE' : 'MULTI'} KILL  +$${bonus}`, 'gold');
+      if (mine) this.ui.bigText(kills === 2 ? 'DOUBLE KILL' : 'TRIPLE KILL', 'gold');
     }
     if (!cinematic && !(this.scopeShown && this.rifle.cls === 'sniper')) {
       const from = this.gun.muzzle.getWorldPosition(new THREE.Vector3());
@@ -1568,6 +1571,7 @@ export class Game {
   // Credit what the current mission has earned so far. Called every second, when the app is hidden,
   // and when a mission is decided, so closing the app or a dead battery never loses kills or cash.
   bankProgress(force = false) {
+    if (force) this.duel?.bot?.save();
     let changed = false;
     if ((this.mode === 'campaign' || this.mode === 'survival') && this.stats && this.banked) {
       const st = this.stats, b = this.banked;
@@ -1719,20 +1723,25 @@ export class Game {
     this.audio.headshot();
   }
 
-  updatePlayer(dt) {
-    const r = this.rifle;
+  // rounds, reloads and the time between shots, for whoever holds the guns
+  tickGuns(dt) {
     for (const sl of Object.values(this.slots)) {
       sl.chamber = sl.chamber > 0 ? sl.chamber - dt : 0;   // may dip below 0 for one frame, so fast guns keep exact time
       if (sl.reloading > 0) {
         sl.reloading -= dt;
         if (sl.reloading <= 0) {
           sl.reloading = 0; sl.ammo = sl.w.mag;
-          if (sl !== this.cur && sl.cls === 'rocket' && this.state === 'playing') this.ui.feed('ROCKET LOADED', 'gold');
+          if (sl !== this.cur && sl.cls === 'rocket' && this.state === 'playing' && !this.commander) this.ui.feed('ROCKET LOADED', 'gold');
         }
       }
     }
     if (this.switchT > 0) this.switchT = Math.max(0, this.switchT - dt);
-    this.spread = Math.max(0, this.spread - (r.cool || 1) * dt);
+    this.spread = Math.max(0, this.spread - (this.rifle.cool || 1) * dt);
+  }
+
+  updatePlayer(dt) {
+    this.tickGuns(dt);
+    const r = this.rifle;
     if (this.scoped && !this.scopeShown && this.gun.adsK > 0.8) { this.scopeShown = true; this.ui.setScoped(true); }
     const targetFov = this.scopeShown ? BASE_FOV / this.zoomLevel() : BASE_FOV;
     this.fov += (targetFov - this.fov) * (1 - Math.exp(-dt * 18));

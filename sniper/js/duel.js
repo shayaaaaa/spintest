@@ -145,14 +145,15 @@ export const DuelMixin = {
   get commander() { return this.mode === 'horde' || (this.mode === 'duel' && this.duel.role === 'horde'); },
   get bag() { return this.duel ? this.duel.bag : null; },
 
-  startDuel({ role, map, link }) {
+  // bot: this phone runs the fight whichever side the player is on, and the bot plays the other side.
+  startDuel({ role, map, link, bot = null }) {
     this.bankProgress(true);
     this.endDuel();
     this.herdOn = false;
     this.mode = 'duel';
     this.level = { type: 'duel', map, name: 'PvP' };
     const D = this.duel = {
-      role, link, map, t: -DUEL.ready, seq: 0, snapT: 0, ids: 0, out: [],
+      role, link, map, bot, host: role === 'sniper' || !!bot, t: -DUEL.ready, seq: 0, snapT: 0, ids: 0, out: [],
       cash: DUEL.cash, brains: DUEL.brains, income: DUEL.brainRate,
       lv: { sniper: Object.fromEntries(SHOP.sniper.map(i => [i.key, 0])), horde: Object.fromEntries(SHOP.horde.map(i => [i.key, 0])) },
       bag: { flare: 1, strike: 0 }, wait: { fog: 0, decoy: 0, roar: 0 }, cardCD: {},
@@ -165,7 +166,8 @@ export const DuelMixin = {
     this.wallMax = DUEL.wall;
     this.begin(map);
     this.wallMax = this.wallHp = DUEL.wall;
-    if (role === 'sniper') { this.duelRefit(); this.gun.setWeapon(this.cur.w); }
+    if (D.host) this.duelRefit();
+    if (role === 'sniper') this.gun.setWeapon(this.cur.w);
     else {
       this.hordeRoot = new THREE.Group(); this.scene.add(this.hordeRoot);
       this.makeDeployZone();
@@ -179,12 +181,14 @@ export const DuelMixin = {
     this.ui.duelStart();
     this.ui.banner(role === 'sniper' ? 'HOLD THE WALL' : 'BREAK THE WALL', role === 'sniper' ? 'Shoot, earn dollars, buy upgrades' : 'Tap the green zone to send zombies');
     this.audio.play('hit', { gain: 0.6, echo: 0.3 });
+    bot?.start(this);
   },
 
   // Out of a duel for good: back to normal colours and rules.
   endDuel() {
     const D = this.duel;
     if (!D) return;
+    D.bot?.stop();
     this.snd.stop(); this.snd = null;
     this.duelCrate(null);
     const M = MAPS[D.map];
@@ -214,39 +218,44 @@ export const DuelMixin = {
   },
 
   // ---------------------------------------------------------- shop
-  duelWallet() { const D = this.duel; return D.role === 'sniper' ? D.cash : D.brains; },
-  duelBuy(key) {
-    const D = this.duel;
+  duelWallet(side = this.duel.role) { const D = this.duel; return side === 'sniper' ? D.cash : D.brains; },
+  duelBuy(key, side = this.duel?.role) {
+    const D = this.duel, mine = side === D?.role;
     if (!D || this.state !== 'playing' || this.ending) return false;
-    const cost = duelPrice(D.role, key, D.lv[D.role]);
-    if (cost === null || this.duelWallet() < cost) return false;
-    if (D.role === 'horde') { D.link.send({ b: key }); D.brains -= cost; D.lv.horde[key]++; this.snd.bought(key); return true; }
-    if (key === 'repair' && this.wallHp >= this.wallMax) { this.ui.feed('WALL IS ALREADY INTACT', 'dim'); return false; }
+    const cost = duelPrice(side, key, D.lv[side]);
+    if (cost === null || this.duelWallet(side) < cost) return false;
+    if (side === 'horde') { D.link.send({ b: key }); D.brains -= cost; D.lv.horde[key]++; this.snd.bought(key); return true; }
+    if (key === 'repair' && this.wallHp >= this.wallMax) { if (mine) this.ui.feed('WALL IS ALREADY INTACT', 'dim'); return false; }
     D.cash -= cost;
     const lv = D.lv.sniper; lv[key]++;
     if (key === 'repair') { this.wallHp = Math.min(this.wallMax, this.wallHp + this.wallMax * 0.35); }
     else if (key === 'wall') { this.wallMax += DUEL.wallStep; this.wallHp += DUEL.wallStep; }
     else if (key === 'flare' || key === 'strike') D.bag[key]++;
     else this.duelRefit();
-    this.snd.bought(key);
+    if (mine) this.snd.bought(key);
     this.world.barricade.setHealth(this.wallHp / this.wallMax);
     return true;
   },
-  duelItem(key) {
-    const D = this.duel;
-    if (D.role !== 'sniper' || this.state !== 'playing' || this.ending || !(D.bag[key] > 0)) return;
+  duelItem(key, side = this.duel.role) {
+    const D = this.duel, mine = side === D.role;
+    if (side !== 'sniper' || this.state !== 'playing' || this.ending || !(D.bag[key] > 0)) return;
     D.bag[key]--;
-    if (key === 'strike') { this.mortar(500 * (1 + 0.2 * D.lv.sniper.dmg)); this.snd.mortar(); this.duelTell('THE SNIPER CALLED A MORTAR STRIKE', 'bad', 'mortar'); return; }
+    if (key === 'strike') { this.mortar(500 * (1 + 0.2 * D.lv.sniper.dmg)); if (mine) this.snd.mortar(); this.duelTell('THE SNIPER CALLED A MORTAR STRIKE', 'bad', 'mortar'); return; }
     D.flareT = 9; this.fogT = 0;
-    this.snd.flare();
+    if (mine) this.snd.flare();
     const p = new THREE.Vector3(rand(-6, 6), 26, -44);
     for (let i = 0; i < 9; i++) this.later(i, () => this.fx.puff(p.clone().add(V.set(0, -i * 1.4, 0)), 0xfff0c0, 1.6, 1.2, 3, 0.2), true);
-    this.ui.feed('FLARE UP: WHITE MARKS ARE FAKES', 'good');
+    if (mine) this.ui.feed('FLARE UP: WHITE MARKS ARE FAKES', 'good');
     this.duelTell('A FLARE SHOWS YOUR FAKES', 'bad', 'flare');
   },
   duelBounty(z) { return Math.round(duelUnit(z.type).cost * DUEL.bounty); },
   // wall damage feeds the horde
-  duelBite(n, z) { const D = this.duel; if (D.role === 'sniper' && !z.own) D.brains += n * DUEL.bite * (D.moon ? 2 : 1); },
+  duelBite(n, z) {
+    const D = this.duel;
+    if (D.host && !z.own) D.brains += n * DUEL.bite * (D.moon ? 2 : 1);
+    if (D.role === 'horde') this.snd.bite();
+    D.bot?.bitten(n, z);
+  },
   duelPack() {
     const D = this.duel;
     D.pack = PACKS[(PACKS.indexOf(D.pack) + 1) % PACKS.length];
@@ -268,9 +277,12 @@ export const DuelMixin = {
     if (D.brains < U.cost) { this.hint('NOT ENOUGH BRAINS'); return false; }
     if (D.count >= DUEL.maxUnits) { this.hint('THE FIELD IS FULL'); return false; }
     if (z < DEPLOY.zMin || z > DEPLOY.zMax || Math.abs(x) > DEPLOY.xMax) { this.hint('SEND ZOMBIES FROM THE GREEN ZONE'); this.zone.flash = 0.6; return false; }
-    D.link.send({ d: [key, +x.toFixed(1), +z.toFixed(1), D.pack] });
-    D.brains -= U.cost; D.cardCD[key] = U.cd;
-    this.snd.arrive(key, x, z, D.pack);
+    if (D.host) { this.duelDeploy(key, x, z, D.pack); D.bot?.saw(key, x, D.pack); }
+    else {
+      D.link.send({ d: [key, +x.toFixed(1), +z.toFixed(1), D.pack] });
+      D.brains -= U.cost; D.cardCD[key] = U.cd;
+      this.snd.arrive(key, x, z, D.pack);
+    }
     const mk = this.marks[this.markIdx++ % this.marks.length];
     mk.mesh.position.set(x, 0.12, z); mk.t = 0.7; mk.mesh.visible = true;
     return true;
@@ -278,21 +290,21 @@ export const DuelMixin = {
   duelTrick(key) {
     const D = this.duel;
     if (D.t < 0 || this.state !== 'playing' || this.ending || D.wait[key] > 0 || (key === 'roar' && !D.lv.horde.roar)) return;
-    D.wait[key] = TRICKS.find(a => a.key === key).cd;
-    D.link.send({ a: key });
+    if (D.host) this.duelHear({ a: key });
+    else { D.wait[key] = TRICKS.find(a => a.key === key).cd; D.link.send({ a: key }); }
     this.snd.trick(key);
     this.ui.feed({ fog: 'FOG: THE SNIPER CAN BARELY SEE', decoy: 'FAKES SENT: THEY FALL AT ONE HIT', roar: 'ROAR: THE HORDE RUNS' }[key], 'good');
   },
 
-  // On the sniper's phone: what the horde asked for.
+  // On the phone that runs the fight: what the horde asked for.
   duelHear(m) {
-    const D = this.duel;
+    const D = this.duel, me = D?.role === 'sniper';
     if (!D) return;
-    if (D.role === 'horde') { for (const e of m.e || [m]) this.duelSee(e); return; }
+    if (!D.host) { for (const e of m.e || [m]) this.duelSee(e); return; }
     if (this.state === 'over' || this.ending) return;
     if (m.b) {   // also in the countdown and in a pause, so both phones always agree on what was bought
       const cost = SHOP.horde.some(i => i.key === m.b) ? duelPrice('horde', m.b, D.lv.horde) : null;
-      if (cost !== null && D.brains >= cost) { D.brains -= cost; D.lv.horde[m.b]++; if (m.b === 'breed') this.snd.omen(D.lv.horde.breed); }
+      if (cost !== null && D.brains >= cost) { D.brains -= cost; D.lv.horde[m.b]++; if (me && m.b === 'breed') this.snd.omen(D.lv.horde.breed); }
       D.link.send({ lv: D.lv.horde });
     } else if (this.state !== 'playing' || D.t < 0) return;
     else if (m.d) this.duelDeploy(...m.d);
@@ -300,12 +312,12 @@ export const DuelMixin = {
       const T = TRICKS.find(a => a.key === m.a), L = D.lv.horde[m.a];
       if (!T || D.wait[T.key] > 0 || (T.key === 'roar' && !L)) return;
       D.wait[T.key] = T.cd;
-      if (T.key === 'fog') { this.fogT = T.time(L); this.snd.trick('fog'); this.ui.feed(D.bag.flare ? 'FOG ROLLS IN: FIRE A FLARE' : 'FOG ROLLS IN', 'bad'); }
-      else if (T.key === 'roar') { this.roarT = T.time(L); this.snd.trick('roar'); this.ui.feed('THE HORDE IS RUNNING', 'bad'); }
+      if (T.key === 'fog') { this.fogT = T.time(L); if (me) { this.snd.trick('fog'); this.ui.feed(D.bag.flare ? 'FOG ROLLS IN: FIRE A FLARE' : 'FOG ROLLS IN', 'bad'); } }
+      else if (T.key === 'roar') { this.roarT = T.time(L); if (me) { this.snd.trick('roar'); this.ui.feed('THE HORDE IS RUNNING', 'bad'); } }
       else {
         const kinds = duelUnits(D.lv.horde).filter(k => k !== 'boss'), x0 = rand(-26, 26);
         for (let i = 0; i < 6 + 3 * L; i++) this.duelSpawn(kinds[Math.floor(Math.random() * kinds.length)], clamp(x0 + rand(-13, 13), -DEPLOY.xMax, DEPLOY.xMax), rand(-66, -50), true);
-        this.snd.arrive(kinds[0], x0, -58, 6 + 3 * L);
+        if (me) this.snd.arrive(kinds[0], x0, -58, 6 + 3 * L);
       }
     }
   },
@@ -327,15 +339,18 @@ export const DuelMixin = {
     if (this.aliveCount() >= DUEL.maxUnits) return;
     for (const o of this.world.obstacles) { const d = Math.hypot(x - o.x, z - o.z); if (d < o.r + 0.8) { const k = (o.r + 0.9) / (d || 1); x = o.x + (x - o.x) * k; z = o.z + (z - o.z) * k; } }
     const zb = this.createZombie(key, x, z, { hpMult: (1 + 0.2 * lv.hp) * tougher(Math.max(0, D.t) / 60), speedMult: 1 + 0.08 * lv.legs, rise: true });
-    zb.id = D.ids = D.ids % 65535 + 1; zb.horde = true; zb.riseRate = 3; zb.dpsMult = 1 + 0.25 * lv.claws; zb.decoy = decoy;
+    if (D.role === 'horde') duelRing(zb);
+    zb.id = D.ids = D.ids % 65535 + 1; zb.horde = true; zb.plan = D.bot?.plan ?? null; zb.riseRate = 3; zb.dpsMult = 1 + 0.25 * lv.claws; zb.decoy = decoy;
     if (decoy) { zb.hp = zb.maxHp = 1; zb.helmet = false; zb.m.helmet?.removeFromParent(); }
-    if (key === 'boss' && !decoy) { this.boss = zb; this.ui.banner('A BUTCHER RISES', 'Aim for the head'); }
+    if (decoy && zb.hordeRing) zb.hordeRing.material = FAKE_RING;
+    if (key === 'boss' && !decoy) { this.boss = zb; if (D.role === 'sniper') this.ui.banner('A BUTCHER RISES', 'Aim for the head'); }
+    return zb;
   },
 
   // ---------------------------------------------------------- every frame
   updateDuel(dt) {
-    const D = this.duel, host = D.role === 'sniper';
-    if (host) this.updatePlayer(dt);
+    const D = this.duel, me = D.role === 'sniper', host = D.host;
+    if (me) this.updatePlayer(dt);
     this.updateWorld(dt, dt);
     if (this.state === 'playing') {
       D.t += dt;
@@ -343,12 +358,14 @@ export const DuelMixin = {
       else if (!D.on) { D.on = true; this.ui.bigText('GO', 'gold'); this.snd.go(); }
       for (const k in D.wait) D.wait[k] = Math.max(0, D.wait[k] - dt);
       for (const k in D.cardCD) D.cardCD[k] = Math.max(0, D.cardCD[k] - dt);
-      if (host && D.on && !this.ending) this.duelRun(dt);
+      if (host && D.on && !this.ending) { this.duelRun(dt); if (!this.ending) D.bot?.step(dt); }
       this.trackPerf(dt);
     }
     if (this.ending) { this.ending.t -= dt; if (this.ending.t <= 0) { const T = this.ending.time; this.ending = null; this.state = 'over'; if (this.scoped) this.toggleScope(false); this.scoped = this.scopeShown = false; this.ui.setScoped(false); this.ui.duelResult(T); } }
-    this.duelSky(dt, host);
-    if (host) this.duelReport(dt); else {
+    this.duelSky(dt, me);
+    if (host) this.duelReport(dt);
+    if (!me) {
+      if (host) D.count = this.aliveCount();
       if (this.fogT > 0 && (this.fogPuffT -= dt) <= 0) { this.fogPuffT = 0.5; this.fogPuff(2); }   // seen from above; the sniper just sees haze
       this.hordeView(dt); this.duelRival();
     }
@@ -370,7 +387,7 @@ export const DuelMixin = {
     // supplies
     const C = D.crate;
     if (!C) {
-      if ((D.crateT -= dt) <= 0) { D.crateT = DUEL.crateEvery; const hp = 260 * (1 + 0.3 * min); this.duelCrate({ x: rand(-24, 24), z: rand(-58, -32), y: 34, hp, max: hp }); this.ui.feed('SUPPLY CRATE: SHOOT IT OPEN', 'gold'); }
+      if ((D.crateT -= dt) <= 0) { D.crateT = DUEL.crateEvery; const hp = 260 * (1 + 0.3 * min); this.duelCrate({ x: rand(-24, 24), z: rand(-58, -32), y: 34, hp, max: hp }); this.ui.feed(D.role === 'sniper' ? 'SUPPLY CRATE: SHOOT IT OPEN' : 'SUPPLY CRATE: SEND ZOMBIES TO IT', 'gold'); }
     } else {
       if (C.y > 0) C.y = Math.max(0, C.y - dt * 6);
       else for (const z of this.zombies) {
@@ -391,12 +408,12 @@ export const DuelMixin = {
     if (C.hp <= 0) this.duelLoot('sniper');
   },
   duelLoot(side) {
-    const D = this.duel, C = D.crate, min = D.t / 60, p = new THREE.Vector3(C.x, C.y + 0.6, C.z);
+    const D = this.duel, C = D.crate, me = D.role === 'sniper', min = D.t / 60, p = new THREE.Vector3(C.x, C.y + 0.6, C.z);
     D.crates[side]++;
     this.duelCrate(null);
     let n;
-    if (side === 'sniper') { n = this.earn(120 + 50 * min); this.ui.feed(`CRATE OPEN  +$${n}`, 'gold'); }
-    else { n = Math.round((70 + 28 * min) * (D.moon ? 2 : 1)); D.brains += n; this.ui.feed('THE HORDE GOT THE CRATE', 'bad'); }
+    if (side === 'sniper') { n = this.earn(120 + 50 * min); if (me) this.ui.feed(`CRATE OPEN  +$${n}`, 'gold'); else this.ui.feed('THE SNIPER GOT THE CRATE', 'bad'); }
+    else { n = Math.round((70 + 28 * min) * (D.moon ? 2 : 1)); D.brains += n; if (me) this.ui.feed('THE HORDE GOT THE CRATE', 'bad'); else this.ui.feed(`THE CRATE IS YOURS  +${n} BRAINS`, 'gold'); }
     this.snd.loot(side, p.x, p.z);
     for (let i = 0; i < 4; i++) this.fx.splinters(p, 8);
     D.out.push({ loot: side, n, at: [p.x, p.y, p.z] });
@@ -421,6 +438,7 @@ export const DuelMixin = {
   duelOver() {
     const D = this.duel;
     D.out.push({ over: D.t, sent: D.sent, kills: this.stats.kills });
+    D.bot?.finish();
     this.duelFall(D.t);
   },
   duelFall(time) {
@@ -433,22 +451,23 @@ export const DuelMixin = {
   },
 
   // ---------------------------------------------------------- telling the horde's phone
-  duelTell(text, kind, cue) { if (this.duel?.role === 'sniper') this.duel.out.push({ say: text, kind, cue }); },
+  duelTell(text, kind, cue) { if (this.duel?.host) this.duel.out.push({ say: text, kind, cue }); },
   duelReport(dt) {
     const D = this.duel;
     if (D.out.length) { D.link.send({ e: D.out }); D.out = []; }
-    if ((D.snapT -= dt) <= 0 && this.state === 'playing' && !this.ending) { D.snapT = Math.max(0, D.snapT + 1 / DUEL.snaps); D.link.blast(pack(this)); }
+    if (!D.bot && (D.snapT -= dt) <= 0 && this.state === 'playing' && !this.ending) { D.snapT = Math.max(0, D.snapT + 1 / DUEL.snaps); D.link.blast(pack(this)); }
   },
-  duelFell(z) { const D = this.duel, s = z.slain; if (D && !this.ending) this.snd.died(z, D.role === 'horde'); if (D?.role === 'sniper' && z.id) D.out.push({ k: z.id, d: [+s.dir.x.toFixed(2), +s.dir.z.toFixed(2)], h: s.head, g: s.gib }); },
+  duelFell(z) { const D = this.duel, s = z.slain; if (D && !this.ending) this.snd.died(z, D.role === 'horde'); D?.bot?.fell(z); if (D?.host && z.id) D.out.push({ k: z.id, d: [+s.dir.x.toFixed(2), +s.dir.z.toFixed(2)], h: s.head, g: s.gib }); },
   duelBoom(p, radius, dmg, o) {
     const D = this.duel;
-    if (D.role !== 'sniper') return;
+    if (!D.host) return;
+    D.bot?.boomed?.(p, radius, dmg);
     D.out.push({ boom: [+p.x.toFixed(1), +p.z.toFixed(1), radius] });
     if (D.crate && !o.fromBloater && Math.hypot(p.x - D.crate.x, p.y - D.crate.y, p.z - D.crate.z) < radius) this.duelCrateHit(dmg);
   },
   duelShot(end) {
     const D = this.duel;
-    if (D.role !== 'sniper' || this.time - (D.shotAt ?? -1) < 0.08) return;
+    if (!D.host || this.time - (D.shotAt ?? -1) < 0.08) return;
     D.shotAt = this.time; D.out.push({ s: [+end.x.toFixed(1), +end.y.toFixed(1), +end.z.toFixed(1)], c: this.cls, w: this.cur.w.id });
   },
 
@@ -481,8 +500,7 @@ export const DuelMixin = {
       if (!q) {
         q = this.createZombie(KINDS[k & 15], x, z, { rise: state === 'rise' });
         q.puppet = q.horde = true; q.id = id; q.decoy = !!(k & 128); q.riseRate = 3;
-        const ring = q.hordeRing = new THREE.Mesh(RING, q.decoy ? FAKE_RING : UNIT_RING_MAT);
-        ring.position.y = 0.06; ring.scale.setScalar(0.62 * (q.m.W || 1)); ring.renderOrder = 3; q.root.add(ring);
+        duelRing(q);
         P.set(id, q);
       }
       q.to = { x, z, h: b.getUint8(o + 7) / 256 * Math.PI * 2 }; q.hp = b.getUint8(o + 8); q.maxHp = 100; q.said = seq;
@@ -555,3 +573,7 @@ export const DuelMixin = {
   },
 };
 const FAKE_RING = UNIT_RING_MAT.clone(); FAKE_RING.color.setHex(0xffffff);
+function duelRing(z) {
+  const ring = z.hordeRing = new THREE.Mesh(RING, z.decoy ? FAKE_RING : UNIT_RING_MAT);
+  ring.position.y = 0.06; ring.scale.setScalar(0.62 * (z.m.W || 1)); ring.renderOrder = 3; z.root.add(ring);
+}

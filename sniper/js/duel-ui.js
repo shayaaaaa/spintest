@@ -3,6 +3,8 @@ import { MAPS } from './data.js';
 import { fmtTime } from './horde.js';
 import { SHOP, TRICKS, FLAG, PVP_VERSION, duelPrice, duelUnit, duelUnits } from './duel.js';
 import { Link, canLink } from './net.js';
+import { makeBot, botLink } from './bot.js';
+import { matches, forgetAll } from './bot-brain.js';
 import { save, persist } from './save.js';
 import { zicon, AICON, BRAIN, UNIT_NAME, num } from './icons.js';
 
@@ -55,6 +57,11 @@ export const DuelUI = {
     else if (what === 'swap') { if (N.host) { N.seat = OTHER[N.seat]; this.pvpRoom(); } else N.link.send({ swap: 1 }); }
     else if (what === 'map') { N.map = +v; if (this.g.state === 'menu') this.g.loadMap(N.map); this.pvpRoom(); }
     else if (what === 'go') this.pvpGo();
+    else if (what === 'bot') { this.pvpLeave(); this.net = { host: true, bot: true, met: true, seat: 'sniper', map: this.g.level?.map || 0, again: {}, times: {}, link: botLink(this.g) }; this.pvpStep('lobby'); }
+    else if (what === 'forget') {
+      if (!this.forgetT || Date.now() - this.forgetT > 3000) { this.forgetT = Date.now(); $('forget').textContent = 'Tap again to erase it'; setTimeout(() => { if ($('forget')) $('forget').textContent = 'Erase its memory'; }, 3000); return; }
+      this.forgetT = 0; forgetAll(); this.pvpStep('lobby');
+    }
   },
   pvpLink(host) {
     this.pvpLeave();
@@ -87,7 +94,7 @@ export const DuelUI = {
   },
   pvpRoom() { const N = this.net; N.link.send({ room: { seat: N.seat, map: N.map } }); this.pvpStep('lobby'); },
   pvpGo() { const N = this.net; N.link.send({ go: { seat: N.seat, map: N.map } }); this.pvpBegin(); },
-  pvpBegin() { const N = this.net; N.again = {}; N.held = N.paused = N.frozen = false; this.pvpAt = 'match'; this.g.startDuel({ role: N.seat, map: N.map, link: N.link }); },
+  pvpBegin() { const N = this.net, side = OTHER[N.seat]; N.again = {}; if (N.bot) N.link = botLink(this.g, side); N.held = N.paused = N.frozen = false; this.pvpAt = 'match'; this.g.startDuel({ role: N.seat, map: N.map, link: N.link, bot: N.bot ? makeBot(side) : null }); },
   // hang up, telling the friend
   pvpLeave() {
     const N = this.net;
@@ -119,7 +126,8 @@ export const DuelUI = {
     if (step === 'start') {
       const P = save.pvp;
       body.innerHTML = `<div class="ptwo"><button class="panel pbig" data-pvp="create"><b>Create a game</b><span>This phone shows a code for your friend to scan</span></button>
-        <button class="panel pbig" data-pvp="join"><b>Join a game</b><span>Scan the code on your friend's phone</span></button></div>
+        <button class="panel pbig" data-pvp="join"><b>Join a game</b><span>Scan the code on your friend's phone</span></button>
+        <button class="panel pbig pbot" data-pvp="bot"><b>Practice with the bot</b><span>No friend needed. It learns from every match and plays better the next time</span></button></div>
         <p class="pnote">Your phones connect <b>directly</b>: no internet and no server. Both must be on the same Wi-Fi, or one on the other's hotspot.</p>
         <p class="pnote">One is the <b>sniper</b>, one sends the <b>zombies</b>. Both start from zero and upgrade during the match. How long can the wall hold?${P.held ? ` Your best hold: <b>${fmtTime(P.held)}</b>.` : ''}${P.broke ? ` Your fastest break: <b>${fmtTime(P.broke)}</b>.` : ''}</p>`;
     } else if (step === 'busy') box(`<p class="pwait" id="busyText">Connecting…</p>`);
@@ -131,9 +139,10 @@ export const DuelUI = {
       body.innerHTML = `<div class="panel pqr"><video id="cam" playsinline muted autoplay></video><div><div class="lbl">Step ${N.host ? '2 of 2' : '1 of 2'}</div><p id="scanText">Point the camera at the code on your friend's phone.</p></div></div>`;
       this.scanStart();
     } else if (step === 'lobby') {
-      const side = s => `<div class="panel pside ${N.seat === s ? 'me' : ''}">${s === 'sniper' ? SCOPE : zicon('walker')}<b>${SIDE[s]}</b><span>${N.seat === s ? 'You' : 'Your friend'}</span></div>`;
+      const side = s => `<div class="panel pside ${N.seat === s ? 'me' : ''}">${s === 'sniper' ? SCOPE : zicon('walker')}<b>${SIDE[s]}</b><span>${N.seat === s ? 'You' : N.bot ? 'The bot' : 'Your friend'}</span></div>`;
       body.innerHTML = `<div class="psides">${side('sniper')}<button class="btn" data-pvp="swap" aria-label="Swap sides">⇄ Swap</button>${side('horde')}</div>
         <div class="tabs pmaps">${MAPS.map((m, i) => `<button class="tab ${i === N.map ? 'on' : ''}" data-pvp="map" data-v="${i}" ${N.host ? '' : 'disabled'}>${m.name}</button>`).join('')}</div>
+        ${N.bot ? this.botNote(OTHER[N.seat]) : ''}
         ${N.host ? '<button class="btn primary pgo" data-pvp="go">Start match</button>' : '<p class="pwait">Your friend starts the match…</p>'}`;
     } else if (step === 'fail') {
       const [h, t] = WHY[this.pvpWhy] || WHY.lost;
@@ -294,6 +303,7 @@ export const DuelUI = {
   // ---------------------------------------------------------- the end
   duelResult(time) {
     const g = this.g, D = g.duel, N = this.net, mine = D.role === 'sniper', P = save.pvp, T = Math.floor(time);
+    if (N?.bot) { this.botResult(T); return; }
     let best = false;
     if (mine && T > P.held) { P.held = T; best = true; } else if (!mine && (!P.broke || T < P.broke)) { P.broke = T; best = true; }
     persist();
@@ -309,6 +319,25 @@ export const DuelUI = {
     $('leaveBtn').addEventListener('click', () => { this.audio.ui(); this.pvpQuit(); });
     this.show('result');
     this.pvpAgain();
+  },
+  // ---------------------------------------------------------- the practice bot
+  botNote(side) {
+    const l = matches(side), T = l.filter(m => m.end).map(m => m.t), mean = a => a.reduce((x, y) => x + y, 0) / a.length;
+    if (!T.length) return `<p class="pnote">The bot is a <b>beginner</b> ${side === 'sniper' ? 'with the rifle' : 'with the zombies'}. After each match it learns from what it did.</p>`;
+    const now = fmtTime(mean(T.slice(-3))), first = T.length > 5 ? fmtTime(mean(T.slice(0, 3))) : '';
+    return `<p class="pnote">The bot has <b>${T.length} match${T.length > 1 ? 'es' : ''}</b> of practice ${side === 'sniper' ? `as the sniper and holds for about <b>${now}</b>` : `with the zombies and breaks your wall in about <b>${now}</b>`}${first ? ` (at first ${first})` : ''}. <button class="plink" id="forget" data-pvp="forget">Erase its memory</button></p>`;
+  },
+  botResult(T) {
+    const g = this.g, D = g.duel, N = this.net, mine = D.role === 'sniper', side = OTHER[D.role], past = matches(side).filter(m => m.end).map(m => m.t).slice(0, -1), best = past.length && (mine ? T > Math.max(...past) : T < Math.min(...past));
+    g.snd.result(undefined, best);
+    $('resultCard').innerHTML = `<h2 class="win">${mine ? 'HELD FOR' : 'BROKEN IN'} ${fmtTime(T)}</h2><p class="sub">${mine ? 'The bot broke your wall.' : 'You broke the bot\'s wall.'}${best ? ` ${mine ? 'Your longest hold' : 'Your fastest break'} against it so far!` : past.length ? ` Last time: ${fmtTime(past[past.length - 1])}.` : ''}</p>
+      <div class="tally"><div><b>${fmtTime(T)}</b><span>TIME</span></div><div><b>${num(D.sent)}</b><span>ZOMBIES SENT</span></div><div><b>${num(g.stats.kills)}</b><span>SHOT</span></div><div><b>${D.crates.sniper} : ${D.crates.horde}</b><span>CRATES</span></div></div>
+      <div class="learned"><b>What the bot learned</b><ul>${D.bot.lessons().map(t => `<li>${t}</li>`).join('')}</ul></div>
+      <div class="actions"><button class="btn primary" id="againBtn">Play again</button><button class="btn" id="swapBtn">Swap sides</button><button class="btn" id="leaveBtn">Leave</button></div>`;
+    $('againBtn').addEventListener('click', () => { this.audio.ui(); this.pvpGo(); });
+    $('swapBtn').addEventListener('click', () => { this.audio.ui(); N.seat = OTHER[N.seat]; this.pvpGo(); });
+    $('leaveBtn').addEventListener('click', () => { this.audio.ui(); this.pvpQuit(); });
+    this.show('result');
   },
   pvpAgain() {
     const N = this.net, b = $('againBtn');
