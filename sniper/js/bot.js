@@ -1,11 +1,12 @@
 // The practice bot for PvP. It plays by the players' rules, through the same orders and the same guns: it sees what a player
 // would see, needs time to react, and its hand shakes. What it does is up to bot-brain.js: it scores what came of every
-// decision, keeps that, and plays by it from then on.
+// decision, keeps that, and plays by it from then on. It learns in three ways: from its matches against the player, from
+// matches against itself (gym.js), and from watching what the player does with the side it does not play (its `eye`).
 import * as THREE from './three.module.min.js';
 import { EYE, WALL_Z, WALL_HALF } from './data.js';
 import { DEPLOY } from './horde.js';
 import { DUEL, SHOP, TRICKS, FLAG, duelPrice, duelUnit, duelUnits } from './duel.js';
-import { Learner, sum, note, study, relive, remember, matches } from './bot-brain.js';
+import { Learner, sum, note, study, relive, remember, matches, brain, practice } from './bot-brain.js';
 
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x)), rand = (a, b) => a + Math.random() * (b - a), pick = l => l[Math.floor(Math.random() * l.length)];
 const gauss = () => Math.sqrt(-2 * Math.log(1 - Math.random())) * Math.cos(2 * Math.PI * Math.random());
@@ -14,41 +15,58 @@ const V = new THREE.Vector3();
 
 // what both sides share: the match's record, and habits that only the end of a match can judge
 class Bot {
-  constructor(side, learners, habits) {
-    this.side = side; this.habits = habits;
+  // kind: nothing for the player's opponent, 'self' for a match against itself, 'seen' for the eye that only watches
+  constructor(side, learners, habits, kind) {
+    this.side = side; this.habits = habits; this.kind = kind; this.plan = null;
     const names = Object.entries(habits).flatMap(([k, l]) => tag(k, l));
     this.L = [...learners, new Learner(names, {}, { doubt: 0.35, noise: 1 })];
     this.last = this.L.length - 1;
+    if (kind === 'seen') return;
     relive(side, this.L);
-    this.L.forEach(l => l.solve());
+    this.bold = side === 'horde' ? Math.max(0.3, 1 - 0.09 * practice(side)) : 1;   // with the zombies it tries fewer new things the more it knows; with the rifle that made it worse
     this.before = this.L.map(l => l.mean.slice());
-    this.par = usual(side);
-    const w = this.L[this.last].draw();   // this match's habits
+    this.par = usual(side, kind);
+    const w = this.L[this.last].draw(this.bold);   // this match's habits
     this.way = Object.fromEntries(Object.entries(habits).map(([k, l]) => [k, l.reduce((a, b) => w[this.L[this.last].at[k + ':' + a]] >= w[this.L[this.last].at[k + ':' + b]] ? a : b)]));
   }
-  start(g) { this.g = g; this.D = g.duel; this.rec = { at: Date.now(), map: this.D.map, t: 0, end: 0, rows: [] }; this.wait = 0.6; this.begin?.(); }
+  start(g) { this.g = g; this.D = g.duel; this.rec = { at: Date.now(), map: this.D.map, t: 0, end: 0, rows: [] }; this.wait = 0.6; this.begin();
+    if (!this.kind) { this.eye = this.side === 'sniper' ? new HordeBot('seen') : new SniperBot('seen'); this.eye.start(g); this.eye.owner = this; }
+  }
   learn(k, x, r) { note(this.rec.rows, k, x, clamp(r, -3, 4)); }   // written down now, learned from after the match
   // Written down at the end, and whenever the app is hidden or the match is left: what was learned counts even then.
   save() {
     if (!this.rec || this.rec.end || this.D.t < 20) return;
     this.rec.t = Math.floor(this.D.t);
-    remember(this.side, this.rec);
+    if (this.kind !== 'seen' || this.rec.rows.length) remember(this.side, this.rec, this.kind);
+    this.eye?.save();
   }
   finish() {
     if (this.rec.end) return;
-    this.close?.();
+    this.close();
+    if (this.kind === 'seen') { this.save(); this.rec.end = 1; delete this.rec.rows.seen; return; }
     const T = Math.max(20, this.D.t), good = Math.log(T / this.par) / 0.22 * (this.side === 'sniper' ? 1 : -1), l = this.L[this.last];
     this.learn(this.last, l.mix(...Object.entries(this.way).map(([k, v]) => k + ':' + v)), good);
-    this.save(); this.rec.end = 1; this.rec.t = Math.floor(this.D.t); remember(this.side, this.rec);
-    study(this.L, this.rec.rows);
+    this.eye?.finish();
+    Object.assign(this.rec, { way: Object.values(this.way).join(' '), sent: this.D.sent, kills: this.g.stats.kills });
+    this.save(); this.rec.end = 1; this.rec.t = Math.floor(this.D.t); this.grow();
+    if (!this.kind) brain().due = Math.min(6, brain().due + 2);   // matches against itself, as soon as there is time
+    else if (this.side === 'horde') brain().due = Math.max(0, brain().due - 1);
+    remember(this.side, this.rec, this.kind);
+    study(this.L, this.rec.rows); this.L.forEach(l => l.solve());
     delete this.rec.rows.seen;
   }
+  grow() {}   // what practice does to its body
+  // what happens on the field, for the side that cares
+  bitten(n, z) { this.eye?.bitten(n, z); }
+  fell(z) { this.eye?.fell(z); }
+  boomed(...a) { this.eye?.boomed(...a); }
+  saw() {}
   // How far the best of a group stands out from the rest of it, and how much of that is new since the match began.
   leader(k, names) {
     const l = this.L[k], at = names.map(n => l.at[n]), top = v => { const best = at.reduce((a, b) => v[a] >= v[b] ? a : b); return [best, v[best] - at.reduce((s, i) => s + v[i], 0) / at.length]; };
     const [best, lead] = top(l.mean), was = this.before[k];
     const doubt = l.unsure([[best, 1], ...at.map(i => [i, -1 / at.length])]);   // too unsure to say so: nothing learned yet
-    return { name: l.names[best].split(':')[1], lead, fresh: lead < doubt * 0.8 ? 0 : lead - (was[best] - at.reduce((s, i) => s + was[i], 0) / at.length) };
+    return { name: l.names[best].split(':')[1], lead, sure: lead / doubt, fresh: lead < doubt * 0.8 ? 0 : lead - (was[best] - at.reduce((s, i) => s + was[i], 0) / at.length) };
   }
   // The two or three clearest things this match taught it, in words.
   lessons() {
@@ -56,10 +74,12 @@ class Bot {
     for (const x of l) if (!had.has(x.kind) && out.length < 3) { had.add(x.kind); out.push(x.text); }
     return out.length ? out : ['Nothing certain yet. It noted what worked and keeps trying things.'];
   }
-  stop() { if (this.rec && !this.rec.end) this.save(); }
+  // What it is surest of by now, for the ledger.
+  knows() { const had = new Set(); return this.taught().filter(x => x.sure > 1).sort((a, b) => b.sure - a.sure).filter(x => !had.has(x.kind) && had.add(x.kind)).slice(0, 5).map(x => x.text); }
+  stop() { if (this.rec && !this.rec.end && this.D.t >= 20) { this.grow(); this.save(); } }
 }
 // how long matches usually last, the latest counting most
-export function usual(side) { let s = 330 * 1.5, n = 1.5; for (const m of matches(side)) if (m.end) { s = s * 0.85 + m.t; n = n * 0.85 + 1; } return s / n; }
+export function usual(side, kind) { let s = 330 * 1.5, n = 1.5; for (const m of kind ? brain()[kind][side] : matches(side)) if (m.end) { s = s * 0.85 + m.t; n = n * 0.85 + 1; } return s / n; }
 
 // ================================================================ the bot sends the horde
 const LANES = { left: -34, midleft: -17, middle: 0, midright: 17, right: 34, both: 0 }, PACK = { one: 1, five: 5, ten: 10 };
@@ -69,28 +89,35 @@ const SEND = ['base', 'late', ...tag('unit', UNITS), ...tag('pack', Object.keys(
 const TRICK = TRICKS.flatMap(t => tag(t.key, ['few', 'some', 'many']));
 
 export class HordeBot extends Bot {
-  constructor() {
+  constructor(kind) {
     super('horde', [
       new Learner(SEND, { base: [0.8, 0.5], hp: [0.05, 0.05], claws: [0.05, 0.05], legs: [0.03, 0.05], busy: [0, 0.15], away: [0, 0.15], ...Object.fromEntries([0, 1, 2].flatMap(m => tag('map' + m, Object.keys(LANES)).map(k => [k, [0, 0.12]]))) }, { doubt: 0.25, noise: 0.6 }),
       new Learner(TRICK, {}, { doubt: 0.4, noise: 0.9 }),
-    ], { share: ['little', 'half', 'most'], calm: ['now', 'waits'] });
+    ], { share: ['little', 'half', 'most'], calm: ['now', 'waits'], rhythm: ['steady', 'waves', 'flood'] }, kind);
   }
   begin() {
-    Object.assign(this, { open: [], purse: 0, goal: null, goalT: 3, next: null, nextT: 0, seen: this.D.brains, tapT: 2, rate: 1, bites: 0, pace: null, tries: [], plan: null, spend: DUEL.brainRate });
+    Object.assign(this, { open: [], purse: 0, goal: null, goalT: 3, next: null, nextT: 0, seen: this.D.brains, tapT: 2, rate: 1, bites: 0, tries: [], spend: DUEL.brainRate, rush: false, scoutT: 2 });
   }
   order(m) { this.g.duelHear(m); }
   level(k) { return this.D.lv.horde[k]; }
 
-  step(dt) {
-    const D = this.D, g = this.g;
-    if (D.brains > this.seen) this.purse += this.goal ? (D.brains - this.seen) * { little: 0.3, half: 0.5, most: 0.7 }[this.way.share] : 0;
-    this.seen = D.brains;
+  // the scores of what was sent, by the bot or by the player it watches
+  look(dt) {
+    const D = this.D;
     const bit = this.bites - (this.bitesWas || 0); this.bitesWas = this.bites;
     this.flow = (this.flow || 0) + (bit / dt - (this.flow || 0)) * Math.min(1, dt / 25);   // wall damage a second, lately
-    if ((this.wait -= dt) > 0) return;
-    this.wait = 0.2;
     for (const p of this.open) if ((p.left <= 0 && D.t > p.t + 3) || D.t > p.t + 60) this.score(p);
     this.open = this.open.filter(p => !p.done);
+    for (const t of this.tries) if (D.t > t.t + 16) { t.done = true; this.learn(1, t.x, clamp((this.bites - t.bites) / 16 / Math.max(3, t.flow) - 1, -1, 3) * 0.7); }
+    this.tries = this.tries.filter(t => !t.done);
+  }
+  step(dt) {
+    const D = this.D;
+    this.eye?.look(dt); this.look(dt);
+    if (D.brains > this.seen) this.purse += this.goal ? (D.brains - this.seen) * { little: 0.3, half: 0.5, most: 0.7 }[this.way.share] : 0;
+    this.seen = D.brains;
+    if ((this.wait -= dt) > 0) return;
+    this.wait = 0.2;
     this.tricks();
     this.shop();
     this.send();
@@ -104,8 +131,9 @@ export class HordeBot extends Bot {
     if (g.fogT > 0) x.push('fog'); if (g.roarT > 0) x.push('roar'); if (g.zombies.some(z => z.decoy && z.alive)) x.push('decoy'); if (D.moon) x.push('moon');
     return x;
   }
+  now(seen) { return this.L[0].mix('base', { late: this.D.t / 300, hp: this.level('hp'), claws: this.level('claws'), legs: this.level('legs') }, ...seen); }
   plans(w) {
-    const D = this.D, L = this.L[0], x0 = L.mix('base', { late: D.t / 300, hp: this.level('hp'), claws: this.level('claws'), legs: this.level('legs') }, ...this.scene()), base = sum(w, x0);
+    const D = this.D, L = this.L[0], base = sum(w, this.now(this.scene()));
     let best = null;
     for (const unit of duelUnits(D.lv.horde)) {
       if ((D.cardCD[unit] || 0) > 3) continue;
@@ -123,22 +151,48 @@ export class HordeBot extends Bot {
   send() {
     const D = this.D, L = this.L[0];
     if (D.t < this.tapT) return;
-    if (!this.next) { this.next = this.plans(this.w = L.draw()); this.nextT = D.t; if (!this.next) return; }
+    // some matches it saves up first and then sends all of it at once
+    const hold = { steady: 0, waves: 25, flood: 55 }[this.way.rhythm];
+    if (hold) {
+      const pot = D.brains - (this.goal ? this.purse : 0), full = Math.max(60, D.income * hold);
+      this.rush = this.rush ? pot > full * 0.15 : pot >= full;
+      if (!this.rush) {   // in the opening a lone walker now and then, so the field is not empty
+        if (D.t < 45 && !this.g.aliveCount() && D.t > this.scoutT) { this.order({ d: ['walker', rand(-30, 30), rand(-40, -33), 1] }); this.seen = D.brains; this.scoutT = D.t + rand(13, 18); }
+        return;
+      }
+    }
+    if (!this.next) { this.next = this.plans(L.draw(this.bold)); this.nextT = D.t; if (!this.next) return; }
     const N = this.next, U = duelUnit(N.unit), n = PACK[N.pack] * (N.lane === 'both' ? 2 : 1), free = D.brains - (this.goal ? this.purse : 0), room = DUEL.maxUnits - this.g.aliveCount();
     if (free < U.cost * n || room < Math.min(n, 5) || (D.cardCD[N.unit] || 0) > 0.1) { if (D.t - this.nextT > 45) this.next = null; return; }
     // a patient one waits a little for the sniper to reload or look away
     const seen = this.scene();
     if (this.way.calm === 'waits' && !seen.includes('busy') && D.t - this.nextT < 7 && this.nextT > 0 && L.know('busy') > -0.05) return;
-    const x = [...L.mix('base', { late: D.t / 300, hp: this.level('hp'), claws: this.level('claws'), legs: this.level('legs') }, ...seen), ...N.x], p = this.plan = { t: D.t, x, left: 0, dmg: 0, cost: 0 }, was = D.brains, before = D.ids;
-    for (const lx of N.lane === 'both' ? [-34, 34] : [LANES[N.lane]]) {
-      const count = this.g.zombies.length; D.cardCD[N.unit] = 0;
-      this.order({ d: [N.unit, clamp(lx + rand(-5, 5), -DEPLOY.xMax, DEPLOY.xMax), rand(-40, -33), PACK[N.pack]] });
-      p.left += this.g.zombies.length - count;
-    }
-    p.cost = was - D.brains; this.seen = D.brains; this.plan = null;
-    if (p.cost > 0) { this.open.push(p); this.spend += (p.cost / Math.max(1, D.t - (this.sentAt || 0)) - this.spend) * 0.2; this.sentAt = D.t; }
+    const p = this.group([...this.now(seen), ...N.x], () => {
+      for (const lx of N.lane === 'both' ? [-34, 34] : [LANES[N.lane]]) {
+        D.cardCD[N.unit] = 0;
+        this.order({ d: [N.unit, clamp(lx + rand(-5, 5), -DEPLOY.xMax, DEPLOY.xMax), rand(-40, -33), PACK[N.pack]] });
+      }
+    });
+    this.seen = D.brains;
+    if (p.cost > 0) { this.spend += (p.cost / Math.max(1, D.t - (this.sentAt || 0)) - this.spend) * 0.2; this.sentAt = D.t; }
     this.next = null; this.tapT = D.t + rand(0.45, 1.1);
   }
+  // send a group and keep an eye on what it does
+  group(x, send) {
+    const p = { t: this.D.t, x, left: 0, dmg: 0, cost: 0 }, was = this.D.brains, count = this.g.zombies.length, by = this.owner || this;
+    by.plan = p; send(); by.plan = null;
+    p.left = this.g.zombies.length - count; p.cost = was - this.D.brains;
+    if (p.cost > 0) this.open.push(p);
+    return p;
+  }
+  // the player sends some, or uses a trick: the bot learns from that too
+  sends(key, x, n, send) {
+    const D = this.D, pack = n >= 10 && key !== 'boss' ? 'ten' : n >= 5 && key !== 'boss' ? 'five' : 'one', lane = Object.keys(LANES).filter(k => k !== 'both').reduce((a, b) => Math.abs(LANES[a] - x) <= Math.abs(LANES[b] - x) ? a : b);
+    this.group([...this.now(this.scene()), ...this.L[0].mix('unit:' + key, 'pack:' + pack, 'lane:' + lane, 'map' + D.map + ':' + lane)], send);
+  }
+  tricked(key) { const n = this.crowd(); this.tries.push({ t: this.D.t, x: this.L[1].mix(key + ':' + n[1]), bites: this.bites, flow: this.flow || 0 }); }
+  count() { return this.rec.rows.reduce((s, r) => s + (r[0] === 0 ? r[2] : 0), 0); }
+  crowd() { const n = this.g.zombies.filter(z => z.alive && !z.decoy && z.state !== 'rise').length; return [n, n < 6 ? 'few' : n < 16 ? 'some' : 'many']; }
   bitten(n, z) { this.bites += n; if (z.plan) z.plan.dmg += n; }
   fell(z) { if (z.plan) z.plan.left--; }
   score(p) {
@@ -150,17 +204,15 @@ export class HordeBot extends Bot {
 
   // ------------------------------------------------- tricks: when to use them, by how many are out there
   tricks() {
-    const D = this.D, g = this.g, L = this.L[1], n = g.zombies.filter(z => z.alive && !z.decoy && z.state !== 'rise').length, size = n < 6 ? 'few' : n < 16 ? 'some' : 'many';
-    for (const t of this.tries) if (D.t > t.t + 16) { t.done = true; this.learn(1, t.x, clamp((this.bites - t.bites) / 16 / Math.max(3, t.flow) - 1, -1, 3) * 0.7); }
-    this.tries = this.tries.filter(t => !t.done);
+    const D = this.D, L = this.L[1], [n, size] = this.crowd();
     if (D.t < 12 || n < 2) return;
     for (const T of TRICKS) {
       if (D.wait[T.key] > 0 || (T.key === 'roar' && !this.level('roar')) || D.t < (this['held' + T.key] || 0)) continue;
-      const w = L.draw(), v = s => w[L.at[T.key + ':' + s]], best = Math.max(v('few'), v('some'), v('many'));
+      const w = L.draw(this.bold), v = s => w[L.at[T.key + ':' + s]], best = Math.max(v('few'), v('some'), v('many'));
       if (v(size) < best && D.t < (this['due' + T.key] ||= D.t + 40)) { this['held' + T.key] = D.t + 2; continue; }   // a better moment may come
       this['due' + T.key] = 0;
+      this.tricked(T.key);
       this.order({ a: T.key });
-      this.tries.push({ t: D.t, x: L.mix(T.key + ':' + size), bites: this.bites, flow: this.flow });
       return;
     }
   }
@@ -175,7 +227,7 @@ export class HordeBot extends Bot {
       return;
     }
     if (D.t < this.goalT) return;
-    const w = L.draw(), left = clamp(this.par * 1.1 - D.t, 50, 260), r = Math.max(0.35, this.rate), spend = Math.max(D.income, this.spend) * left, W = k => w[L.at[k]], gain = v => clamp(2 * v / r, -0.5, 0.8) * spend;
+    const w = L.draw(this.bold), left = clamp(this.par * 1.1 - D.t, 50, 260), r = Math.max(0.35, this.rate), spend = Math.max(D.income, this.spend) * left, W = k => w[L.at[k]], gain = v => clamp(2 * v / r, -0.5, 0.8) * spend;
     const units = duelUnits(lv), top = Math.max(...units.map(u => W('unit:' + u))), fresh = ['soldier', 'bloater', 'brute', 'boss'][lv.breed];
     const worth = {
       hp: gain(W('hp')), claws: gain(W('claws')), legs: gain(W('legs')), hunger: D.income / (1 + 0.2 * lv.hunger) * 0.2 * left, breed: fresh ? gain(W('unit:' + fresh) - top) : 0,
@@ -189,12 +241,14 @@ export class HordeBot extends Bot {
   taught() {
     const PLACE = { left: 'your far left', midleft: 'your left', middle: 'the middle', midright: 'your right', right: 'your far right', both: 'both sides at once' }, NAME = { walker: 'Walkers', runner: 'Runners', soldier: 'Soldiers', bloater: 'Bloaters', brute: 'Brutes', boss: 'Butchers' }, out = [];
     const u = this.leader(0, tag('unit', UNITS)), p = this.leader(0, tag('pack', Object.keys(PACK))), l = this.leader(0, tag('lane', Object.keys(LANES)));
-    out.push({ kind: 'unit', size: u.fresh, text: `${NAME[u.name]} hurt your wall most. It will send more of them.` });
-    out.push({ kind: 'pack', size: p.fresh, text: p.name === 'one' ? 'Single zombies work better on you than groups.' : `Groups of ${PACK[p.name]} work better on you than ${p.name === 'ten' ? 'small ones' : 'single zombies'}.` });
-    out.push({ kind: 'lane', size: l.fresh * 1.2, text: l.name === 'both' ? 'You have trouble with both sides at once.' : `You are weakest on ${PLACE[l.name]}.`.replace('weakest on the', 'weakest in the') });
+    out.push({ kind: 'unit', sure: u.sure, size: u.fresh, text: `${NAME[u.name]} hurt your wall most. It will send more of them.` });
+    out.push({ kind: 'pack', sure: p.sure, size: p.fresh, text: p.name === 'one' ? 'Single zombies work better on you than groups.' : `Groups of ${PACK[p.name]} work better on you than ${p.name === 'ten' ? 'small ones' : 'single zombies'}.` });
+    out.push({ kind: 'lane', sure: l.sure, size: l.fresh * 1.2, text: l.name === 'both' ? 'You have trouble with both sides at once.' : `You are weakest on ${PLACE[l.name]}.`.replace('weakest on the', 'weakest in the') });
     const busy = this.L[0].know('busy'), bw = this.before[0][this.L[0].at.busy];
-    if (busy > 0.04 && busy > this.L[0].unsure([[this.L[0].at.busy, 1]]) * 0.8) out.push({ kind: 'busy', size: (busy - bw) * 1.5, text: 'It pays to attack while you reload or shop.' });
-    for (const T of TRICKS) { const t = this.leader(1, tag(T.key, ['few', 'some', 'many'])); if (t.name !== 'few') out.push({ kind: 'trick', size: t.fresh * 0.25, text: `${T.name} work${T.key === 'decoy' ? '' : 's'} best with ${t.name === 'many' ? 'a big horde' : 'a small group'} on the field.` }); }
+    const doubt = this.L[0].unsure([[this.L[0].at.busy, 1]]), r = this.leader(this.last, tag('rhythm', this.habits.rhythm));
+    out.push({ kind: 'rhythm', sure: r.sure, size: r.fresh * 0.2, text: { steady: 'A steady stream works better on you than saving up for a rush.', waves: 'Saving up for short rushes works on you.', flood: 'Saving up for one huge rush works best on you.' }[r.name] });
+    if (busy > 0.04 && busy > doubt * 0.8) out.push({ kind: 'busy', sure: busy / doubt, size: (busy - bw) * 1.5, text: 'It pays to attack while you reload or shop.' });
+    for (const T of TRICKS) { const t = this.leader(1, tag(T.key, ['few', 'some', 'many'])); if (t.name !== 'few') out.push({ kind: 'trick' + T.key, sure: t.sure, size: t.fresh * 0.25, text: `${T.name} work${T.key === 'decoy' ? '' : 's'} best with ${t.name === 'many' ? 'a big horde' : 'a small group'} on the field.` }); }
     return out;
   }
 }
@@ -209,39 +263,72 @@ const HARM = { walker: 6, runner: 5, soldier: 8, bloater: 16, brute: 16, boss: 4
 
 // The hand. It swings too far (by HAND.over) and lets recoil climb, and does not know by how much. It sees where each swing
 // and each shot ended up, and after every match corrects itself by a part of what it was off: it takes some matches to get steady.
-const HAND = { over: 0.9, rate: 0.14 };
+export const HAND = { over: 0.9, rate: 0.14 };
 export function hands() {
-  const h = { swing: 0, pull: 0 };   // how much shorter to swing, how much recoil to hold down
-  for (const m of matches('sniper')) if (m.hand) for (const k of ['swing', 'pull']) { const [n, off] = m.hand[k]; if (n > 5) h[k] = clamp(h[k] + HAND.rate * off / n, 0, 1); }
-  return h;
+  const m = brain();
+  if (!m.hand) { m.hand = { swing: 0, pull: 0 }; for (const r of matches('sniper')) steady(r.hand); }
+  return { ...m.hand };   // how much shorter to swing, how much recoil to hold down
 }
+function steady(seen, part = 1) {
+  const h = brain().hand;
+  if (seen) for (const k of ['swing', 'pull']) { const [n, off] = seen[k]; if (n > 5) h[k] = clamp(h[k] + HAND.rate * part * off / n, 0, 1); }
+}
+// Practice also makes it quicker to react and steadier: up to 45% and 50%.
+export function body() { const k = 1 - Math.exp(-practice('sniper') / 14); return { quick: 1 - 0.45 * k, still: 1 - 0.5 * k }; }
 
 export class SniperBot extends Bot {
-  constructor() {
+  constructor(kind) {
     super('sniper', [
       new Learner(SHOT, { base: [0.8, 0.4], head: [0.6, 0.6] }, { doubt: 0.5, noise: 0.8 }),
       new Learner(POWER, { base: [0.9, 0.5], dmg: [0.06, 0.07], speed: [0.06, 0.07], mag: [0.06, 0.07], ...Object.fromEntries([1, 2, 3, 4].map(i => ['rifle:' + i, [0.12 * i, 0.3]])), ...Object.fromEntries([1, 2, 3].map(i => ['auto:' + i, [0.12 * i, 0.3]])), ...Object.fromEntries([1, 2].map(i => ['rocket:' + i, [0.12 * i, 0.3]])) }, { doubt: 0.2, noise: 0.35 }),
       new Learner(TIME, { base: [0.5, 0.3], fresh: [0.3, 0.2], turn: [0.4, 0.3], swap: [0.6, 0.3], bolt: [0.5, 0.3] }, { doubt: 0.25, noise: 0.4 }),
-    ], { first: ['nearest', 'soon', 'any'], repair: ['late', 'half', 'early'], strike: ['small', 'crowd'] });
+    ], { first: ['nearest', 'soon', 'any'], repair: ['late', 'half', 'early'], strike: ['small', 'crowd'] }, kind);
   }
   begin() {
     const g = this.g;
+    if (this.kind === 'seen') { Object.assign(this, { targets: [], left: [], took: 0, workT: 0, burst: null }); return; }
+    this.skill = body();
     Object.assign(this, { yaw: 0, pitch: -0.2, off: [0, 0], kick: 0, act: null, busy: 0.8, shopT: rand(4, 7), left: [], work: 0, workT: 0, took: 0, hand: hands(), lanes: matches('sniper').slice(-8).flatMap(m => m.lanes || []), rec: { ...this.rec, lanes: [], hand: { swing: [0, 0], pull: [0, 0] }, hits: 0 } });
     g.yaw = 0; g.pitch = -0.2;
   }
   // where the player sends from: the bot looks there when it is quiet
   saw(key, x) { this.rec.lanes.push(Math.round(x)); if (this.rec.lanes.length > 60) this.rec.lanes.splice(Math.floor(Math.random() * 60), 1); }
-  bitten() {}
-  fell() {}
   boomed(p, radius, dmg) {   // just before a blast does its damage
     let done = 0;
     for (const z of this.g.zombies) if (z.alive) { const d = Math.hypot(z.pos.x - p.x, z.pos.z - p.z); if (d < radius) done += Math.min(z.hp, dmg * (1 - d / radius * 0.6)); }
     this.took += done;
     const S = this.left.shift(); if (S) this.learn(0, S.x, done / S.dmg);
   }
+  grow() { hands(); steady(this.rec.hand, this.kind ? 0.5 : 1); }
+  // The player shoots, just before the round does its damage. Shots at the same one within a moment are one action.
+  shoots(from, dir, slot, shot) {
+    const g = this.g, w = slot.w, yaw = Math.atan2(-dir.x, -dir.z), pitch = Math.asin(dir.y);
+    if (shot) for (const h of shot.res) if (h.kind === 'z') this.took += Math.min(h.dmg.dmg, h.z.hp);
+    let z = null, near = 1e9, high = 0;
+    for (const o of this.targets) {
+      const dx = o.pos.x - from.x, dz = o.pos.z - from.z, l = Math.hypot(dx, dz), up = o.pos.y + o.scale * 1.02 - from.y, off = Math.hypot(Math.atan2(-dx, -dz) - yaw, Math.atan2(up, l) - pitch) * l;
+      if (o.alive && off < 1.6 + o.scale && off < near) { near = off; z = o; high = from.y + Math.tan(pitch) * l - o.pos.y; }
+    }
+    if (!z) return;
+    const head = w.cls !== 'rocket' && high > z.scale * 1.27, B = this.burst, x = this.kinds(z, Math.hypot(z.pos.x, z.pos.z), w.cls, null, head, this.targets);
+    if (w.cls === 'rocket') { this.left.push({ x, dmg: w.dmg }); return; }
+    const land = shot.res.reduce((s, h) => s + (h.kind === 'z' ? h.dmg.dmg : 0), 0) / w.dmg;
+    if (B && B.z === z && B.w === w && g.time - B.t < 0.7) { B.n++; B.land += land; return; }
+    this.shot(); this.burst = { z, w, x, t: g.time, n: 1, land };
+  }
+  count() { return this.rec.rows.reduce((s, r) => s + (r[0] === 0 ? r[2] : 0), 0); }
+  shot() { const B = this.burst; if (B) this.learn(0, B.x, B.land / B.n); this.burst = null; }
+  look(dt) {
+    const D = this.D;
+    this.targets = this.g.zombies.filter(z => z.alive && z.state !== 'rise' && !z.decoy);
+    if (this.targets.length && !D.shopping) this.workT += dt;
+    if (this.workT > 10) this.review();
+    if (this.burst && this.g.time - this.burst.t > 0.7) this.shot();
+  }
 
   step(dt) {
     const g = this.g, D = this.D;
+    this.eye?.look(dt);
     g.tickGuns(dt);
     this.kick *= Math.exp(-dt * 7);
     const see = g.fogT > 0 && D.flareT <= 0 ? 32 : 130;
@@ -261,24 +348,28 @@ export class SniperBot extends Bot {
   }
 
   // ------------------------------------------------- whom to shoot, with what, where, and how carefully
+  // how a shot at z is described
+  kinds(z, d, gun, care, head, all) {
+    const n = gun === 'rocket' ? all.filter(o => o !== z && Math.hypot(o.pos.x - z.pos.x, o.pos.z - z.pos.z) < 5).length : 0;
+    return this.L[0].mix('base', 'gun:' + gun, gun + ':' + reach(d), ...(care ? ['care:' + care] : []), ...(head ? ['head', 'head:' + reach(d), ...(care ? ['headcare:' + care] : [])] : []), ...(z.def.lean ? ['fast'] : []), ...(z.scale > 1.3 ? ['big'] : []), ...(head && z.helmet ? ['helmet'] : []), ...(gun === 'rocket' ? ['crowd:' + (n < 2 ? 'few' : n < 5 ? 'some' : 'many')] : []));
+  }
   choose() {
-    const g = this.g, L = this.L[0], w = L.draw(), clock = this.L[2], tw = clock.mean, rush = { nearest: 5, soon: 14, any: 40 }[this.way.first], ready = GUNS.filter(c => g.slots[c] && g.slots[c].reloading <= 0 && g.slots[c].ammo > 0);
+    const g = this.g, L = this.L[0], w = L.draw(this.bold), clock = this.L[2], tw = clock.mean, rush = { nearest: 5, soon: 14, any: 40 }[this.way.first], ready = GUNS.filter(c => g.slots[c] && g.slots[c].reloading <= 0 && g.slots[c].ammo > 0);
     if (!ready.length) return null;
     const list = this.targets.map(z => {
       const d = Math.hypot(z.pos.x, z.pos.z), eta = Math.max(0, (WALL_Z - z.pos.z) / Math.max(0.3, z.speed));
       return { z, d, worth: HARM[z.type] * (Math.exp(-eta / rush) + 0.12) };
     }).sort((a, b) => b.worth - a.worth).slice(0, 9);
     let best = null;
-    const base = w[0];
     for (const t of list) {
-      const z = t.z, far = reach(t.d), turn = Math.abs(Math.atan2(-z.pos.x, -z.pos.z) - this.yaw);
-      const near = list.filter(o => o !== t && Math.hypot(o.z.pos.x - z.pos.x, o.z.pos.z - z.pos.z) < 5), crowd = near.length < 2 ? 'few' : near.length < 5 ? 'some' : 'many';
+      const z = t.z, turn = Math.abs(Math.atan2(-z.pos.x, -z.pos.z) - this.yaw);
+      const near = list.filter(o => o !== t && Math.hypot(o.z.pos.x - z.pos.x, o.z.pos.z - z.pos.z) < 5), all = list.map(o => o.z);
       for (const gun of ready) {
         const slot = g.slots[gun], r = slot.w, shots = r.cls === 'auto' ? Math.max(1, 0.7 / r.bolt) : 1, fresh = z !== this.held;
         const when = clock.mix('base', 'gun:' + gun, { fresh: +fresh, turn: Math.round(turn * 4) / 4, swap: g.cls === gun ? 0 : 1, bolt: Math.round(Math.max(0, slot.chamber) * 4) / 4 }), seconds = sum(tw, when) + (r.reload / r.mag) * shots * 0.4;
         if (gun === 'rocket' && t.d < 24) continue;
         for (const care in CARE) for (const head of gun === 'rocket' ? [0] : [0, 1]) {
-          const x = L.mix('base', 'gun:' + gun, gun + ':' + far, 'care:' + care, ...(head ? ['head', 'head:' + far, 'headcare:' + care] : []), ...(z.def.lean ? ['fast'] : []), ...(z.scale > 1.3 ? ['big'] : []), ...(head && z.helmet ? ['helmet'] : []), ...(gun === 'rocket' ? ['crowd:' + crowd] : []));
+          const x = this.kinds(z, t.d, gun, care, head, all);
           const part = Math.max(0.02, sum(w, x)), lands = part * r.dmg * shots, most = head ? z.def.headMult * (r.hs || 1) : 1;
           let worth = t.worth * Math.min(1, lands / z.hp, shots * part / most);   // a head shot that misses does nothing, however hard it would have hit
           if (gun === 'rocket') for (const o of near) worth += o.worth * Math.min(1, lands / 2 / o.z.hp);
@@ -306,7 +397,7 @@ export class SniperBot extends Bot {
       this.act = A; A.fired = 0; A.landed = 0; A.from = g.time;
       if (g.cls !== A.gun) g.switchWeapon(A.gun);
       if (A.fresh === false) { A.t = 0.05; return; }   // still on the same one
-      this.held = A.z; A.t = rand(0.28, 0.52);   // the time it takes to see and to decide
+      this.held = A.z; A.t = rand(0.28, 0.52) * this.skill.quick;   // the time it takes to see and to decide
       const q = this.point(A), jx = Math.atan2(-q.x, -q.z) - this.yaw, jy = Math.asin((q.y - EYE.y) / Math.hypot(q.x, q.y - EYE.y, q.z)) - this.pitch;
       const far = (1 + HAND.over) * (1 - this.hand.swing) * (1 + gauss() * 0.12) - 1, S = this.rec.hand.swing;
       if (Math.hypot(jx, jy) > 0.05) { S[0]++; S[1] = +(S[1] + far).toFixed(3); }
@@ -316,7 +407,7 @@ export class SniperBot extends Bot {
     if (A.t > 0) { A.t -= dt; return; }
     const q = this.point(A), dx = q.x - EYE.x, dy = q.y - EYE.y, dz = q.z - EYE.z, l = Math.hypot(dx, dy, dz), yaw = Math.atan2(-dx, -dz), pitch = Math.asin(dy / l);
     // the hand closes in on the point, and never holds quite still
-    const still = g.cls === 'sniper' ? 0.0026 : g.cls === 'rocket' ? 0.006 : 0.005, k = Math.exp(-dt / 0.2), s = still * Math.sqrt(1 - k * k);
+    const still = this.skill.still * (g.cls === 'sniper' ? 0.0026 : g.cls === 'rocket' ? 0.006 : 0.005), k = Math.exp(-dt / 0.2), s = still * Math.sqrt(1 - k * k);
     this.off = this.off.map(o => o * k + gauss() * s);
     const step = 1 - Math.exp(-dt * 11);
     this.yaw += (yaw + this.off[0] - this.yaw) * step; this.pitch += (pitch + this.off[1] - this.pitch) * step;
@@ -377,7 +468,7 @@ export class SniperBot extends Bot {
     this.took = 0; this.workT = 0;
   }
   shop() {
-    const g = this.g, D = this.D, lv = D.lv.sniper, L = this.L[1], w = L.draw(), W = k => w[L.at[k]] ?? 0, wall = g.wallHp / g.wallMax;
+    const g = this.g, D = this.D, lv = D.lv.sniper, L = this.L[1], w = L.draw(this.bold), W = k => w[L.at[k]] ?? 0, wall = g.wallHp / g.wallMax;
     this.shopT = rand(4, 7);
     const low = { late: 0.35, half: 0.55, early: 0.78 }[this.way.repair];
     let got = 0;
@@ -404,19 +495,20 @@ export class SniperBot extends Bot {
   }
   close() {
     if (this.workT > 4) this.review();
+    if (this.kind === 'seen') { this.shot(); return; }
     this.rec.hits = Math.round(100 * this.g.stats.hits / Math.max(1, this.g.stats.shots));
   }
   taught() {
-    const out = [], old = this.hand, now = hands(), past = matches('sniper').filter(m => m.hits && m !== this.rec).slice(-1)[0], off = h => Math.round(100 * Math.abs((1 + HAND.over) * (1 - h.swing) - 1));
+    const out = [], rec = this.rec, old = rec ? this.hand : hands(), now = hands(), past = matches('sniper').filter(m => m.hits && m !== rec).slice(-1)[0], off = h => Math.round(100 * Math.abs((1 + HAND.over) * (1 - h.swing) - 1));
     if (off(now) < off(old) - 1) out.push({ kind: 'hand', size: (off(old) - off(now)) * 0.03, text: `A steadier hand: it swung ${off(old)}% too far, next time ${off(now)}%.` });
-    if (past && this.rec.hits > past.hits + 2) out.push({ kind: 'hits', size: 0.2, text: `It hit ${this.rec.hits}% of its shots, up from ${past.hits}%.` });
+    if (past && rec?.hits > past.hits + 2) out.push({ kind: 'hits', size: 0.2, text: `It hit ${rec.hits}% of its shots, up from ${past.hits}%.` });
     const NAME = { sniper: 'rifle', auto: 'machine gun', pistol: 'pistol', rocket: 'launcher' };
-    for (const f of ['near', 'mid', 'far']) { const l = this.L[0], v = g => l.know('gun:' + g) + l.know(g + ':' + f), b = this.before[0], w = g => b[l.at['gun:' + g]] + b[l.at[g + ':' + f]], best = ['sniper', 'auto', 'pistol'].reduce((a, c) => v(a) >= v(c) ? a : c); if (v(best) > 0.05 + ['sniper', 'auto', 'pistol'].reduce((s, g) => s + v(g), 0) / 3) out.push({ kind: 'gun', size: (v(best) - w(best)) * 0.4, text: `The ${NAME[best]} hits best ${{ near: 'close to the wall', mid: 'halfway out', far: 'far out' }[f]}.` }); }
+    for (const f of ['near', 'mid', 'far']) { const l = this.L[0], v = g => l.know('gun:' + g) + l.know(g + ':' + f), b = this.before[0], w = g => b[l.at['gun:' + g]] + b[l.at[g + ':' + f]], best = ['sniper', 'auto', 'pistol'].reduce((a, c) => v(a) >= v(c) ? a : c); if (v(best) > 0.05 + ['sniper', 'auto', 'pistol'].reduce((s, g) => s + v(g), 0) / 3) out.push({ kind: 'gun', sure: 1.01, size: (v(best) - w(best)) * 0.4, text: `The ${NAME[best]} hits best ${{ near: 'close to the wall', mid: 'halfway out', far: 'far out' }[f]}.` }); }
     const h = this.leader(0, tag('head', FAR)), c = this.leader(0, tag('care', Object.keys(CARE)));
-    out.push({ kind: 'head', size: h.fresh * 0.4, text: `Head shots pay off most ${{ near: 'close to the wall', mid: 'halfway out', far: 'far out', edge: 'at the far edge' }[h.name]}.` });
-    out.push({ kind: 'care', size: c.fresh * 0.4, text: { quick: 'Quick shots beat careful ones against your horde.', steady: 'A short pause before each shot pays off.', careful: 'Taking time to aim pays off.' }[c.name] });
-    const lean = x => x.reduce((s, v) => s + Math.sign(Math.abs(v) > 8 ? v : 0), 0) / Math.max(1, x.length), x = this.rec.lanes, side = lean(x), was = lean(this.lanes);
-    if (x.length > 8 && Math.abs(side) > 0.3 && !(Math.abs(was) > 0.3 && was * side > 0)) out.push({ kind: 'lane', size: 0.15 + Math.abs(side) * 0.2, text: `You send most zombies from the ${side < 0 ? 'left' : 'right'}. It will watch that side.` });
+    out.push({ kind: 'head', sure: h.sure, size: h.fresh * 0.4, text: `Head shots pay off most ${{ near: 'close to the wall', mid: 'halfway out', far: 'far out', edge: 'at the far edge' }[h.name]}.` });
+    out.push({ kind: 'care', sure: c.sure, size: c.fresh * 0.4, text: { quick: 'Quick shots beat careful ones against your horde.', steady: 'A short pause before each shot pays off.', careful: 'Taking time to aim pays off.' }[c.name] });
+    const lean = x => x.reduce((s, v) => s + Math.sign(Math.abs(v) > 8 ? v : 0), 0) / Math.max(1, x.length), older = matches('sniper').filter(m => m !== rec).slice(-8).flatMap(m => m.lanes || []), x = rec ? rec.lanes : older, side = lean(x), was = rec ? lean(older) : 0;
+    if (x.length > 8 && Math.abs(side) > 0.3 && !(Math.abs(was) > 0.3 && was * side > 0)) out.push({ kind: 'lane', sure: Math.abs(side) * 5, size: 0.15 + Math.abs(side) * 0.2, text: `You send most zombies from the ${side < 0 ? 'left' : 'right'}. It will watch that side.` });
     return out;
   }
 }
@@ -426,4 +518,4 @@ const price2 = lv => duelPrice('sniper', 'strike', lv);
 export function botLink(game, side) {
   return { ready: true, quiet: 0, close() {}, wake() {}, blast() {}, send(m) { if (side === 'sniper' && m.e) for (const e of m.e) if (e.s || e.say) game.duelSee(e); } };
 }
-export const makeBot = side => side === 'sniper' ? new SniperBot() : new HordeBot();
+export const makeBot = (side, kind) => side === 'sniper' ? new SniperBot(kind) : new HordeBot(kind);

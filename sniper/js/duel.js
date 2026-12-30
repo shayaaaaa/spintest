@@ -161,7 +161,7 @@ export const DuelMixin = {
       sel: 'walker', pack: 1, sent: 0, count: 0, tick: 4, shopping: false, flags: 0,
       puppets: new Map(), gone: new Set(),
     };
-    this.snd = new DuelSound(this);
+    this.snd = this.quiet ? this.audio : new DuelSound(this);
     this.fogT = 0; this.roarT = 0; this.roarPow = 1.6; this.fogPuffT = 0; this.burrowN = 0;
     this.wallMax = DUEL.wall;
     this.begin(map);
@@ -277,7 +277,7 @@ export const DuelMixin = {
     if (D.brains < U.cost) { this.hint('NOT ENOUGH BRAINS'); return false; }
     if (D.count >= DUEL.maxUnits) { this.hint('THE FIELD IS FULL'); return false; }
     if (z < DEPLOY.zMin || z > DEPLOY.zMax || Math.abs(x) > DEPLOY.xMax) { this.hint('SEND ZOMBIES FROM THE GREEN ZONE'); this.zone.flash = 0.6; return false; }
-    if (D.host) { this.duelDeploy(key, x, z, D.pack); D.bot?.saw(key, x, D.pack); }
+    if (D.host) { D.bot.eye.sends(key, x, D.pack, () => this.duelDeploy(key, x, z, D.pack)); D.bot.saw(key, x); }
     else {
       D.link.send({ d: [key, +x.toFixed(1), +z.toFixed(1), D.pack] });
       D.brains -= U.cost; D.cardCD[key] = U.cd;
@@ -290,7 +290,7 @@ export const DuelMixin = {
   duelTrick(key) {
     const D = this.duel;
     if (D.t < 0 || this.state !== 'playing' || this.ending || D.wait[key] > 0 || (key === 'roar' && !D.lv.horde.roar)) return;
-    if (D.host) this.duelHear({ a: key });
+    if (D.host) { D.bot.eye.tricked(key); this.duelHear({ a: key }); }
     else { D.wait[key] = TRICKS.find(a => a.key === key).cd; D.link.send({ a: key }); }
     this.snd.trick(key);
     this.ui.feed({ fog: 'FOG: THE SNIPER CAN BARELY SEE', decoy: 'FAKES SENT: THEY FALL AT ONE HIT', roar: 'ROAR: THE HORDE RUNS' }[key], 'good');
@@ -461,7 +461,7 @@ export const DuelMixin = {
   duelBoom(p, radius, dmg, o) {
     const D = this.duel;
     if (!D.host) return;
-    D.bot?.boomed?.(p, radius, dmg);
+    D.bot?.boomed(p, radius, dmg);
     D.out.push({ boom: [+p.x.toFixed(1), +p.z.toFixed(1), radius] });
     if (D.crate && !o.fromBloater && Math.hypot(p.x - D.crate.x, p.y - D.crate.y, p.z - D.crate.z) < radius) this.duelCrateHit(dmg);
   },

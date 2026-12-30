@@ -65,7 +65,9 @@ Progress (cash, DNA, weapons, upgrades, stars) is saved on the device as you pla
 - `js/duel.js`: PvP rules, prices and balance, and what the two phones tell each other. Raise `PVP_VERSION` when the messages or the rules change
 - `js/duel-ui.js`: PvP lobby, shop, HUD and result
 - `js/bot.js`: the practice bot for PvP, as the sniper or with the zombies. It plays by the players' rules, through the same orders and guns
-- `js/bot-brain.js`: how the bot learns: every action is scored by what came of it and kept on the phone (`deadeye-outpost-bot-v1`, the last 40 matches a side), and after each match it learns from all of them
+- `js/bot-brain.js`: how the bot learns: every action is scored by what came of it and kept on the phone (`deadeye-outpost-bot-v1`). It learns from its matches against the player, from matches against itself, and from watching what the player does; the last two count for less
+- `js/gym.js`: where the bot plays against itself, on a second copy of the game without screen or sound, a few milliseconds at a time while the result is on screen
+- `js/ledger.js`: the bot's ledger: matches, charts, what it believes, and a plain-text report to copy
 - `js/net.js`: the direct link between two phones (WebRTC), set up with QR codes
 - `js/lib/qr.js`: draws and reads QR codes (see `js/lib/README.md`)
 - `js/icons.js`: small pictures shared by the menus

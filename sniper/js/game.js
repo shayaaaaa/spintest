@@ -602,7 +602,8 @@ class ViewModel {
 export class Game {
   constructor(canvas, ui, audio) {
     this.ui = ui; this.audio = audio; this.snd = null;
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    this.quiet = !canvas;   // no screen: a match played only in the bot's head (gym.js)
+    this.renderer = canvas ? new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' }) : ui;
     this.maxPR = Math.min(window.devicePixelRatio || 1, 2);
     this.pr = save.settings.quality === 'low' ? 1 : this.maxPR;
     this.renderer.setPixelRatio(this.pr);
@@ -1300,9 +1301,11 @@ export class Game {
     this.recoilYaw += (Math.random() - 0.5) * (r.cls === 'auto' ? 0.008 : 0.012) * r.recoil;
     this.shake += (r.cls === 'auto' ? 0.12 : 0.35) * r.recoil;
     if (slot.ammo === 0) this.later(r.bolt * 0.6, () => this.startReload(slot), true);
-    if (r.cls === 'rocket') { if (this.duel) this.duelShot(origin.clone().addScaledVector(dir, 20)); this.launchRocket(origin, dir, r); return; }
+    const eye = this.duel?.bot?.eye;   // the practice bot watches
+    if (r.cls === 'rocket') { eye?.shoots(origin, dir, slot, null); if (this.duel) this.duelShot(origin.clone().addScaledVector(dir, 20)); this.launchRocket(origin, dir, r); return; }
 
     const shot = this.traceShot(origin, dir);
+    eye?.shoots(origin, dir, slot, shot);
     // kill cam on the final kill, a boss kill, or now and then on a long headshot
     const kills = shot.res.filter(h => h.kind === 'z' && h.willKill);
     let cam = null;
@@ -1571,6 +1574,7 @@ export class Game {
   // Credit what the current mission has earned so far. Called every second, when the app is hidden,
   // and when a mission is decided, so closing the app or a dead battery never loses kills or cash.
   bankProgress(force = false) {
+    if (this.quiet) return;
     if (force) this.duel?.bot?.save();
     let changed = false;
     if ((this.mode === 'campaign' || this.mode === 'survival') && this.stats && this.banked) {

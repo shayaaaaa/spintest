@@ -257,7 +257,17 @@ body.duel #restartBtn { display: none; }
 .pbot { grid-column: 1 / -1; min-height: 70px; } .pbot b { font-size: 21px; }
 .plink { background: none; border: 0; padding: 6px 4px; font: inherit; font-size: 14px; color: var(--muted); text-decoration: underline; touch-action: manipulation; }
 .learned { background: rgba(240, 177, 58, .1); border: 1px solid rgba(240, 177, 58, .35); border-radius: 8px; padding: 6px 12px; font-size: 15px; line-height: 1.3; }
-.learned b { color: var(--brass); font-size: 13px; letter-spacing: .08em; text-transform: uppercase; } .learned ul { margin: 2px 0 0; padding-left: 18px; }
+.learned b { color: var(--brass); font-size: 13px; letter-spacing: .08em; text-transform: uppercase; } .learned ul { margin: 2px 0 0; padding-left: 18px; } .learned p { margin: 3px 0 0; font-size: 14px; color: var(--muted); } .trainNote:empty { display: none; }
+.ledger { width: min(860px, 100%); display: grid; gap: 10px; touch-action: pan-y; } .ledger .panel { padding: 10px 12px; overflow: visible; }
+.ledger .actions { justify-content: center; } .ledger .btn { min-height: 44px; } .ledger .pnote { justify-self: center; }
+.tally.ltop { grid-template-columns: repeat(3, 1fr); } .tally.ltop div { padding: 6px 4px; } .tally.ltop b { font-size: 24px; }
+.lsides { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 10px; }
+.lside { display: grid; gap: 5px; align-content: start; font-size: 15px; line-height: 1.3; min-width: 0; } .lside h3 { margin: 0; font-family: var(--display); font-weight: 400; font-size: 20px; }
+.lside p { margin: 0; } .lside ul { margin: 0; padding-left: 18px; } .lside .lbl { margin-top: 4px; font-size: 13px; letter-spacing: .08em; font-weight: 800; color: var(--brass); text-transform: uppercase; } .lhint, .lnone, .ltip, .lfact { font-size: 14px; color: var(--muted); }
+.lchart { display: block; max-width: 100%; touch-action: pan-y; } .lchart text { font: 600 12px var(--ui); fill: var(--muted); font-variant-numeric: tabular-nums; } .lchart .lend { fill: var(--bone); font-size: 14px; }
+.lgrid { stroke: rgba(236, 229, 207, .14); stroke-width: 1; } .lline { fill: none; stroke: #c98500; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.ldot { fill: #c98500; stroke: #12160f; stroke-width: 2; paint-order: stroke; } .lpick { fill: none; stroke: var(--bone); stroke-width: 2; } .lpick[hidden] { display: none; } .ltip.on { color: var(--bone); }
+.lall summary { font-weight: 800; font-size: 15px; min-height: 28px; cursor: pointer; } .lall table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; } .lall th { text-align: left; color: var(--muted); } .lall td, .lall th { padding: 4px 6px 4px 0; border-top: 1px solid rgba(236, 229, 207, .1); }
 .pnote { margin: 0; max-width: 62ch; text-align: center; font-size: 15px; color: var(--muted); } .pnote b { color: var(--bone); }
 .pbox { width: min(480px, 100%); display: grid; gap: 10px; justify-items: center; text-align: center; padding: 16px; }
 .pbox p, .pqr p { margin: 0; font-size: 16px; } .pbox h2 { margin: 0; font-family: var(--display); font-weight: 400; font-size: 26px; }
@@ -623,7 +633,7 @@ input[type=range] { width: 180px; accent-color: var(--brass); touch-action: pan-
 
   <!-- PvP: finding a friend -->
   <section class="screen dim" id="pvp" hidden>
-    <div class="topbar"><button class="back" id="pvpBack"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M15 5l-7 7 7 7"/></svg>BACK</button><h1>PvP</h1></div>
+    <div class="topbar"><button class="back" id="pvpBack"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M15 5l-7 7 7 7"/></svg>BACK</button><h1 id="pvpTitle">PvP</h1></div>
     <div id="pvpBody"></div>
   </section>
 

@@ -50,23 +50,43 @@ export class Learner {
 export const sum = (w, x) => { let s = 0; for (const [i, a] of x) s += w[i] * a; return s; };
 
 // ---------------------------------------------------------------- the memory, apart from the player's own save
-const KEY = 'deadeye-outpost-bot-v1', KEEP = 40, FADE = 0.96;
-const store = typeof localStorage === 'undefined' ? null : localStorage;
+// {sniper, horde}: matches against the player. {self, seen}: matches it played alone against itself, and what it saw the
+// player do. Those two count for less, and only the newest are kept.
+const KEY = 'deadeye-outpost-bot-v1', KEEP = 40, EXTRA = 24, FADE = 0.96, WORTH = { self: 0.4, seen: 0.5 };
+const SIDES = ['sniper', 'horde'], store = typeof localStorage === 'undefined' ? null : localStorage;
 let mem = null;
-function load() {
-  if (mem) return mem;
-  try { const m = JSON.parse(store.getItem(KEY)); if (m?.v === 1 && Array.isArray(m.sniper) && Array.isArray(m.horde)) return mem = m; } catch (e) { /* none yet, or unreadable */ }
-  return mem = { v: 1, sniper: [], horde: [] };
+function tidy(m) {
+  for (const kind in WORTH) { const o = m[kind] = Object(m[kind]), n = Object(o.n); o.n = {}; for (const s of SIDES) { if (!Array.isArray(o[s])) o[s] = []; o.n[s] = +n[s] || 0; } }
+  m.due = +m.due || 0;
+  if (!(Number.isFinite(m.hand?.swing) && Number.isFinite(m.hand?.pull))) delete m.hand;
+  return m;
 }
-export function write() {
-  for (let keep = KEEP; keep > 2; keep = keep >> 1) {   // no room left: the oldest matches go first
-    for (const side of ['sniper', 'horde']) { const l = mem[side]; let extra = l.length - keep; for (const m of l) if (extra-- > 0) delete m.rows; }
+export function brain() {
+  if (mem) return mem;
+  try { const m = JSON.parse(store.getItem(KEY)); if (m?.v === 1 && Array.isArray(m.sniper) && Array.isArray(m.horde)) return mem = tidy(m); } catch (e) { /* none yet, or unreadable */ }
+  return mem = tidy({ v: 1, sniper: [], horde: [] });
+}
+function write() {
+  for (let k = 1; k > 0.06; k /= 2) {   // no room left: the oldest matches go first
+    for (const side of SIDES) {
+      const l = mem[side]; let extra = l.length - Math.floor(KEEP * k);
+      for (const m of l) if (extra-- > 0) delete m.rows;
+      for (const kind in WORTH) mem[kind][side].splice(0, mem[kind][side].length - Math.floor(EXTRA * k));
+    }
     try { store.setItem(KEY, JSON.stringify(mem)); return; } catch (e) { /* storage full or unavailable */ }
   }
 }
-export const matches = side => load()[side];
-export function remember(side, match) { const l = load()[side]; if (!l.includes(match)) l.push(match); while (l.length > 200) l.shift(); write(); }
-export function forgetAll() { mem = { v: 1, sniper: [], horde: [] }; try { store.removeItem(KEY); } catch (e) { /* unavailable */ } }
+export const matches = side => brain()[side];
+// kind: nothing for a match against the player, or 'self' or 'seen'
+export function remember(side, match, kind) {
+  const m = brain(), l = kind ? m[kind][side] : m[side];
+  if (!l.includes(match)) { l.push(match); if (kind) m[kind].n[side]++; }
+  while (l.length > 200) l.shift();
+  write();
+}
+export function forgetAll() { mem = tidy({ v: 1, sniper: [], horde: [] }); try { store.removeItem(KEY); } catch (e) { /* unavailable */ } }
+// how much it has been through, in matches
+export const practice = side => { const m = brain(); return m[side].length + 0.4 * m.self.n[side] + 0.5 * m.seen.n[side]; };
 
 // A row of a match: [which learner, reward, how many times, index or [index, value], ...]. Equal situations share a row.
 export function note(rows, k, x, r) {
@@ -77,9 +97,10 @@ export function note(rows, k, x, r) {
   const row = [k, +r.toFixed(3), 1, ...parts];
   rows.seen.set(key, row); rows.push(row);
 }
-export function study(learners, rows, w = 1) { for (const [k, r, n, ...parts] of rows) learners[k]?.see(parts.map(p => Array.isArray(p) ? p : [p, 1]), r, w * n); for (const l of learners) l.solve(); }
-// go through all remembered matches again
+export function study(learners, rows, w = 1) { for (const [k, r, n, ...parts] of rows) learners[k]?.see(parts.map(p => Array.isArray(p) ? p : [p, 1]), r, w * n); }
+// Go through all it remembers again. A memory fades with every match against the player that came after it.
 export function relive(side, learners) {
-  const l = load()[side].filter(m => m.rows);
-  l.forEach((m, i) => study(learners, m.rows, FADE ** (l.length - 1 - i)));
+  const m = brain(), real = m[side];
+  for (const [l, worth] of [[real, 1], [m.self[side], WORTH.self], [m.seen[side], WORTH.seen]]) for (const r of l) if (Array.isArray(r.rows)) study(learners, r.rows, worth * FADE ** real.filter(o => o.at > r.at).length);
+  for (const l of learners) l.solve();
 }

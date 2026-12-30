@@ -4,7 +4,9 @@ import { fmtTime } from './horde.js';
 import { SHOP, TRICKS, FLAG, PVP_VERSION, duelPrice, duelUnit, duelUnits } from './duel.js';
 import { Link, canLink } from './net.js';
 import { makeBot, botLink } from './bot.js';
-import { matches, forgetAll } from './bot-brain.js';
+import { matches, forgetAll, brain } from './bot-brain.js';
+import { Gym } from './gym.js';
+import { drawLedger, lately, report } from './ledger.js';
 import { save, persist } from './save.js';
 import { zicon, AICON, BRAIN, UNIT_NAME, num } from './icons.js';
 
@@ -24,7 +26,7 @@ const QUIET = 3.5, GONE = 30, GONE_PAUSED = 120;   // seconds without a word: fr
 
 export const DuelUI = {
   bindDuel() {
-    $('pvpBack').addEventListener('click', () => { this.audio.ui(); if (this.pvpAt === 'start') this.show('menu'); else { this.pvpLeave(); this.pvpStep('start'); } });
+    $('pvpBack').addEventListener('click', () => { this.audio.ui(); if (this.pvpAt === 'start') this.show('menu'); else if (this.pvpAt === 'ledger') this.pvpStep('lobby'); else { this.pvpLeave(); this.pvpStep('start'); } });
     $('pvpBody').addEventListener('click', e => { const b = e.target.closest('[data-pvp]'); if (b && !b.disabled) { this.audio.ui(); this.pvpDo(b.dataset.pvp, b.dataset.v); } });
     for (const id of ['btnShop', 'hShop']) $(id).addEventListener('pointerdown', e => { e.preventDefault(); this.shopOpen($('shopBox').hidden); });
     $('shopClose').addEventListener('pointerdown', e => { e.preventDefault(); this.shopOpen(false); });
@@ -57,10 +59,12 @@ export const DuelUI = {
     else if (what === 'swap') { if (N.host) { N.seat = OTHER[N.seat]; this.pvpRoom(); } else N.link.send({ swap: 1 }); }
     else if (what === 'map') { N.map = +v; if (this.g.state === 'menu') this.g.loadMap(N.map); this.pvpRoom(); }
     else if (what === 'go') this.pvpGo();
-    else if (what === 'bot') { this.pvpLeave(); this.net = { host: true, bot: true, met: true, seat: 'sniper', map: this.g.level?.map || 0, again: {}, times: {}, link: botLink(this.g) }; this.pvpStep('lobby'); }
+    else if (what === 'bot') { this.pvpLeave(); this.net = { host: true, bot: true, met: true, seat: 'sniper', map: this.g.mapIndex, again: {}, times: {}, link: botLink(this.g) }; this.pvpStep('lobby'); }
+    else if (what === 'ledger') this.pvpStep('ledger');
+    else if (what === 'report') this.copyReport();
     else if (what === 'forget') {
       if (!this.forgetT || Date.now() - this.forgetT > 3000) { this.forgetT = Date.now(); $('forget').textContent = 'Tap again to erase it'; setTimeout(() => { if ($('forget')) $('forget').textContent = 'Erase its memory'; }, 3000); return; }
-      this.forgetT = 0; forgetAll(); this.pvpStep('lobby');
+      this.forgetT = 0; this.gym?.stop(); forgetAll(); this.pvpStep('ledger');
     }
   },
   pvpLink(host) {
@@ -94,11 +98,11 @@ export const DuelUI = {
   },
   pvpRoom() { const N = this.net; N.link.send({ room: { seat: N.seat, map: N.map } }); this.pvpStep('lobby'); },
   pvpGo() { const N = this.net; N.link.send({ go: { seat: N.seat, map: N.map } }); this.pvpBegin(); },
-  pvpBegin() { const N = this.net, side = OTHER[N.seat]; N.again = {}; if (N.bot) N.link = botLink(this.g, side); N.held = N.paused = N.frozen = false; this.pvpAt = 'match'; this.g.startDuel({ role: N.seat, map: N.map, link: N.link, bot: N.bot ? makeBot(side) : null }); },
+  pvpBegin() { const N = this.net, side = OTHER[N.seat]; N.again = {}; if (N.bot) { N.link = botLink(this.g, side); this.gym?.stop(); this.trained = 0; } N.held = N.paused = N.frozen = false; this.pvpAt = 'match'; this.g.startDuel({ role: N.seat, map: N.map, link: N.link, bot: N.bot ? makeBot(side) : null }); },
   // hang up, telling the friend
   pvpLeave() {
     const N = this.net;
-    this.net = null; this.camOff();
+    this.net = null; this.gym = null; this.camOff();
     if (!N) return;
     if (N.link.ready) { N.link.send({ bye: 1 }); setTimeout(() => N.link.close(), 250); } else N.link.close();
   },
@@ -122,6 +126,8 @@ export const DuelUI = {
     this.pvpAt = step;
     const N = this.net, body = $('pvpBody');
     clearInterval(this.scanT);
+    $('pvp').scrollTop = 0;
+    $('pvpTitle').textContent = step === 'ledger' ? 'Bot ledger' : 'PvP';
     const box = html => { body.innerHTML = `<div class="panel pbox">${html}</div>`; };
     if (step === 'start') {
       const P = save.pvp;
@@ -144,7 +150,8 @@ export const DuelUI = {
         <div class="tabs pmaps">${MAPS.map((m, i) => `<button class="tab ${i === N.map ? 'on' : ''}" data-pvp="map" data-v="${i}" ${N.host ? '' : 'disabled'}>${m.name}</button>`).join('')}</div>
         ${N.bot ? this.botNote(OTHER[N.seat]) : ''}
         ${N.host ? '<button class="btn primary pgo" data-pvp="go">Start match</button>' : '<p class="pwait">Your friend starts the match…</p>'}`;
-    } else if (step === 'fail') {
+    } else if (step === 'ledger') { drawLedger(body); this.trainNote(); }
+    else if (step === 'fail') {
       const [h, t] = WHY[this.pvpWhy] || WHY.lost;
       box(`<h2>${h}</h2><p>${this.pvpHeld ? `The wall had held for ${fmtTime(this.pvpHeld)}.` : t}</p><button class="btn primary" data-pvp="start">${this.pvpHeld ? 'OK' : 'Try again'}</button>`);
       this.pvpHeld = 0;
@@ -322,18 +329,44 @@ export const DuelUI = {
   },
   // ---------------------------------------------------------- the practice bot
   botNote(side) {
-    const l = matches(side), T = l.filter(m => m.end).map(m => m.t), mean = a => a.reduce((x, y) => x + y, 0) / a.length;
-    if (!T.length) return `<p class="pnote">The bot is a <b>beginner</b> ${side === 'sniper' ? 'with the rifle' : 'with the zombies'}. After each match it learns from what it did.</p>`;
-    const now = fmtTime(mean(T.slice(-3))), first = T.length > 5 ? fmtTime(mean(T.slice(0, 3))) : '';
-    return `<p class="pnote">The bot has <b>${T.length} match${T.length > 1 ? 'es' : ''}</b> of practice ${side === 'sniper' ? `as the sniper and holds for about <b>${now}</b>` : `with the zombies and breaks your wall in about <b>${now}</b>`}${first ? ` (at first ${first})` : ''}. <button class="plink" id="forget" data-pvp="forget">Erase its memory</button></p>`;
+    const s = lately(side);
+    return `<p class="pnote">${s ? `The bot has <b>${s.n} match${s.n > 1 ? 'es' : ''}</b> of practice ${side === 'sniper' ? `as the sniper and holds for about <b>${fmtTime(s.now)}</b>` : `with the zombies and breaks your wall in about <b>${fmtTime(s.now)}</b>`}${s.first ? ` (at first ${fmtTime(s.first)})` : ''}.`
+      : `The bot is a <b>beginner</b> ${side === 'sniper' ? 'with the rifle' : 'with the zombies'}. It learns from its own matches, from yours, and by playing against itself.`} <button class="plink" data-pvp="ledger">Open its ledger</button></p><p class="pnote trainNote"></p>`;
+  },
+  // While the player looks at a result or at the bot's pages, it plays the matches against itself that are still due.
+  trainPulse() {
+    const N = this.net;
+    if (!N?.bot || document.hidden || !(this.screen === 'result' || this.screen === 'pvp') || !brain().due) { this.trainAt = 0; return; }
+    if ((this.trainAt = (this.trainAt || 0) + 1) < 45) return;   // let the page settle first
+    this.gym ||= new Gym();
+    if (this.gym.run(7, N.map)) { this.trained = (this.trained || 0) + 1; if (this.pvpAt === 'ledger' && !brain().due) { const y = $('pvp').scrollTop; drawLedger($('pvpBody')); $('pvp').scrollTop = y; } }
+    if (this.trainAt % 15 === 0 || !brain().due) this.trainNote();
+  },
+  trainNote() {
+    const n = brain().due, k = this.trained || 0, t = n ? `The bot is playing against itself: ${n} match${n > 1 ? 'es' : ''} to go…` : k ? `The bot played ${k} match${k > 1 ? 'es' : ''} against itself.` : '';
+    for (const el of document.querySelectorAll('.trainNote')) if (el.textContent !== t) el.textContent = t;
+  },
+  async copyReport() {
+    const text = report(), b = $('report');
+    let ok = false;
+    try { await navigator.clipboard.writeText(text); ok = true; } catch (e) {
+      const t = document.createElement('textarea'); t.value = text; t.readOnly = true; t.style.cssText = 'position:fixed;opacity:0'; document.body.append(t); t.select(); t.setSelectionRange(0, text.length);
+      try { ok = document.execCommand('copy'); } catch (e2) { /* not allowed either */ }
+      t.remove();
+    }
+    if (!b) return;
+    b.textContent = ok ? 'Copied: paste it to Claude' : 'Could not copy';
+    clearTimeout(this.copyTO); this.copyTO = setTimeout(() => { if ($('report')) $('report').textContent = 'Copy report'; }, 3500);
   },
   botResult(T) {
     const g = this.g, D = g.duel, N = this.net, mine = D.role === 'sniper', side = OTHER[D.role], past = matches(side).filter(m => m.end).map(m => m.t).slice(0, -1), best = past.length && (mine ? T > Math.max(...past) : T < Math.min(...past));
     g.snd.result(undefined, best);
     $('resultCard').innerHTML = `<h2 class="win">${mine ? 'HELD FOR' : 'BROKEN IN'} ${fmtTime(T)}</h2><p class="sub">${mine ? 'The bot broke your wall.' : 'You broke the bot\'s wall.'}${best ? ` ${mine ? 'Your longest hold' : 'Your fastest break'} against it so far!` : past.length ? ` Last time: ${fmtTime(past[past.length - 1])}.` : ''}</p>
       <div class="tally"><div><b>${fmtTime(T)}</b><span>TIME</span></div><div><b>${num(D.sent)}</b><span>ZOMBIES SENT</span></div><div><b>${num(g.stats.kills)}</b><span>SHOT</span></div><div><b>${D.crates.sniper} : ${D.crates.horde}</b><span>CRATES</span></div></div>
-      <div class="learned"><b>What the bot learned</b><ul>${D.bot.lessons().map(t => `<li>${t}</li>`).join('')}</ul></div>
-      <div class="actions"><button class="btn primary" id="againBtn">Play again</button><button class="btn" id="swapBtn">Swap sides</button><button class="btn" id="leaveBtn">Leave</button></div>`;
+      <div class="learned"><b>What the bot learned</b><ul>${D.bot.lessons().map(t => `<li>${t}</li>`).join('')}${D.bot.eye.count() > 3 ? `<li>It also studied ${D.bot.eye.count()} of your ${mine ? 'shots' : 'attacks'}.</li>` : ''}</ul><p class="trainNote"></p></div>
+      <div class="actions"><button class="btn primary" id="againBtn">Play again</button><button class="btn" id="swapBtn">Swap sides</button><button class="btn" id="bookBtn">Ledger</button><button class="btn" id="leaveBtn">Leave</button></div>`;
+    $('bookBtn').addEventListener('click', () => { this.audio.ui(); this.g.quitToMenu(); this.show('pvp'); this.pvpStep('ledger'); });
+    this.trained = 0; this.trainNote();
     $('againBtn').addEventListener('click', () => { this.audio.ui(); this.pvpGo(); });
     $('swapBtn').addEventListener('click', () => { this.audio.ui(); N.seat = OTHER[N.seat]; this.pvpGo(); });
     $('leaveBtn').addEventListener('click', () => { this.audio.ui(); this.pvpQuit(); });

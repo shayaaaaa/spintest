@@ -741,6 +741,7 @@ export class UI {
     const g = this.g;
     this.frameN++;
     if (g.duel) this.duelPulse();
+    this.trainPulse();
     if (this.screen !== null) return;
     if (g.state !== 'playing' && g.state !== 'killcam' && g.state !== 'over') return;
     if (g.duel && g.commander) { this.frameDuelHorde(); return; }
