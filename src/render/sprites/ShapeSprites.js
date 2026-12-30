@@ -95,12 +95,18 @@ function contactShadow(ctx, s, rx = 0.3, cy = 0.9) {
   ctx.fill();
 }
 
-// Vertical light: brighter at the top, falling to shadow at the base.
+// Two flat tones with a crisp terminator between them, rather than a smooth
+// ramp. The look this art is after was arrived at by *reducing* shading and
+// flattening colour — the softly graded version turns to mush at the sizes
+// units actually occupy on screen, where a hard light/shadow break still reads
+// as a solid form.
 function lit(ctx, hex, top, bottom) {
   const g = ctx.createLinearGradient(0, top, 0, bottom);
-  g.addColorStop(0, shade(hex, 0.34));
-  g.addColorStop(0.45, hex);
-  g.addColorStop(1, shade(hex, -0.42));
+  const hi = shade(hex, 0.26), lo = shade(hex, -0.34);
+  g.addColorStop(0, hi);
+  g.addColorStop(0.52, hi);
+  g.addColorStop(0.56, lo);
+  g.addColorStop(1, lo);
   return g;
 }
 
@@ -128,17 +134,33 @@ function legs(ctx, s, cx, top, spread, color) {
 function head(ctx, s, cx, cy, r, helm, color) {
   if (helm) {
     form(ctx, s, ellipsePath(ctx, cx, cy, r * 1.05, r), lit(ctx, STEEL, cy - r, cy + r), { rim: 0.8 });
-    // brow band, so the helmet reads as a helmet and not a bald head
-    ctx.fillStyle = 'rgba(20,16,12,0.55)';
-    ctx.fillRect(cx - r, cy + r * 0.1, r * 2, r * 0.42);
-  } else {
-    form(ctx, s, ellipsePath(ctx, cx, cy, r, r), lit(ctx, SKIN, cy - r, cy + r), { rim: 0.5 });
+    // Shadowed band under the brim: without it a helmet is just a grey dome.
+    ctx.fillStyle = 'rgba(20,16,12,0.6)';
+    ctx.fillRect(cx - r * 0.98, cy + r * 0.1, r * 1.96, r * 0.4);
+    return;
   }
+  form(ctx, s, ellipsePath(ctx, cx, cy, r, r), lit(ctx, SKIN, cy - r, cy + r), { rim: 0.5 });
+  // Hair over the crown. A bare head at this size is otherwise a featureless
+  // egg — the darker cap is what tells you which way the figure is facing.
+  ctx.save();
+  ellipsePath(ctx, cx, cy, r, r)();
+  ctx.clip();
+  ctx.fillStyle = '#4a3220';
+  ctx.beginPath();
+  ctx.ellipse(cx, cy - r * 0.42, r * 1.02, r * 0.72, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
 }
 
 function torso(ctx, s, cx, top, bot, halfW, color, rim = 0.75) {
   form(ctx, s, roundRectPath(ctx, cx - halfW, top, halfW * 2, bot - top, halfW * 0.55),
     lit(ctx, color, top, bot), { rim });
+  // Belt across the waist, on the shadow side of the two-tone break, so the
+  // torso reads as a body with a middle rather than as one filled shape.
+  ctx.fillStyle = 'rgba(32,22,12,0.7)';
+  ctx.fillRect(cx - halfW, top + (bot - top) * 0.56, halfW * 2, (bot - top) * 0.13);
+  ctx.fillStyle = alpha(GOLD, 0.9);
+  ctx.fillRect(cx - halfW * 0.22, top + (bot - top) * 0.57, halfW * 0.44, (bot - top) * 0.11);
 }
 
 function humanoid(ctx, s, color, opts = {}) {
@@ -147,8 +169,8 @@ function humanoid(ctx, s, color, opts = {}) {
   // Sized so the figure fills most of its sprite box. entities/Unit.js derives
   // movement spacing from that box, so a figure drawn much smaller than it
   // leaves units looking thin and spaced further apart than they appear to need.
-  const halfW = s * 0.21 * bulk;
-  const top = s * 0.37, bot = s * 0.8;
+  const halfW = s * 0.235 * bulk;
+  const top = s * 0.42, bot = s * 0.81;
 
   contactShadow(ctx, s, 0.3 * bulk);
 
@@ -161,12 +183,12 @@ function humanoid(ctx, s, color, opts = {}) {
   torso(ctx, s, cx, top, bot, halfW, color);
 
   // Shoulders, to widen the silhouette where armour would sit.
-  form(ctx, s, ellipsePath(ctx, cx - halfW, top + s * 0.06, s * 0.085 * bulk, s * 0.07),
+  form(ctx, s, ellipsePath(ctx, cx - halfW, top + s * 0.05, s * 0.105 * bulk, s * 0.085),
     lit(ctx, shade(color, 0.12), top, bot), { width: Math.max(1.2, s * 0.05) });
-  form(ctx, s, ellipsePath(ctx, cx + halfW, top + s * 0.06, s * 0.085 * bulk, s * 0.07),
+  form(ctx, s, ellipsePath(ctx, cx + halfW, top + s * 0.05, s * 0.105 * bulk, s * 0.085),
     lit(ctx, shade(color, 0.12), top, bot), { width: Math.max(1.2, s * 0.05) });
 
-  head(ctx, s, cx, s * 0.26, s * 0.155, helm, color);
+  head(ctx, s, cx, s * 0.27, s * 0.19, helm, color);
 
   if (crest) {
     form(ctx, s, () => {
