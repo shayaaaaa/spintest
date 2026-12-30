@@ -52,7 +52,9 @@ function drawResourceNode(ctx2d, camera, gameCtx, node, ppt) {
   const p = camera.worldToScreen(node.x, node.y);
   ctx2d.globalAlpha = alphaFor(node, vis);
   ctx2d.drawImage(sprite, p.x - sprite.width / 2, p.y - sprite.height / 2);
-  drawLabel(ctx2d, node.name, p.x, p.y, diameter);
+  // Below the node, not across it — a name drawn over the art hides the thing
+  // it names, and two neighbouring mines end up labelling each other.
+  drawLabel(ctx2d, node.name, p.x, p.y + diameter * 0.52, diameter);
   ctx2d.globalAlpha = 1;
 }
 

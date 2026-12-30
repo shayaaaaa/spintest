@@ -1,243 +1,462 @@
-// Procedural "programmer art": every unit/building is drawn as a simple
-// canvas shape (no images), memoized to an offscreen bitmap per
-// (role, color, size) combination so the render loop only ever does a
-// cheap drawImage instead of re-running path/fill calls every frame.
+// Procedurally drawn sprites — no image assets, every unit, building and prop
+// is painted to an offscreen canvas once per (kind, colour, size) and then
+// blitted, so the render loop only ever does drawImage.
+//
+// The art follows the conventions that make top-down fantasy RTS units legible
+// at small sizes, rather than any one game's look: a heavy dark outline so the
+// silhouette separates from the ground, light falling from the top-left so
+// forms read as solid, a contact shadow so things sit *on* the terrain instead
+// of floating above it, and saturated team colour kept on the large shapes
+// where it identifies the owner at a glance.
 const cache = new Map();
 
-function cached(key, sizePx, draw) {
+function cached(key, w, h, draw) {
   if (cache.has(key)) return cache.get(key);
   const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = Math.ceil(sizePx);
-  const ctx = canvas.getContext('2d');
-  draw(ctx, sizePx);
+  canvas.width = Math.ceil(w);
+  canvas.height = Math.ceil(h);
+  draw(canvas.getContext('2d'), canvas.width, canvas.height);
   cache.set(key, canvas);
   return canvas;
 }
 
-function outline(ctx) {
-  ctx.strokeStyle = 'rgba(0,0,0,0.55)';
-  ctx.lineWidth = Math.max(1, ctx.canvas.width * 0.06);
-  ctx.stroke();
+// ---------------------------------------------------------------- colour ---
+
+function toRgb(hex) {
+  const v = hex.replace('#', '');
+  const n = parseInt(v.length === 3 ? v.split('').map((c) => c + c).join('') : v, 16);
+  return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
 }
 
-// role -> shape drawing fn(ctx, size, color)
-const ROLE_SHAPES = {
-  worker(ctx, s, color) {
+// amt > 0 lightens toward white, amt < 0 darkens toward black.
+function shade(hex, amt) {
+  const { r, g, b } = toRgb(hex);
+  const t = amt < 0 ? 0 : 255;
+  const k = Math.abs(amt);
+  const mix = (c) => Math.round(c + (t - c) * k);
+  return `rgb(${mix(r)},${mix(g)},${mix(b)})`;
+}
+
+function alpha(hex, a) {
+  const { r, g, b } = toRgb(hex);
+  return `rgba(${r},${g},${b},${a})`;
+}
+
+const INK = 'rgba(14,11,9,0.88)';     // outline
+const RIM = 'rgba(255,245,220,0.5)';  // top-left rim light
+
+// Paints a path as a solid form: dark outline first so it reads as a
+// silhouette, then the fill on top, then an optional rim highlight.
+function form(ctx, s, path, fill, opts = {}) {
+  const { ink = INK, width = Math.max(1.6, s * 0.075), rim = 0 } = opts;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  path();
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = width;
+  ctx.stroke();
+  ctx.fillStyle = fill;
+  ctx.fill();
+  if (rim) {
+    ctx.save();
+    ctx.clip();
+    ctx.strokeStyle = RIM;
+    ctx.lineWidth = Math.max(1, s * 0.05);
+    ctx.translate(-s * 0.03, -s * 0.03);
+    path();
+    ctx.globalAlpha = rim;
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function ellipsePath(ctx, cx, cy, rx, ry) {
+  return () => { ctx.beginPath(); ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2); };
+}
+
+function roundRectPath(ctx, x, y, w, h, r) {
+  return () => {
     ctx.beginPath();
-    ctx.arc(s / 2, s / 2, s * 0.36, 0, Math.PI * 2);
-    ctx.fillStyle = color;
-    ctx.fill();
-    outline(ctx);
-  },
-  infantry(ctx, s, color) {
-    const p = s * 0.14;
-    ctx.beginPath();
-    ctx.rect(p, p, s - p * 2, s - p * 2);
-    ctx.fillStyle = color;
-    ctx.fill();
-    outline(ctx);
-  },
-  raider(ctx, s, color) { ROLE_SHAPES.infantry(ctx, s, color); },
-  fastStriker(ctx, s, color) { ROLE_SHAPES.infantry(ctx, s, color); },
-  ranged(ctx, s, color) {
-    ctx.beginPath();
-    ctx.moveTo(s / 2, s * 0.1);
-    ctx.lineTo(s * 0.9, s * 0.9);
-    ctx.lineTo(s * 0.1, s * 0.9);
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
     ctx.closePath();
-    ctx.fillStyle = color;
-    ctx.fill();
-    outline(ctx);
-  },
-  lightVehicle(ctx, s, color) { hexagon(ctx, s, color); },
-  heavyVehicle(ctx, s, color) { hexagon(ctx, s, color, 1.0); },
-  heavyBeast(ctx, s, color) { hexagon(ctx, s, color); },
-  heavySiege(ctx, s, color) { hexagon(ctx, s, color, 1.0); },
-  summon(ctx, s, color) {
+  };
+}
+
+// Contact shadow. Without one, sprites look pasted on rather than standing on
+// the ground — the cheapest single thing that makes a top-down scene read.
+function contactShadow(ctx, s, rx = 0.3, cy = 0.9) {
+  ctx.fillStyle = 'rgba(0,0,0,0.3)';
+  ctx.beginPath();
+  ctx.ellipse(s * 0.5, s * cy, s * rx, s * 0.085, 0, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+// Vertical light: brighter at the top, falling to shadow at the base.
+function lit(ctx, hex, top, bottom) {
+  const g = ctx.createLinearGradient(0, top, 0, bottom);
+  g.addColorStop(0, shade(hex, 0.34));
+  g.addColorStop(0.45, hex);
+  g.addColorStop(1, shade(hex, -0.42));
+  return g;
+}
+
+const SKIN = '#c98f63';
+const STEEL = '#9aa3ad';
+const WOOD = '#7a5433';
+const GOLD = '#e8c34a';
+
+// ------------------------------------------------------------------ units ---
+//
+// Every unit is a little figure: shadow, legs, torso in team colour, head, and
+// one piece of role gear that gives it a distinct silhouette. Keeping overall
+// widths close to the old flat shapes matters — movement spacing is derived
+// from them in entities/Unit.js, so changing the art shouldn't change how
+// closely units pack together.
+
+function legs(ctx, s, cx, top, spread, color) {
+  const w = s * 0.1, h = s * 0.14;
+  for (const dx of [-spread, spread]) {
+    form(ctx, s, roundRectPath(ctx, cx + dx * s - w / 2, top, w, h, w * 0.4),
+      shade(color, -0.55), { width: Math.max(1.2, s * 0.05) });
+  }
+}
+
+function head(ctx, s, cx, cy, r, helm, color) {
+  if (helm) {
+    form(ctx, s, ellipsePath(ctx, cx, cy, r * 1.05, r), lit(ctx, STEEL, cy - r, cy + r), { rim: 0.8 });
+    // brow band, so the helmet reads as a helmet and not a bald head
+    ctx.fillStyle = 'rgba(20,16,12,0.55)';
+    ctx.fillRect(cx - r, cy + r * 0.1, r * 2, r * 0.42);
+  } else {
+    form(ctx, s, ellipsePath(ctx, cx, cy, r, r), lit(ctx, SKIN, cy - r, cy + r), { rim: 0.5 });
+  }
+}
+
+function torso(ctx, s, cx, top, bot, halfW, color, rim = 0.75) {
+  form(ctx, s, roundRectPath(ctx, cx - halfW, top, halfW * 2, bot - top, halfW * 0.55),
+    lit(ctx, color, top, bot), { rim });
+}
+
+function humanoid(ctx, s, color, opts = {}) {
+  const { helm = false, bulk = 1, crest = null, shield = false, tool = null, cape = false } = opts;
+  const cx = s * 0.5;
+  // Sized so the figure fills most of its sprite box. entities/Unit.js derives
+  // movement spacing from that box, so a figure drawn much smaller than it
+  // leaves units looking thin and spaced further apart than they appear to need.
+  const halfW = s * 0.21 * bulk;
+  const top = s * 0.37, bot = s * 0.8;
+
+  contactShadow(ctx, s, 0.3 * bulk);
+
+  if (cape) {
+    form(ctx, s, roundRectPath(ctx, cx - halfW * 1.5, s * 0.36, halfW * 3, s * 0.44, halfW),
+      lit(ctx, shade(color, -0.25), s * 0.36, s * 0.8), { rim: 0 });
+  }
+
+  legs(ctx, s, cx, bot - s * 0.03, 0.08 * bulk, color);
+  torso(ctx, s, cx, top, bot, halfW, color);
+
+  // Shoulders, to widen the silhouette where armour would sit.
+  form(ctx, s, ellipsePath(ctx, cx - halfW, top + s * 0.06, s * 0.085 * bulk, s * 0.07),
+    lit(ctx, shade(color, 0.12), top, bot), { width: Math.max(1.2, s * 0.05) });
+  form(ctx, s, ellipsePath(ctx, cx + halfW, top + s * 0.06, s * 0.085 * bulk, s * 0.07),
+    lit(ctx, shade(color, 0.12), top, bot), { width: Math.max(1.2, s * 0.05) });
+
+  head(ctx, s, cx, s * 0.26, s * 0.155, helm, color);
+
+  if (crest) {
+    form(ctx, s, () => {
+      ctx.beginPath();
+      ctx.moveTo(cx, s * 0.06);
+      ctx.quadraticCurveTo(cx + s * 0.08, s * 0.14, cx, s * 0.22);
+      ctx.quadraticCurveTo(cx - s * 0.08, s * 0.14, cx, s * 0.06);
+      ctx.closePath();
+    }, crest, { width: Math.max(1, s * 0.04) });
+  }
+
+  if (shield) {
+    form(ctx, s, roundRectPath(ctx, cx - halfW * 1.75, s * 0.44, s * 0.17, s * 0.26, s * 0.05),
+      lit(ctx, WOOD, s * 0.44, s * 0.7), { rim: 0.6 });
+    ctx.fillStyle = alpha(GOLD, 0.85);
     ctx.beginPath();
-    ctx.rect(s * 0.2, s * 0.2, s * 0.6, s * 0.6);
-    ctx.fillStyle = color;
-    ctx.globalAlpha = 0.85;
+    ctx.ellipse(cx - halfW * 1.75 + s * 0.085, s * 0.57, s * 0.032, s * 0.032, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  if (tool === 'hammer') {
+    const hx = cx + halfW * 1.5;
+    form(ctx, s, roundRectPath(ctx, hx - s * 0.022, s * 0.36, s * 0.044, s * 0.34, s * 0.02),
+      WOOD, { width: Math.max(1, s * 0.04) });
+    form(ctx, s, roundRectPath(ctx, hx - s * 0.085, s * 0.3, s * 0.17, s * 0.1, s * 0.025),
+      lit(ctx, STEEL, s * 0.3, s * 0.4), { rim: 0.7 });
+  } else if (tool === 'bow') {
+    ctx.strokeStyle = WOOD;
+    ctx.lineWidth = Math.max(1.4, s * 0.05);
+    ctx.beginPath();
+    ctx.arc(cx + halfW * 1.35, s * 0.55, s * 0.19, -Math.PI * 0.45, Math.PI * 0.45);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(240,235,220,0.8)';
+    ctx.lineWidth = Math.max(1, s * 0.02);
+    ctx.beginPath();
+    ctx.moveTo(cx + halfW * 1.35 + s * 0.17 * Math.cos(-Math.PI * 0.45), s * 0.55 + s * 0.19 * Math.sin(-Math.PI * 0.45));
+    ctx.lineTo(cx + halfW * 1.35 + s * 0.17 * Math.cos(Math.PI * 0.45), s * 0.55 + s * 0.19 * Math.sin(Math.PI * 0.45));
+    ctx.stroke();
+  } else if (tool === 'blade') {
+    const hx = cx + halfW * 1.55;
+    form(ctx, s, () => {
+      ctx.beginPath();
+      ctx.moveTo(hx, s * 0.24);
+      ctx.lineTo(hx + s * 0.05, s * 0.3);
+      ctx.lineTo(hx + s * 0.03, s * 0.62);
+      ctx.lineTo(hx - s * 0.03, s * 0.62);
+      ctx.lineTo(hx - s * 0.05, s * 0.3);
+      ctx.closePath();
+    }, lit(ctx, STEEL, s * 0.24, s * 0.62), { width: Math.max(1, s * 0.04), rim: 0.9 });
+  }
+}
+
+// Armoured machine/beast: a chunky hull on treads, deliberately wider and
+// lower than the figures so heavy units read as heavy at a glance.
+function hull(ctx, s, color, opts = {}) {
+  const { turret = true, spikes = false } = opts;
+  const cx = s * 0.5;
+  contactShadow(ctx, s, 0.38, 0.88);
+
+  for (const dx of [-0.33, 0.33]) {
+    form(ctx, s, roundRectPath(ctx, cx + dx * s - s * 0.07, s * 0.34, s * 0.14, s * 0.46, s * 0.05),
+      lit(ctx, '#3a3630', s * 0.34, s * 0.8), { width: Math.max(1.2, s * 0.05) });
+  }
+
+  form(ctx, s, roundRectPath(ctx, cx - s * 0.28, s * 0.3, s * 0.56, s * 0.42, s * 0.08),
+    lit(ctx, color, s * 0.3, s * 0.72), { rim: 0.8 });
+
+  if (spikes) {
+    ctx.fillStyle = shade(color, -0.5);
+    for (const dx of [-0.18, 0, 0.18]) {
+      ctx.beginPath();
+      ctx.moveTo(cx + dx * s - s * 0.04, s * 0.3);
+      ctx.lineTo(cx + dx * s, s * 0.16);
+      ctx.lineTo(cx + dx * s + s * 0.04, s * 0.3);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+  if (turret) {
+    form(ctx, s, ellipsePath(ctx, cx, s * 0.46, s * 0.14, s * 0.12),
+      lit(ctx, shade(color, 0.18), s * 0.34, s * 0.58), { rim: 0.9 });
+    form(ctx, s, roundRectPath(ctx, cx - s * 0.035, s * 0.14, s * 0.07, s * 0.26, s * 0.03),
+      lit(ctx, STEEL, s * 0.14, s * 0.4), { width: Math.max(1, s * 0.045) });
+  }
+}
+
+const ROLE_SHAPES = {
+  worker: (ctx, s, c) => humanoid(ctx, s, c, { tool: 'hammer', bulk: 0.95 }),
+  infantry: (ctx, s, c) => humanoid(ctx, s, c, { helm: true, shield: true, tool: 'blade', bulk: 1.05 }),
+  raider: (ctx, s, c) => humanoid(ctx, s, c, { helm: true, tool: 'blade', crest: '#b8422f', bulk: 1 }),
+  fastStriker: (ctx, s, c) => humanoid(ctx, s, c, { helm: true, tool: 'blade', bulk: 0.9 }),
+  ranged: (ctx, s, c) => humanoid(ctx, s, c, { tool: 'bow', crest: '#4f7f4a', bulk: 0.9 }),
+  lightVehicle: (ctx, s, c) => hull(ctx, s, c, { turret: true }),
+  heavyVehicle: (ctx, s, c) => hull(ctx, s, c, { turret: true, spikes: true }),
+  heavyBeast: (ctx, s, c) => hull(ctx, s, c, { turret: false, spikes: true }),
+  heavySiege: (ctx, s, c) => hull(ctx, s, c, { turret: true, spikes: true }),
+  summon: (ctx, s, c) => {
+    contactShadow(ctx, s, 0.22);
+    ctx.globalAlpha = 0.8;
+    const g = ctx.createRadialGradient(s * 0.5, s * 0.5, s * 0.05, s * 0.5, s * 0.5, s * 0.34);
+    g.addColorStop(0, shade(c, 0.6));
+    g.addColorStop(1, alpha(c, 0.15));
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.ellipse(s * 0.5, s * 0.52, s * 0.3, s * 0.34, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.globalAlpha = 1;
-    outline(ctx);
   },
-  hero(ctx, s, color) { star(ctx, s, color); },
+  hero: (ctx, s, c) => {
+    // Heroes get a warm ground glow so they stand out in a crowd of their own
+    // troops, which is the whole job of a hero sprite.
+    const g = ctx.createRadialGradient(s * 0.5, s * 0.82, s * 0.02, s * 0.5, s * 0.82, s * 0.42);
+    g.addColorStop(0, 'rgba(255,214,120,0.5)');
+    g.addColorStop(1, 'rgba(255,214,120,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, s, s);
+    humanoid(ctx, s, c, { helm: true, cape: true, tool: 'blade', crest: GOLD, bulk: 1.1 });
+  },
 };
-
-function hexagon(ctx, s, color) {
-  const cx = s / 2, cy = s / 2, r = s * 0.46;
-  ctx.beginPath();
-  for (let i = 0; i < 6; i++) {
-    const a = (Math.PI / 3) * i - Math.PI / 6;
-    const x = cx + r * Math.cos(a), y = cy + r * Math.sin(a);
-    i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
-  }
-  ctx.closePath();
-  ctx.fillStyle = color;
-  ctx.fill();
-  outline(ctx);
-}
-
-function star(ctx, s, color) {
-  const cx = s / 2, cy = s / 2, rOuter = s * 0.48, rInner = s * 0.2;
-  ctx.beginPath();
-  for (let i = 0; i < 10; i++) {
-    const r = i % 2 === 0 ? rOuter : rInner;
-    const a = (Math.PI / 5) * i - Math.PI / 2;
-    const x = cx + r * Math.cos(a), y = cy + r * Math.sin(a);
-    i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
-  }
-  ctx.closePath();
-  ctx.fillStyle = color;
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(255,255,255,0.7)';
-  ctx.lineWidth = Math.max(1, s * 0.05);
-  ctx.stroke();
-}
 
 export function getUnitSprite(role, color, sizePx) {
   const key = `u:${role}:${color}:${Math.round(sizePx)}`;
-  return cached(key, sizePx, (ctx, s) => (ROLE_SHAPES[role] || ROLE_SHAPES.infantry)(ctx, s, color));
+  return cached(key, sizePx, sizePx, (ctx, w) => (ROLE_SHAPES[role] || ROLE_SHAPES.infantry)(ctx, w, color));
 }
+
+// -------------------------------------------------------------- buildings ---
 
 export function getBuildingSprite(isTownHall, color, wPx, hPx) {
   const key = `b:${isTownHall}:${color}:${Math.round(wPx)}:${Math.round(hPx)}`;
-  if (cache.has(key)) return cache.get(key);
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.ceil(wPx);
-  canvas.height = Math.ceil(hPx);
-  const ctx = canvas.getContext('2d');
-  const r = Math.min(wPx, hPx) * 0.12;
-  roundRect(ctx, wPx * 0.05, hPx * 0.05, wPx * 0.9, hPx * 0.9, r);
-  ctx.fillStyle = color;
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(0,0,0,0.6)';
-  ctx.lineWidth = Math.max(1, Math.min(wPx, hPx) * 0.05);
-  ctx.stroke();
-  cache.set(key, canvas);
-  return canvas;
+  return cached(key, wPx, hPx, (ctx, w, h) => {
+    const s = Math.min(w, h);
+
+    ctx.fillStyle = 'rgba(0,0,0,0.28)';
+    ctx.beginPath();
+    ctx.ellipse(w * 0.5, h * 0.93, w * 0.42, h * 0.07, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Stone footing, so the structure sits into the ground rather than on it.
+    form(ctx, s, roundRectPath(ctx, w * 0.08, h * 0.52, w * 0.84, h * 0.4, s * 0.06),
+      lit(ctx, '#6f6a60', h * 0.52, h * 0.92), { rim: 0.5 });
+
+    // Timber-and-plaster wall in team colour.
+    form(ctx, s, roundRectPath(ctx, w * 0.14, h * 0.34, w * 0.72, h * 0.34, s * 0.05),
+      lit(ctx, color, h * 0.34, h * 0.68), { rim: 0.8 });
+
+    // Roof.
+    form(ctx, s, () => {
+      ctx.beginPath();
+      ctx.moveTo(w * 0.5, h * 0.06);
+      ctx.lineTo(w * 0.94, h * 0.4);
+      ctx.lineTo(w * 0.06, h * 0.4);
+      ctx.closePath();
+    }, lit(ctx, '#8d3f31', h * 0.06, h * 0.4), { rim: 0.7 });
+
+    // Door and warm window light.
+    form(ctx, s, roundRectPath(ctx, w * 0.42, h * 0.62, w * 0.16, h * 0.3, s * 0.04),
+      lit(ctx, '#45301f', h * 0.62, h * 0.92), { width: Math.max(1, s * 0.04) });
+    ctx.fillStyle = 'rgba(255,208,120,0.9)';
+    for (const dx of [0.26, 0.64]) {
+      ctx.fillRect(w * dx, h * 0.44, w * 0.1, h * 0.1);
+    }
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = Math.max(1, s * 0.03);
+    for (const dx of [0.26, 0.64]) {
+      ctx.strokeRect(w * dx, h * 0.44, w * 0.1, h * 0.1);
+    }
+
+    if (isTownHall) {
+      // Flanking towers and a banner mark the hall as the centre of the base.
+      for (const dx of [0.03, 0.81]) {
+        form(ctx, s, roundRectPath(ctx, w * dx, h * 0.3, w * 0.16, h * 0.62, s * 0.05),
+          lit(ctx, '#7c766b', h * 0.3, h * 0.92), { rim: 0.6 });
+        form(ctx, s, () => {
+          ctx.beginPath();
+          ctx.moveTo(w * (dx + 0.08), h * 0.14);
+          ctx.lineTo(w * (dx + 0.19), h * 0.33);
+          ctx.lineTo(w * (dx - 0.03), h * 0.33);
+          ctx.closePath();
+        }, lit(ctx, '#8d3f31', h * 0.14, h * 0.33), { width: Math.max(1, s * 0.04) });
+      }
+      ctx.strokeStyle = '#4a4138';
+      ctx.lineWidth = Math.max(1, s * 0.03);
+      ctx.beginPath();
+      ctx.moveTo(w * 0.5, h * 0.06);
+      ctx.lineTo(w * 0.5, h * -0.02);
+      ctx.stroke();
+      form(ctx, s, () => {
+        ctx.beginPath();
+        ctx.moveTo(w * 0.5, h * 0.0);
+        ctx.lineTo(w * 0.72, h * 0.05);
+        ctx.lineTo(w * 0.5, h * 0.1);
+        ctx.closePath();
+      }, lit(ctx, color, 0, h * 0.1), { width: Math.max(1, s * 0.035) });
+    }
+  });
 }
 
-// Gold mines render as a big glowing circle rather than a flat diamond — a
-// radial gradient plus a few darker flecks sells a "shiny ore deposit" read
-// without needing an actual image asset.
+// ---------------------------------------------------------------- scenery ---
+
 const RESOURCE_PALETTES = {
-  materials: { inner: '#fff2b8', mid: '#e8b93a', outer: '#a9761c', fleck: 'rgba(90,55,10,0.5)' },
+  materials: { rock: '#6b6358', inner: '#fff0b0', mid: '#e9bb3c', outer: '#a8731a' },
 };
 
+// A gold deposit: broken rock with ore showing through. The main mass stays at
+// 0.46 of the sprite box because entities/ResourceNode.js derives the node's
+// world radius from that, and harvesters are placed against it.
 export function getResourceNodeSprite(resourceType, sizePx) {
-  const palette = RESOURCE_PALETTES[resourceType] || RESOURCE_PALETTES.materials;
+  const pal = RESOURCE_PALETTES[resourceType] || RESOURCE_PALETTES.materials;
   const key = `r:${resourceType}:${Math.round(sizePx)}`;
-  return cached(key, sizePx, (ctx, s) => {
+  return cached(key, sizePx, sizePx, (ctx, s) => {
     const cx = s / 2, cy = s / 2, r = s * 0.46;
-    const grad = ctx.createRadialGradient(cx - r * 0.3, cy - r * 0.3, r * 0.1, cx, cy, r);
-    grad.addColorStop(0, palette.inner);
-    grad.addColorStop(0.55, palette.mid);
-    grad.addColorStop(1, palette.outer);
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.fillStyle = grad;
-    ctx.fill();
-    outline(ctx);
 
-    // A handful of deterministic flecks to break up the flat gradient.
-    const flecks = [[-0.28, -0.05, 0.09], [0.15, 0.25, 0.07], [0.3, -0.22, 0.06], [-0.1, 0.32, 0.05]];
-    ctx.fillStyle = palette.fleck;
-    for (const [fx, fy, fr] of flecks) {
+    ctx.fillStyle = 'rgba(0,0,0,0.3)';
+    ctx.beginPath();
+    ctx.ellipse(cx, cy + r * 0.72, r * 0.9, r * 0.26, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Rocky mound.
+    form(ctx, s, () => {
       ctx.beginPath();
-      ctx.arc(cx + fx * r * 1.6, cy + fy * r * 1.6, fr * r, 0, Math.PI * 2);
+      ctx.moveTo(cx - r, cy + r * 0.55);
+      ctx.lineTo(cx - r * 0.72, cy - r * 0.35);
+      ctx.lineTo(cx - r * 0.2, cy - r * 0.78);
+      ctx.lineTo(cx + r * 0.45, cy - r * 0.6);
+      ctx.lineTo(cx + r, cy + r * 0.2);
+      ctx.lineTo(cx + r * 0.7, cy + r * 0.72);
+      ctx.lineTo(cx - r * 0.6, cy + r * 0.78);
+      ctx.closePath();
+    }, lit(ctx, pal.rock, cy - r, cy + r), { rim: 0.6 });
+
+    // Ore seam.
+    const g = ctx.createRadialGradient(cx - r * 0.2, cy - r * 0.25, r * 0.05, cx, cy, r * 0.8);
+    g.addColorStop(0, pal.inner);
+    g.addColorStop(0.5, pal.mid);
+    g.addColorStop(1, pal.outer);
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.ellipse(cx - r * 0.05, cy + r * 0.05, r * 0.52, r * 0.42, -0.3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(60,40,10,0.5)';
+    ctx.lineWidth = Math.max(1, s * 0.015);
+    ctx.stroke();
+
+    // Nuggets catching the light.
+    ctx.fillStyle = pal.inner;
+    for (const [nx, ny, nr] of [[-0.22, -0.1, 0.1], [0.14, 0.12, 0.08], [0.02, -0.3, 0.06]]) {
+      ctx.beginPath();
+      ctx.ellipse(cx + r * nx, cy + r * ny, r * nr, r * nr * 0.8, 0, 0, Math.PI * 2);
       ctx.fill();
     }
   });
 }
 
-// Naturalistic-ish tree: a tapered trunk plus a canopy built from several
-// overlapping, individually-shaded blobs. The blobs are drawn over a
-// slightly-larger solid "underdraw" silhouette instead of being stroked
-// individually — stroking each one draws visible seams where they overlap,
-// making a cluster of circles read as bubbles rather than one canopy.
-// `variant` picks a deterministic layout so the small set of cached
-// sprites still gives visual variety across the map.
 const TREE_CANOPY_LAYOUTS = [
-  [[0, -0.34, 0.36], [-0.24, -0.14, 0.29], [0.26, -0.16, 0.28], [0, 0.08, 0.32]],
-  [[0.05, -0.36, 0.32], [-0.28, -0.1, 0.31], [0.24, -0.04, 0.27], [-0.04, 0.14, 0.33]],
+  [[0, -0.06, 0.3], [-0.2, 0.06, 0.22], [0.2, 0.05, 0.23], [0.02, 0.18, 0.2]],
+  [[-0.04, -0.1, 0.27], [0.18, 0.0, 0.24], [-0.19, 0.04, 0.21], [0.0, 0.2, 0.22]],
 ];
-const TREE_GREENS = ['#2f6b32', '#3d8240', '#4c9a4f'];
 
 export function getTreeSprite(sizePx, variant = 0) {
   const key = `t:${variant}:${Math.round(sizePx)}`;
-  return cached(key, sizePx, (ctx, s) => {
+  return cached(key, sizePx, sizePx, (ctx, s) => {
     const layout = TREE_CANOPY_LAYOUTS[variant % TREE_CANOPY_LAYOUTS.length];
-    // Canopy sits in the upper portion of the sprite, leaving clear room
-    // below it for the trunk to be visible rather than painted over.
-    const cx0 = s / 2, cy0 = s * 0.38;
-    const trunkW = s * 0.14, trunkH = s * 0.32;
-    const trunkX = cx0 - trunkW / 2, trunkY = s * 0.62;
+    const cx = s / 2, cy = s * 0.38;
 
-    // Ground shadow for grounding.
-    ctx.fillStyle = 'rgba(10,20,8,0.3)';
+    ctx.fillStyle = 'rgba(10,20,8,0.32)';
     ctx.beginPath();
-    ctx.ellipse(cx0, s * 0.94, s * 0.22, s * 0.06, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx, s * 0.93, s * 0.24, s * 0.07, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Canopy underdraw: one solid dark-green silhouette, slightly larger
-    // than the final blobs, acts as a clean outline with no internal seams.
-    ctx.fillStyle = '#1f4a22';
-    ctx.beginPath();
-    for (const [ox, oy, orNorm] of layout) {
-      ctx.moveTo(cx0 + ox * s + orNorm * s * 1.1, cy0 + oy * s);
-      ctx.arc(cx0 + ox * s, cy0 + oy * s, orNorm * s * 1.1, 0, Math.PI * 2);
-    }
-    ctx.fill();
+    form(ctx, s, roundRectPath(ctx, cx - s * 0.07, s * 0.6, s * 0.14, s * 0.34, s * 0.03),
+      lit(ctx, '#6b4a2a', s * 0.6, s * 0.94), { width: Math.max(1, s * 0.04) });
 
-    // Canopy: individually-gradient-shaded blobs, drawn on top with no
-    // stroke — their filled edges blend into the underdraw silhouette.
-    layout.forEach(([ox, oy, orNorm], i) => {
-      const cx = cx0 + ox * s, cy = cy0 + oy * s, r = orNorm * s;
-      const grad = ctx.createRadialGradient(cx - r * 0.3, cy - r * 0.35, r * 0.1, cx, cy, r);
-      const base = TREE_GREENS[i % TREE_GREENS.length];
-      grad.addColorStop(0, lighten(base));
-      grad.addColorStop(1, base);
+    // One dark silhouette under the blobs gives a clean outline with no seams
+    // between them, then each blob is lit from the top-left.
+    ctx.fillStyle = '#1b3f1e';
+    for (const [dx, dy, r] of layout) {
       ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      ctx.fillStyle = grad;
+      ctx.ellipse(cx + dx * s, cy + dy * s, r * s * 1.1, r * s * 1.05, 0, 0, Math.PI * 2);
       ctx.fill();
-    });
-
-    // Trunk: tapered, drawn on top so it visibly emerges beneath the
-    // canopy, with a subtle bark line down the middle.
-    ctx.fillStyle = '#5a3d23';
-    ctx.beginPath();
-    ctx.moveTo(trunkX + trunkW * 0.2, trunkY);
-    ctx.lineTo(trunkX + trunkW * 0.8, trunkY);
-    ctx.lineTo(trunkX + trunkW, trunkY + trunkH);
-    ctx.lineTo(trunkX, trunkY + trunkH);
-    ctx.closePath();
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(35,22,12,0.6)';
-    ctx.lineWidth = Math.max(1, s * 0.015);
-    ctx.beginPath();
-    ctx.moveTo(cx0, trunkY + trunkH * 0.15);
-    ctx.lineTo(cx0, trunkY + trunkH * 0.9);
-    ctx.stroke();
+    }
+    for (const [dx, dy, r] of layout) {
+      const bx = cx + dx * s, by = cy + dy * s;
+      const g = ctx.createRadialGradient(bx - r * s * 0.4, by - r * s * 0.5, r * s * 0.1, bx, by, r * s);
+      g.addColorStop(0, '#5e9a4a');
+      g.addColorStop(0.55, '#3f7a35');
+      g.addColorStop(1, '#2c5a27');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.ellipse(bx, by, r * s, r * s * 0.95, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
   });
-}
-
-function lighten(hex) {
-  const n = parseInt(hex.slice(1), 16);
-  const r = Math.min(255, ((n >> 16) & 255) + 45);
-  const g = Math.min(255, ((n >> 8) & 255) + 45);
-  const b = Math.min(255, (n & 255) + 30);
-  return `rgb(${r},${g},${b})`;
-}
-
-function roundRect(ctx, x, y, w, h, r) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
 }

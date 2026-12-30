@@ -48,15 +48,35 @@ html, body {
   align-items: center;
   justify-content: center;
   gap: 16px;
-  background: radial-gradient(ellipse at center, #182028 0%, #0b0d10 100%);
+  /* Warm dark with a vignette, so the menu belongs to the same world as the
+     game rather than looking like a settings page in front of it. */
+  background:
+    radial-gradient(ellipse at 50% 38%, #3a2d1f 0%, #1a1410 48%, #0b0806 100%);
   padding: env(safe-area-inset-top) 16px env(safe-area-inset-bottom);
   z-index: 50;
 }
 
 .overlay-screen.hidden { display: none; }
 
-.overlay-screen h1 { font-size: 28px; margin: 0 0 4px; letter-spacing: 0.5px; }
-.overlay-screen p { color: var(--text-dim); margin: 0 0 8px; text-align: center; max-width: 320px; }
+.overlay-screen h1 {
+  font-size: 32px;
+  margin: 0 0 2px;
+  letter-spacing: 1.5px;
+  color: #f3dc9a;
+  text-shadow: 0 2px 0 #6b4f18, 0 3px 10px rgba(0,0,0,0.85);
+}
+/* Rule under the title, tapering at both ends like an inlay. */
+.overlay-screen h1::after {
+  content: '';
+  display: block;
+  height: 2px;
+  margin: 10px auto 0;
+  width: 70%;
+  background: linear-gradient(to right, transparent, var(--gold), transparent);
+}
+.overlay-screen p {
+  color: #b9a888; margin: 0 0 8px; text-align: center; max-width: 320px; line-height: 1.5;
+}
 
 .race-grid {
   display: grid;
@@ -66,117 +86,221 @@ html, body {
 }
 
 .race-card {
-  background: var(--panel);
-  border: 2px solid var(--panel-border);
-  border-radius: 12px;
+  background: linear-gradient(to bottom, #4a4034 0%, #332b22 40%, #1d1812 100%);
+  border: 2px solid rgba(201,162,39,0.35);
+  border-radius: 10px;
   padding: 12px 8px;
-  color: var(--text);
-  font-size: 13px;
+  color: var(--parchment);
+  font-size: 13px; font-weight: 600;
   text-align: center;
   cursor: pointer;
+  box-shadow: inset 0 1px 0 rgba(255,228,160,0.2), 0 2px 7px rgba(0,0,0,0.55);
+  text-shadow: 0 1px 2px rgba(0,0,0,0.8);
 }
-.race-card.selected { border-color: var(--accent); }
-.race-card .swatch { width: 28px; height: 28px; border-radius: 50%; margin: 0 auto 8px; }
+.race-card.selected {
+  border-color: var(--gold-hi);
+  box-shadow: inset 0 1px 0 rgba(255,228,160,0.35), 0 0 14px rgba(240,213,122,0.35);
+}
+/* The faction swatch reads as an enamelled seal. */
+.race-card .swatch {
+  width: 30px; height: 30px; border-radius: 50%; margin: 0 auto 8px;
+  box-shadow:
+    inset 0 2px 3px rgba(255,255,255,0.4), inset 0 -2px 4px rgba(0,0,0,0.5),
+    0 0 0 2px rgba(0,0,0,0.5), 0 0 0 3px rgba(201,162,39,0.5);
+}
 
 .btn {
-  background: var(--accent);
-  color: #06202a;
-  border: none;
-  border-radius: 10px;
+  color: #2a1d06;
+  border: 1px solid #8a6b16;
+  border-radius: 9px;
   padding: 14px 28px;
   font-size: 16px;
-  font-weight: 600;
+  font-weight: 700;
+  letter-spacing: 0.3px;
   cursor: pointer;
   min-height: 44px;
+  background: linear-gradient(to bottom, var(--gold-hi) 0%, var(--gold) 55%, #96761a 100%);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.5), 0 3px 8px rgba(0,0,0,0.55);
+  text-shadow: 0 1px 0 rgba(255,255,255,0.3);
 }
-.btn.secondary { background: rgba(255,255,255,0.12); color: var(--text); }
-.btn.danger { background: var(--danger); color: #2a0a0c; }
+.btn:active { transform: translateY(1px); box-shadow: inset 0 2px 5px rgba(0,0,0,0.4); }
+.btn.secondary {
+  background: linear-gradient(to bottom, #4a4034, #1d1812);
+  color: var(--parchment);
+  border-color: rgba(201,162,39,0.5);
+  text-shadow: 0 1px 2px rgba(0,0,0,0.8);
+}
+.btn.danger {
+  background: linear-gradient(to bottom, #a84a52, #5e1f26);
+  color: #ffe2e4; border-color: #6d2a30;
+  text-shadow: 0 1px 2px rgba(0,0,0,0.8);
+}
 .btn:disabled { opacity: 0.4; }
 
 /* HUD */
+/* ---------------------------------------------------------------- HUD ----
+   The interface is framed like carved stone with gold trim, which is the
+   genre's convention and, more practically, gives the controls a heavy border
+   that separates them from the bright terrain behind. Everything is built from
+   gradients and inset shadows — no image assets — so it scales to any screen.
+*/
+:root {
+  --stone-hi: #4a4034;
+  --stone: #332b22;
+  --stone-lo: #1d1812;
+  --gold: #c9a227;
+  --gold-hi: #f0d57a;
+  --parchment: #e4d6b4;
+}
+
+.panel-stone {
+  background:
+    linear-gradient(to bottom, var(--stone-hi) 0%, var(--stone) 38%, var(--stone-lo) 100%);
+  border: 1px solid rgba(0,0,0,0.75);
+  box-shadow:
+    inset 0 1px 0 rgba(255,228,160,0.22),
+    inset 0 -2px 6px rgba(0,0,0,0.55),
+    0 2px 8px rgba(0,0,0,0.5);
+}
+
 #hud {
   position: absolute;
   top: 0; left: 0; right: 0;
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: calc(env(safe-area-inset-top) + 6px) 12px 6px;
-  background: linear-gradient(to bottom, rgba(0,0,0,0.55), transparent);
+  gap: 10px;
+  padding: calc(env(safe-area-inset-top) + 7px) 12px 8px;
+  background:
+    linear-gradient(to bottom, var(--stone-hi) 0%, var(--stone) 45%, rgba(20,16,12,0.92) 100%);
+  border-bottom: 2px solid var(--gold);
+  box-shadow: inset 0 1px 0 rgba(255,228,160,0.25), 0 3px 12px rgba(0,0,0,0.6);
   z-index: 20;
   pointer-events: none;
   font-size: 13px;
+  font-weight: 600;
+  text-shadow: 0 1px 2px rgba(0,0,0,0.8);
 }
-#hud .resource { display: flex; align-items: center; gap: 5px; pointer-events: auto; }
-#hud .resource .dot { width: 10px; height: 10px; border-radius: 50%; }
-#hud .resource.materials .dot { background: var(--materials); }
-#hud .resource.lumber .dot { background: var(--lumber); }
+#hud .resource {
+  display: flex; align-items: center; gap: 6px; pointer-events: auto;
+  padding: 3px 9px 3px 5px;
+  border-radius: 11px;
+  background: linear-gradient(to bottom, rgba(0,0,0,0.3), rgba(0,0,0,0.5));
+  border: 1px solid rgba(201,162,39,0.45);
+  color: var(--parchment);
+}
+/* Resource markers read as a minted coin and a cut log rather than plain dots. */
+#hud .resource .dot {
+  width: 13px; height: 13px; border-radius: 50%;
+  box-shadow: inset 0 1px 1px rgba(255,255,255,0.55), inset 0 -1px 2px rgba(0,0,0,0.5), 0 0 4px rgba(0,0,0,0.4);
+}
+#hud .resource.materials .dot {
+  background: radial-gradient(circle at 34% 30%, #ffe9a3 0%, var(--materials) 55%, #8a6a12 100%);
+}
+#hud .resource.lumber .dot {
+  background: radial-gradient(circle at 34% 30%, #d6a46a 0%, var(--lumber) 55%, #5b3a16 100%);
+  border-radius: 4px;
+}
 #hud .resource.population .icon { font-size: 13px; line-height: 1; }
-#hud .hero-badge { display: none; align-items: center; gap: 6px; pointer-events: auto; }
+#hud .hero-badge {
+  display: none; align-items: center; gap: 6px; pointer-events: auto;
+  padding: 3px 9px; border-radius: 11px;
+  background: linear-gradient(to bottom, rgba(0,0,0,0.3), rgba(0,0,0,0.5));
+  border: 1px solid rgba(201,162,39,0.45);
+  color: var(--gold-hi);
+}
 #hud .hero-badge.visible { display: flex; }
-#hud .hero-xp-bar { width: 60px; height: 5px; background: rgba(255,255,255,0.15); border-radius: 3px; overflow: hidden; }
-#hud .hero-xp-fill { height: 100%; background: var(--accent); }
-#hud .menu-btn { margin-left: auto; pointer-events: auto; background: rgba(255,255,255,0.1); border: none; color: var(--text); border-radius: 8px; padding: 6px 10px; font-size: 16px; }
+#hud .hero-xp-bar {
+  width: 60px; height: 6px; border-radius: 3px; overflow: hidden;
+  background: rgba(0,0,0,0.6); box-shadow: inset 0 1px 2px rgba(0,0,0,0.8);
+}
+#hud .hero-xp-fill { height: 100%; background: linear-gradient(to bottom, var(--gold-hi), var(--gold)); }
+#hud .menu-btn {
+  margin-left: auto; pointer-events: auto;
+  color: var(--parchment); border-radius: 9px; padding: 6px 11px; font-size: 16px;
+  background: linear-gradient(to bottom, var(--stone-hi), var(--stone-lo));
+  border: 1px solid var(--gold);
+  box-shadow: inset 0 1px 0 rgba(255,228,160,0.3), 0 2px 5px rgba(0,0,0,0.5);
+}
 
-/* Action bar */
+/* Command card */
 #actionBar {
   position: absolute;
   left: 0; right: 0; bottom: 0;
   display: flex;
   gap: 8px;
-  padding: 8px 8px calc(env(safe-area-inset-bottom) + 8px);
-  background: linear-gradient(to top, rgba(0,0,0,0.65), transparent);
+  padding: 10px 10px calc(env(safe-area-inset-bottom) + 10px);
+  background:
+    linear-gradient(to bottom, var(--stone-hi) 0%, var(--stone) 30%, var(--stone-lo) 100%);
+  border-top: 2px solid var(--gold);
+  box-shadow: inset 0 1px 0 rgba(255,228,160,0.25), 0 -4px 14px rgba(0,0,0,0.65);
   z-index: 20;
   overflow-x: auto;
   min-height: 88px;
   align-items: center;
 }
+/* Buttons are carved slabs: lit top edge, shadowed bottom, gold rim when live. */
 .action-btn {
   flex: 0 0 auto;
   width: 64px; height: 64px;
-  border-radius: 12px;
-  border: 1px solid var(--panel-border);
-  background: var(--panel);
-  color: var(--text);
-  font-size: 10px;
+  border-radius: 10px;
+  color: var(--parchment);
+  font-size: 10px; font-weight: 600;
   display: flex; flex-direction: column; align-items: center; justify-content: center;
   gap: 3px;
   position: relative;
+  background: linear-gradient(to bottom, #5a4c3c 0%, #3b3127 45%, #241d16 100%);
+  border: 1px solid var(--gold);
+  box-shadow:
+    inset 0 1px 0 rgba(255,228,160,0.35),
+    inset 0 -3px 6px rgba(0,0,0,0.6),
+    0 2px 6px rgba(0,0,0,0.55);
+  text-shadow: 0 1px 2px rgba(0,0,0,0.9);
 }
-.action-btn .icon { font-size: 20px; }
-.action-btn:disabled { opacity: 0.35; }
-.action-btn .cost { font-size: 9px; color: var(--text-dim); }
-.action-btn.confirm { background: #2f7a4a; }
-.action-btn.cancel { background: #7a2f36; }
+.action-btn:active { transform: translateY(1px); box-shadow: inset 0 2px 6px rgba(0,0,0,0.7); }
+.action-btn .icon { font-size: 21px; filter: drop-shadow(0 1px 2px rgba(0,0,0,0.7)); }
+.action-btn:disabled { opacity: 0.4; border-color: rgba(201,162,39,0.3); }
+.action-btn .cost { font-size: 9px; color: var(--gold-hi); }
+.action-btn.confirm { background: linear-gradient(to bottom, #4e8f5c, #1f5230); }
+.action-btn.cancel { background: linear-gradient(to bottom, #9a4149, #561f26); }
 .action-btn .cooldown-veil {
-  position: absolute; inset: 0; background: rgba(0,0,0,0.55);
-  border-radius: 12px; display: flex; align-items: center; justify-content: center; font-size: 14px;
+  position: absolute; inset: 0; background: rgba(0,0,0,0.6);
+  border-radius: 10px; display: flex; align-items: center; justify-content: center;
+  font-size: 14px; color: var(--gold-hi);
 }
 
-/* Selection info strip above action bar */
+/* Selected-unit strip above the command card */
 #selectionInfo {
   position: absolute;
-  left: 8px; right: 8px; bottom: 100px;
+  /* Stops short of the minimap, which occupies the same band on the right. */
+  left: 8px; right: 132px; bottom: 100px;
   display: flex; gap: 8px; overflow-x: auto;
   z-index: 20; pointer-events: none;
 }
 .unit-chip {
   pointer-events: auto;
-  background: var(--panel);
-  border: 1px solid var(--panel-border);
-  border-radius: 10px;
+  border-radius: 9px;
   padding: 6px 10px;
-  font-size: 11px;
+  font-size: 11px; font-weight: 600;
+  color: var(--parchment);
   display: flex; flex-direction: column; gap: 2px; min-width: 64px;
+  background: linear-gradient(to bottom, var(--stone-hi), var(--stone-lo));
+  border: 1px solid rgba(201,162,39,0.6);
+  box-shadow: inset 0 1px 0 rgba(255,228,160,0.22), 0 2px 6px rgba(0,0,0,0.5);
+  text-shadow: 0 1px 2px rgba(0,0,0,0.8);
 }
 
-/* Minimap */
+/* Minimap, framed like a mounted map board */
 #minimap {
   position: absolute;
   right: 10px; bottom: 100px;
-  width: 110px; height: 110px;
-  background: rgba(10,12,16,0.85);
-  border: 1px solid var(--panel-border);
-  border-radius: 8px;
+  width: 114px; height: 114px;
+  background: #0a0e0a;
+  border: 2px solid var(--gold);
+  border-radius: 6px;
+  box-shadow:
+    inset 0 0 0 2px rgba(0,0,0,0.8),
+    inset 0 2px 10px rgba(0,0,0,0.9),
+    0 3px 10px rgba(0,0,0,0.6);
   z-index: 20;
 }
 
