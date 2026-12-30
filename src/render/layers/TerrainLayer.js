@@ -9,6 +9,9 @@ import { TREE_FALL_SECONDS } from '../../systems/ResourceNodeSystem.js';
 // why a field of solid green reads as unfinished.
 const TILE_PX = 32;
 
+// Where the trunk meets the ground, as a fraction of the sprite box.
+const TREE_FOOT = 0.88;
+
 const TERRAIN_PALETTE = {
   [Terrain.GRASS]: { base: '#457532', dark: '#294a20', light: '#7aa844' },
   [Terrain.DIRT]: { base: '#7b5a39', dark: '#5d422a', light: '#977049' },
@@ -292,9 +295,10 @@ export function drawTerrain(ctx2d, camera, map, time = 0) {
     const tiles = terrainCanvasFor(map);
     const p = camera.worldToScreen(minTx, minTy);
     const tw = maxTx - minTx + 1, th = maxTy - minTy + 1;
+    // Height uses the ground scale: the floor is foreshortened.
     ctx2d.drawImage(tiles,
       minTx * TILE_PX, minTy * TILE_PX, tw * TILE_PX, th * TILE_PX,
-      p.x, p.y, tw * ppt, th * ppt);
+      p.x, p.y, tw * ppt, th * camera.pixelsPerTileY);
   }
 
   drawTrees(ctx2d, camera, map, minTx, maxTx, minTy, maxTy, time);
@@ -331,14 +335,17 @@ function drawTrees(ctx2d, camera, map, minTx, maxTx, minTy, maxTy, time) {
     const p = camera.worldToScreen(tree.x + 0.5, tree.y + 0.5);
 
     if (tree.felledAt === undefined) {
-      ctx2d.drawImage(sprite, p.x - sprite.width / 2, p.y - sprite.height / 2);
+      // Anchored by the foot of the trunk, so the tree rises out of the spot it
+      // occupies instead of being centred on it — what makes it look planted
+      // once the ground is foreshortened.
+      ctx2d.drawImage(sprite, p.x - sprite.width / 2, p.y - size * TREE_FOOT);
       continue;
     }
 
     // Pivot about the foot of the trunk rather than the sprite's middle, so it
     // swings over like a felled trunk instead of spinning on the spot.
     const { angle, alpha } = felledTransform(tree, time);
-    const pivotY = p.y + size * 0.44;
+    const pivotY = p.y;
     ctx2d.save();
     ctx2d.globalAlpha = alpha;
     ctx2d.translate(p.x, pivotY);

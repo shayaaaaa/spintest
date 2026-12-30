@@ -6,6 +6,13 @@ import { tileVisibility } from './FogLayer.js';
 const NEUTRAL_COLOR = '#c9c9c9';
 const CARGO_COLORS = { materials: '#d9b23a', lumber: '#8a5a2e' };
 
+// Where a sprite's base sits within its box, as a fraction of its height. With
+// the ground foreshortened, things have to be hung from the spot they stand on
+// rather than centred over it, or they look buried to the waist. A unit's
+// contact shadow is near the bottom of its box; a building's footing likewise.
+const UNIT_FOOT = 0.88;
+const BUILDING_FOOT = 0.94;
+
 function visibilityFor(entity, gameCtx) {
   if (entity.ownerId === gameCtx.localPlayerId) return Visibility.VISIBLE;
   const fog = gameCtx.fogByOwner[gameCtx.localPlayerId];
@@ -29,8 +36,13 @@ export function drawEntities(ctx2d, camera, gameCtx) {
   }
 
   for (const node of nodes) drawResourceNode(ctx2d, camera, gameCtx, node, ppt);
-  for (const b of buildings) drawBuilding(ctx2d, camera, gameCtx, b, ppt);
-  for (const u of units) drawUnit(ctx2d, camera, gameCtx, u, ppt);
+  // Painter's order down the screen: with an angled view, whatever is further
+  // forward has to overlap what is behind it.
+  const standing = [...buildings, ...units].sort((a, b) => a.y - b.y);
+  for (const e of standing) {
+    if (e.kind === 'building') drawBuilding(ctx2d, camera, gameCtx, e, ppt);
+    else drawUnit(ctx2d, camera, gameCtx, e, ppt);
+  }
 }
 
 function alphaFor(entity, visibility) {
@@ -64,11 +76,13 @@ function drawBuilding(ctx2d, camera, gameCtx, b, ppt) {
   const color = gameCtx.players[b.ownerId]?.race.color || NEUTRAL_COLOR;
   const wPx = b.footprint.w * ppt, hPx = b.footprint.h * ppt;
   const sprite = getBuildingSprite(b.isTownHall, color, wPx, hPx);
-  const topLeft = camera.worldToScreen(b.x - b.footprint.w / 2, b.y - b.footprint.h / 2);
+  // Anchored to the front edge of the footprint and drawn at full height, so
+  // the structure stands up out of the ground it occupies.
+  const base = camera.worldToScreen(b.x - b.footprint.w / 2, b.y + b.footprint.h / 2);
   const center = camera.worldToScreen(b.x, b.y);
   ctx2d.globalAlpha = alphaFor(b, vis);
-  ctx2d.drawImage(sprite, topLeft.x, topLeft.y);
-  drawLabel(ctx2d, b.name, center.x, center.y, Math.min(wPx, hPx));
+  ctx2d.drawImage(sprite, base.x, base.y - hPx * BUILDING_FOOT);
+  drawLabel(ctx2d, b.name, center.x, base.y - hPx * BUILDING_FOOT * 0.5, Math.min(wPx, hPx));
   ctx2d.globalAlpha = 1;
 }
 
@@ -93,12 +107,13 @@ function drawUnit(ctx2d, camera, gameCtx, u, ppt) {
   const size = ppt * (u.isHero ? 0.85 : u.role === 'worker' ? 0.75 : 0.7);
   const sprite = getUnitSprite(u.role, color, size);
   const p = camera.worldToScreen(u.x, u.y);
+  const top = p.y - size * UNIT_FOOT;
   ctx2d.globalAlpha = alphaFor(u, vis);
-  ctx2d.drawImage(sprite, p.x - sprite.width / 2, p.y - sprite.height / 2);
+  ctx2d.drawImage(sprite, p.x - sprite.width / 2, top);
   ctx2d.globalAlpha = 1;
 
   if (u.cargoAmount > 0) {
-    const cx = p.x + size * 0.34, cy = p.y - size * 0.34, r = size * 0.2;
+    const cx = p.x + size * 0.34, cy = top + size * 0.16, r = size * 0.2;
     ctx2d.fillStyle = CARGO_COLORS[u.cargoType] || CARGO_COLORS.materials;
     ctx2d.beginPath();
     ctx2d.arc(cx, cy, r, 0, Math.PI * 2);

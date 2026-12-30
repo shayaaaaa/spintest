@@ -16,15 +16,25 @@ export function drawSelection(ctx2d, camera, gameCtx, selection) {
     if (!isSelected && !damaged) continue;
 
     const w = e.kind === 'building' ? e.footprint.w * ppt : ppt * 0.8;
-    const p = camera.worldToScreen(e.x, e.kind === 'building' ? e.y - e.footprint.h / 2 : e.y);
-    const yOffset = e.kind === 'building' ? -6 : -ppt * 0.55;
+    const ground = camera.worldToScreen(e.x, e.y);
+    // Bars hang above the top of the sprite, which now stands up from the
+    // ground point rather than being centred on it.
+    const spriteH = e.kind === 'building' ? e.footprint.h * ppt : ppt * 0.85;
+    const p = { x: ground.x, y: ground.y - spriteH };
+    const yOffset = -4;
 
     if (isSelected) {
+      // A ring lying on the ground, so its flattening matches the ground plane
+      // rather than being an arbitrary ellipse.
+      const rw = e.kind === 'building' ? w : ppt * 0.78;
       ctx2d.strokeStyle = isOwn ? '#7fe08a' : '#e0666f';
-      ctx2d.lineWidth = 2;
+      ctx2d.lineWidth = Math.max(2, ppt * 0.045);
       ctx2d.beginPath();
-      const rw = e.kind === 'building' ? w : ppt * 0.7;
-      ctx2d.ellipse(camera.worldToScreen(e.x, e.y).x, camera.worldToScreen(e.x, e.y).y, rw / 2, rw / 4, 0, 0, Math.PI * 2);
+      ctx2d.ellipse(ground.x, ground.y, rw / 2, (rw / 2) * camera.groundTilt, 0, 0, Math.PI * 2);
+      ctx2d.stroke();
+      // Faint inner glow, so the ring reads against busy ground.
+      ctx2d.strokeStyle = isOwn ? 'rgba(127,224,138,0.3)' : 'rgba(224,102,111,0.3)';
+      ctx2d.lineWidth = Math.max(4, ppt * 0.1);
       ctx2d.stroke();
     }
 

@@ -50,7 +50,8 @@ export function drawFog(ctx2d, camera, fog) {
   ctx2d.imageSmoothingEnabled = true;
   // Overdraw by half a tile so the interpolated edge doesn't reveal a seam of
   // unfogged ground at the border of the drawn range.
-  ctx2d.drawImage(buffer, p.x - ppt * 0.5, p.y - ppt * 0.5, (w + 1) * ppt, (h + 1) * ppt);
+  const pptY = camera.pixelsPerTileY;
+  ctx2d.drawImage(buffer, p.x - ppt * 0.5, p.y - pptY * 0.5, (w + 1) * ppt, (h + 1) * pptY);
   ctx2d.imageSmoothingEnabled = smoothing;
 }
 
