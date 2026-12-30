@@ -4,6 +4,7 @@ import { runArmyTactics } from './AICombatTactics.js';
 const DEFAULT_DIFFICULTY = {
   decisionInterval: 1.2,   // seconds between AI decisions (~0.8Hz)
   aggressionInterval: 70,  // seconds between forced attacks even with a small army
+  graceSeconds: 180,       // no attack before this, however ready it is
   armySizeScale: 1,        // multiplies the idle-army-size attack threshold
   incomeMultiplier: 1,     // small passive resource trickle scalar
 };

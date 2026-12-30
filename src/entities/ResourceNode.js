@@ -157,18 +157,57 @@ export function resetQueuePlaces(node) {
 // arrivals walk a lane alongside it and step in sideways at the end. 1.8 is the
 // smallest offset that keeps both legs of that trip clear of every occupied
 // spot by more than a full worker width (0.86 measured).
-const QUEUE_LANE_OFFSET = 1.8;
+const QUEUE_LANE_OFFSETS = [1.8, 1.4, 1.05];
 
 // The staging point beside line position `index`, on the `side` (+1/-1) flank.
+//
+// A staging point nobody can stand on is worse than none — everyone bound for
+// it is quietly sent to the same nearest open tile — so when the lane is
+// blocked it is tried closer in, and failing that the worker heads straight for
+// its place. It never swaps to the opposite flank: that puts the whole line
+// between a worker and its own place in it.
 export function queueLanePoint(node, index, side, grid) {
   const spot = queueLinePoint(node, index, grid);
-  const perp = node.queueLineAngle + Math.PI / 2;
-  return { x: spot.x + Math.cos(perp) * QUEUE_LANE_OFFSET * side, y: spot.y + Math.sin(perp) * QUEUE_LANE_OFFSET * side };
+  for (const offset of QUEUE_LANE_OFFSETS) {
+    const p = laneBeside(node.queueLineAngle, spot, side * offset);
+    if (!grid || isOpen(grid, p)) return p;
+  }
+  return spot;
 }
 
-// True when the queue's own geometry says (x,y) is already standing in the
-// place the line wants it — same distance out, same row.
+function laneBeside(angle, spot, offset) {
+  const perp = angle + Math.PI / 2;
+  return { x: spot.x + Math.cos(perp) * offset, y: spot.y + Math.sin(perp) * offset };
+}
 
+function isOpen(grid, p) {
+  return grid.isWalkable(Math.floor(p.x), Math.floor(p.y));
+}
+
+// How far round from the preferred direction a line may swing, nearest first.
+const QUEUE_SWING = [0, 0.4, -0.4, 0.8, -0.8, 1.2, -1.2, 1.6, -1.6, 2.0, -2.0, 2.4, -2.4, 2.8, -2.8, Math.PI];
+// Places the line needs on open ground, with open ground beside them to join
+// from, before a direction counts as having room.
+const QUEUE_ROOM = QUEUE_ROW_LENGTH;
+
+// The direction closest to `preferred` with room for a full row of the queue;
+// failing that, whichever has the most.
+export function queueLineWithRoom(node, preferred, grid) {
+  let best = preferred, bestRoom = -1;
+  for (const swing of QUEUE_SWING) {
+    const angle = preferred + swing;
+    const probe = { x: node.x, y: node.y, queueLineAngle: angle };
+    let room = 0;
+    for (let i = 0; i < QUEUE_ROW_LENGTH; i++) {
+      const spot = queueCandidate(probe, i);
+      if (!isOpen(grid, spot)) continue;
+      if (isOpen(grid, laneBeside(angle, spot, QUEUE_LANE_OFFSETS[0]))) room++;
+    }
+    if (room >= QUEUE_ROOM) return angle;
+    if (room > bestRoom) { bestRoom = room; best = angle; }
+  }
+  return best;
+}
 
 // Position of (x,y) in the queue's own frame: `along` measures out from the node
 // down the line, `lateral` measures off to its side. Used to tell a worker

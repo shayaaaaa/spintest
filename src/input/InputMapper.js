@@ -1,5 +1,6 @@
 import { moveUnitTo, stopUnit } from '../systems/MovementSystem.js';
 import { issueGatherOrder, leaveGatherNode } from '../systems/GatheringSystem.js';
+import { clearCombatOrders } from '../systems/CombatSystem.js';
 import { Visibility } from '../world/FogOfWar.js';
 import { tileVisibility } from '../render/layers/FogLayer.js';
 
@@ -127,7 +128,7 @@ export class InputMapper {
     // node reservation, active or queued. Drop it here so a unit pulled off
     // gather duty never leaves a phantom slot/queue spot that nothing will
     // ever come back to claim.
-    for (const u of selected) leaveGatherNode(this.ctx, u);
+    for (const u of selected) { leaveGatherNode(this.ctx, u); clearCombatOrders(u); }
 
     if (hit && hit.kind === 'resourceNode') {
       for (const u of selected) {
@@ -139,6 +140,7 @@ export class InputMapper {
         if (u.dmgMax > 0) {
           stopUnit(u);
           u.targetId = hit.id;
+          u.targetOrdered = true;
           u.state = 'attacking';
         } else {
           moveUnitTo(this.ctx, u, hit.x, hit.y);

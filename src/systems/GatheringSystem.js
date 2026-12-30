@@ -1,8 +1,12 @@
 import { moveUnitTo } from './MovementSystem.js';
-import { canHarvest, carryPerLoad, harvestSlotPoint, queueLinePoint, queueLanePoint, queueLineCoords, resetQueuePlaces, QUEUE_LANE_TOLERANCE } from '../entities/ResourceNode.js';
+import { canHarvest, carryPerLoad, harvestSlotPoint, queueLinePoint, queueLanePoint, queueLineCoords, queueLineWithRoom, resetQueuePlaces, QUEUE_LANE_TOLERANCE } from '../entities/ResourceNode.js';
 
 // Halfway to the next row: above this a place belongs to a folded-back row.
 const QUEUE_OUTER_ROW_LATERAL = 0.45;
+
+// A worker held up this close to its place in line just waits where it is; the
+// next time the line moves it is sent on again anyway.
+const QUEUE_SETTLE = 1.0;
 
 const HARVEST_SECONDS_PER_LOAD = 4;
 const DEPOSIT_SECONDS = 0.5;
@@ -138,7 +142,11 @@ function enqueue(ctx, unit, node) {
     // the base. Anchoring away from home keeps the line tucked beside the
     // node instead, and is deterministic rather than depending on which
     // unit happens to join first.
-    node.queueLineAngle = lineAngleAwayFromHome(ctx, unit, node);
+    //
+    // That is a preference, not a promise: past a tree by the map edge there is
+    // nowhere to stand, so the line swings round to the nearest direction that
+    // actually has room for one.
+    node.queueLineAngle = queueLineWithRoom(node, lineAngleAwayFromHome(ctx, unit, node), ctx.map.grid);
     resetQueuePlaces(node);
   }
   node.waitQueue.push(unit.id);
@@ -154,7 +162,7 @@ function enqueue(ctx, unit, node) {
 // itself. A worker still on its way to the line is the problem case — coming
 // from the Townhall it would otherwise walk the whole length of the queue and
 // through every worker in it — so it is routed to a staging point out on the
-// flank first and steps in sideways from there. See QUEUE_LANE_OFFSET.
+// flank first and steps in sideways from there. See QUEUE_LANE_OFFSETS.
 function walkToLineSpot(ctx, unit, node, index) {
   // Who this worker is queued behind, so it can hold its distance rather than
   // walking into them — see QUEUE_FOLLOW_GAP in MovementSystem.
@@ -181,7 +189,7 @@ function walkToLineSpot(ctx, unit, node, index) {
   const goingOutward = targetAlong > here.along + 0.15;
   const inLine = !goingOutward && Math.abs(here.lateral - there.lateral) <= QUEUE_LANE_TOLERANCE;
   if (inLine) {
-    moveUnitTo(ctx, unit, spot.x, spot.y, arriveInLine);
+    moveUnitTo(ctx, unit, spot.x, spot.y, arriveInLine, QUEUE_SETTLE);
     return;
   }
   // Which flank to stage on. For a place in the first row, whichever side the
@@ -198,8 +206,8 @@ function walkToLineSpot(ctx, unit, node, index) {
     : (Math.abs(here.lateral - there.lateral) > 0.3 ? Math.sign(here.lateral - there.lateral) : 1);
   const lane = queueLanePoint(node, index, side, ctx.map.grid);
   moveUnitTo(ctx, unit, lane.x, lane.y, (ctx2, u) => {
-    moveUnitTo(ctx2, u, spot.x, spot.y, arriveInLine);
-  });
+    moveUnitTo(ctx2, u, spot.x, spot.y, arriveInLine, QUEUE_SETTLE);
+  }, QUEUE_SETTLE);
 }
 
 // Re-walks every unit still in the wait line to its current position —

@@ -1,4 +1,5 @@
 import { leaveGatherNode } from './GatheringSystem.js';
+import { stopUnit } from './MovementSystem.js';
 
 // Handles death/destruction: a short fade-out grace period (for the death
 // animation in EffectsLayer), then actual removal + index cleanup.
@@ -37,6 +38,6 @@ function cleanupReferences(ctx, entity) {
   // Clear anyone targeting the dead entity so combat re-acquires next tick.
   for (const u of ctx.store.all) {
     if (u.targetId === entity.id) u.targetId = null;
-    if (u.moveTarget?.id === entity.id) u.moveTarget = null;
+    if (u.moveTarget?.id === entity.id) stopUnit(u);
   }
 }

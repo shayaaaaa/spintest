@@ -20,6 +20,10 @@ const CROWD_AVOIDANCE_MIN_TRIP = 3;
 // around the obstruction.
 const STUCK_REPATH_SECONDS = 1.2;
 const STUCK_PROGRESS_EPS = 0.08;
+// How long a unit sticks with the side it chose to pass an obstacle on.
+const SLIDE_COMMIT_SECONDS = 0.6;
+// Neighbours further off than this can't be reached in one tick at any speed.
+const CLIP_RANGE = 0.35;
 // How close two particular units can get before they are visibly touching: the
 // sum of the radii their sprites are actually drawn at (see bodyRadiusOf in
 // entities/Unit.js). It varies by more than a third across the roster — a
@@ -118,14 +122,27 @@ const QUEUE_FOLLOW_GAP = 0.7;
 // Issues a move order: sets state, requests a path via the shared queue.
 // `onArrive` (optional) fires once the unit reaches the destination —
 // used by attack-move / gather / rally-point flows to chain a next action.
-export function moveUnitTo(ctx, unit, tx, ty, onArrive = null) {
+// `settleWithin` (tiles) lets a unit that is being held up that close to the
+// destination call it arrived, for places where near enough is good enough.
+export function moveUnitTo(ctx, unit, tx, ty, onArrive = null, settleWithin = 0) {
   unit.state = 'moving';
   unit.moveTarget = { x: tx, y: ty };
   unit.path = null;
   unit.pathIndex = 0;
   unit.onArrive = onArrive;
+  unit.settleWithin = settleWithin;
+  unit.slideUntil = 0;
   unit.stuckBest = undefined;
   unit.stuckSince = ctx.time;
+  requestPathFor(ctx, unit, tx, ty);
+}
+
+// Re-aims a unit that is already under way, without breaking stride: it keeps
+// following its current path until the new one is ready. For chasing something
+// that moves, where starting over from moveUnitTo would stop it dead for a tick
+// every time its quarry took a step.
+export function redirectUnit(ctx, unit, tx, ty) {
+  unit.moveTarget = { x: tx, y: ty };
   requestPathFor(ctx, unit, tx, ty);
 }
 
@@ -217,6 +234,11 @@ export function updateMovement(ctx, dt) {
     } else if (ctx.time - unit.stuckSince > STUCK_REPATH_SECONDS) {
       unit.stuckBest = undefined;
       unit.stuckSince = ctx.time;
+      if (Math.hypot(unit.moveTarget.x - unit.x, unit.moveTarget.y - unit.y) <= unit.settleWithin) {
+        arrive(ctx, unit);
+        continue;
+      }
+      unit.slideSide = -(unit.slideSide ?? 1); // that way round didn't work; try the other
       requestPathFor(ctx, unit, unit.moveTarget.x, unit.moveTarget.y);
       continue;
     }
@@ -269,8 +291,13 @@ export function updateMovement(ctx, dt) {
       // opposite directions, so each picking its own left sends them past each
       // other on opposite sides — the same convention that makes keep-right
       // traffic work.
-      const side = Math.abs(lateralPref) > 1e-3 ? Math.sign(lateralPref) : 1;
-      let mag = Math.min(rawLen * SEPARATION_STRENGTH, SEPARATION_MAX);
+      // While something is physically in the way the choice of side is kept, not
+      // re-made: reading it fresh each tick in front of a gap too narrow to use
+      // flips it every time the unit crosses the middle, and it dithers there.
+      const committed = unit.slideUntil > ctx.time;
+      const side = committed ? unit.slideSide : Math.abs(lateralPref) > 1e-3 ? Math.sign(lateralPref) : 1;
+      if (!committed) unit.slideSide = side;
+      let mag = committed ? SEPARATION_MAX : Math.min(rawLen * SEPARATION_STRENGTH, SEPARATION_MAX);
       if (isFinalWaypoint) mag *= Math.min(1, dist / ARRIVE_COMMIT_RADIUS);
       steerX = dirX + nX * side * mag;
       steerY = dirY + nY * side * mag;
@@ -284,8 +311,10 @@ export function updateMovement(ctx, dt) {
     // oscillation instead of settling.
     const stepX = steerX / steerLen, stepY = steerY / steerLen;
     const step = Math.min(unit.speed * dt * convoyBrake(ctx, unit, stepX, stepY), dist);
-    unit.x += stepX * step;
-    unit.y += stepY * step;
+    const [mx, my] = clipToContact(ctx, unit, stepX * step, stepY * step);
+    if (mx * stepX + my * stepY < step * 0.5) unit.slideUntil = ctx.time + SLIDE_COMMIT_SECONDS;
+    unit.x += mx;
+    unit.y += my;
     unit.facing = Math.atan2(steerY, steerX);
     // Remembered so followers can tell whether this unit is going their way.
     unit.dirX = stepX; unit.dirY = stepY;
@@ -308,8 +337,8 @@ export function updateMovement(ctx, dt) {
 // they clear, so separation increases monotonically and the pass settles. There
 // is no goal-seeking for it to fight, hence no oscillation.
 //
-// Only units that are moving or idle get pushed — whichever unit is *going*
-// somewhere is the one that yields. A unit with a committed position
+// Only units that are moving, idle or fighting get pushed — whichever unit has
+// no fixed place is the one that yields. A unit with a committed position
 // (harvesting, standing in line, unloading) is never shoved off its assigned
 // spot, so this cannot fight the gather queue for position.
 // Tiles held by units that are standing still, for the crowd-routing cost in
@@ -327,10 +356,41 @@ function stationaryOccupancy(ctx) {
   return occupied;
 }
 
+// Trims a step so it cannot carry a unit into another body: whatever part of
+// it points into a neighbour is cut back to the gap that is actually left,
+// while the part running along the neighbour's side is kept, so the unit slides
+// around instead of sticking.
+//
+// This is the one thing here that can bring a unit to a standstill, and it is
+// kept from becoming a deadlock by the stuck check in updateMovement: a unit
+// making no headway tries the other way round, replans around whatever is
+// standing still, or — if near enough to where it was going — settles for it.
+function clipToContact(ctx, unit, sx, sy) {
+  const near = [];
+  for (const other of ctx.spatialGrid.queryRadius(unit.x, unit.y, MAX_UNIT_DIAMETER * 1.5)) {
+    if (other === unit || other.kind !== 'unit' || other.hp <= 0) continue;
+    const dx = other.x - unit.x, dy = other.y - unit.y;
+    const d = Math.hypot(dx, dy);
+    if (d < 1e-4) continue; // coincident: resolveBodyOverlaps separates them
+    const contact = contactDistance(unit, other);
+    if (d - contact < CLIP_RANGE) near.push({ nx: dx / d, ny: dy / d, room: Math.max(0, d - contact) });
+  }
+  for (let pass = 0; pass < 2; pass++) {
+    for (const o of near) {
+      const into = sx * o.nx + sy * o.ny;
+      if (into > o.room) { sx -= o.nx * (into - o.room); sy -= o.ny * (into - o.room); }
+    }
+  }
+  // Wedged between two bodies, backing off one can push into the other. There
+  // is no legal step then, so take none.
+  for (const o of near) if (sx * o.nx + sy * o.ny > o.room + 1e-3) return [0, 0];
+  return [sx, sy];
+}
+
 function resolveBodyOverlaps(ctx, dt) {
   for (const unit of ctx.store.all) {
     if (unit.kind !== 'unit') continue;
-    if (unit.state !== 'idle' && unit.state !== 'moving') continue;
+    if (unit.state !== 'idle' && unit.state !== 'moving' && unit.state !== 'attacking') continue;
     let px = 0, py = 0, deepest = 0;
     for (const other of ctx.spatialGrid.queryRadius(unit.x, unit.y, MAX_UNIT_DIAMETER)) {
       if (other === unit || other.kind !== 'unit') continue;
@@ -357,8 +417,13 @@ function resolveBodyOverlaps(ctx, dt) {
     // Damped: the step shrinks with the remaining overlap, so units ease apart
     // and stop rather than overshooting into a new collision.
     const step = Math.min(speed * dt, len * 0.5);
-    const nx = unit.x + (px / len) * step;
-    const ny = unit.y + (py / len) * step;
+    // Easing off one neighbour mustn't mean shoving into the next. A real pile-up
+    // is exempt: there everyone is inside everyone, and it has to burst apart.
+    const [ex, ey] = urgency > 0
+      ? [(px / len) * step, (py / len) * step]
+      : clipToContact(ctx, unit, (px / len) * step, (py / len) * step);
+    const nx = unit.x + ex;
+    const ny = unit.y + ey;
     if (ctx.map.grid.isWalkable(Math.floor(nx), Math.floor(ny))) { unit.x = nx; unit.y = ny; }
   }
 }

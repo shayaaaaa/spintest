@@ -1,11 +1,15 @@
 import { enqueueTrain, enqueueResearch, canAfford, currentSupply } from '../systems/ProductionSystem.js';
 import { createBuilding } from '../entities/Building.js';
+import { issueGatherOrder } from '../systems/GatheringSystem.js';
 
 // Generic, data-driven build-order logic: derives what to do next purely
 // from each race's data table shape (townHallId/workerTypeId/buildings/
 // units/techtree), so the same code drives all three races without
 // per-race literal step lists to keep in sync by hand.
 const WORKER_TARGET = 7;
+const LUMBER_WORKERS = 2; // the rest mine; lumber costs are small next to gold
+// Extra tiles of walking a worker will accept to avoid each one already at a node.
+const CROWDING_COST = 4;
 
 function ownTownHall(ctx, ownerId, race) {
   for (const b of ctx.store.buildingsOf(ownerId)) if (b.typeId === race.townHallId) return b;
@@ -36,6 +40,8 @@ export function runEconomyAndBuildOrder(ctx, ownerId, aiState) {
     enqueueTrain(ctx, townHall, race.workerTypeId);
   }
 
+  assignIdleWorkers(ctx, ownerId, townHall);
+
   const prodDefs = productionBuildingDefs(race);
   for (const def of prodDefs) {
     const gateOk = !def.requiresTech || player.researchedTech.has(def.requiresTech);
@@ -59,19 +65,27 @@ export function runEconomyAndBuildOrder(ctx, ownerId, aiState) {
     }
   }
 
-  // Train combat units from any idle production building with something trainable & affordable.
+  // Train combat units from any idle production building with something
+  // trainable & affordable — whichever kind the army has fewest of, so it comes
+  // out mixed instead of being nothing but the cheapest unit on the list.
+  const heroDef = race.heroes && Object.values(race.heroes)[0];
+  const ownUnits = [...ctx.store.unitsOf(ownerId)];
+  const awaitingHero = heroDef && !ownUnits.some((u) => u.typeId === heroDef.id)
+    && [...ctx.store.buildingsOf(ownerId)].some((b) => b.trains.includes(heroDef.id));
+  // Room is held back for the hero, or the army fills the cap and it never fits.
+  const reserved = awaitingHero ? heroDef.supplyCost : 0;
   for (const building of ctx.store.buildingsOf(ownerId)) {
     if (building.underConstruction || building.queue.length > 0 || building.typeId === race.townHallId) continue;
-    for (const unitId of building.trains) {
-      const def = race.units[unitId];
-      if (!def) continue;
-      if (def.requiresTech && !player.researchedTech.has(def.requiresTech)) continue;
-      if (!canAfford(player, def.cost)) continue;
-      const { used: u2, cap: c2 } = currentSupply(ctx, ownerId);
-      if (u2 + (def.supplyCost ?? 1) > c2) continue;
-      enqueueTrain(ctx, building, unitId);
-      break;
-    }
+    const { used, cap } = currentSupply(ctx, ownerId);
+    const options = building.trains
+      .map((id) => race.units[id])
+      .filter((def) => def
+        && (!def.requiresTech || player.researchedTech.has(def.requiresTech))
+        && canAfford(player, def.cost)
+        && used + reserved + (def.supplyCost ?? 1) <= cap);
+    const fielded = (def) => ownUnits.filter((u) => u.typeId === def.id).length;
+    options.sort((x, y) => fielded(x) - fielded(y));
+    if (options.length > 0) enqueueTrain(ctx, building, options[0].id);
   }
 
   // Hero: train from the Hero Altar once it exists, and retrain there again
@@ -87,6 +101,42 @@ export function runEconomyAndBuildOrder(ctx, ownerId, aiState) {
       enqueueTrain(ctx, altar, heroId);
     }
   }
+}
+
+// Puts anyone standing around to work. Workers keep themselves going from there
+// (GatheringSystem moves them on when a node runs out), so this only ever has
+// to deal with new ones and any whose order was lost.
+function assignIdleWorkers(ctx, ownerId, townHall) {
+  const workers = [...ctx.store.unitsOf(ownerId)].filter((u) => u.canGather && u.hp > 0);
+  const atNode = new Map();
+  let onLumber = 0;
+  for (const w of workers) {
+    const node = w.gatherNodeId ? ctx.store.get(w.gatherNodeId) : null;
+    if (!node) continue;
+    atNode.set(node.id, (atNode.get(node.id) || 0) + 1);
+    if (node.resourceType === 'lumber') onLumber++;
+  }
+  for (const w of workers) {
+    if (w.state !== 'idle') continue;
+    // Someone mines first, so there is an income at all; then the lumber quota.
+    const logging = onLumber < LUMBER_WORKERS && atNode.size > 0;
+    const want = logging ? 'lumber' : 'materials';
+    const node = bestNodeFor(ctx, townHall, want, atNode) || bestNodeFor(ctx, townHall, want === 'lumber' ? 'materials' : 'lumber', atNode);
+    if (!node) return;
+    issueGatherOrder(ctx, w, node);
+    atNode.set(node.id, (atNode.get(node.id) || 0) + 1);
+    if (node.resourceType === 'lumber') onLumber++;
+  }
+}
+
+function bestNodeFor(ctx, townHall, resourceType, atNode) {
+  let best = null, bestCost = Infinity;
+  for (const n of ctx.store.resourceNodes) {
+    if (n.resourceType !== resourceType || n.amount <= 0) continue;
+    const cost = Math.hypot(n.x - townHall.x, n.y - townHall.y) + CROWDING_COST * (atNode.get(n.id) || 0);
+    if (cost < bestCost) { bestCost = cost; best = n; }
+  }
+  return best;
 }
 
 function nearTownHall(ctx, townHall, aiState) {

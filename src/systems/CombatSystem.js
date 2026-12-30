@@ -1,4 +1,4 @@
-import { moveUnitTo, stopUnit } from './MovementSystem.js';
+import { moveUnitTo, redirectUnit, stopUnit } from './MovementSystem.js';
 
 // Small, original damage-type vs armor-class multiplier table (a genre
 // mechanic, not protected content) — encourages composing different unit
@@ -10,6 +10,14 @@ const ARMOR_FACTOR = {
 };
 
 const AGGRO_RADIUS = { aggressive: null, defensive: 4, passive: 0, holdPosition: null };
+// How far past its own sight a unit follows something it picked a fight with
+// by itself. A target the player pointed at is followed for as long as it lives.
+const LEASH_FACTOR = 1.6;
+// A chase is re-aimed once its quarry has moved this far, and never more often
+// than the interval — path requests share a small per-tick budget.
+const CHASE_DRIFT = 0.75;
+const CHASE_INTERVAL = 0.4;
+const RESCAN_INTERVAL = 1;
 
 export function updateCombat(ctx, dt) {
   for (const unit of ctx.store.all) {
@@ -20,25 +28,10 @@ export function updateCombat(ctx, dt) {
 
     if (unit.state === 'gathering' || unit.state === 'movingToDropoff' || unit.state === 'casting') continue;
 
-    let target = unit.targetId ? ctx.store.get(unit.targetId) : null;
-    if (target && (target.hp <= 0 || target.ownerId === unit.ownerId)) target = null;
+    const target = currentTarget(ctx, unit);
+    if (!target) { standDown(ctx, unit); continue; }
 
-    if (!target) {
-      target = acquireTarget(ctx, unit);
-      unit.targetId = target ? target.id : null;
-    }
-    if (!target) continue;
-
-    const dist = Math.hypot(target.x - unit.x, target.y - unit.y);
-    if (dist > unit.range) {
-      if (unit.stance === 'holdPosition') { unit.targetId = null; continue; }
-      if (unit.state !== 'moving' || !unit.moveTarget || unit.moveTarget.id !== target.id) {
-        moveUnitTo(ctx, unit, target.x, target.y);
-        unit.moveTarget.id = target.id;
-        unit.state = 'attacking'; // flag intent; movement still drives position
-      }
-      continue;
-    }
+    if (reachTo(unit, target) > unit.range) { chase(ctx, unit, target); continue; }
 
     // In range: stop moving, face target, attack on cooldown.
     if (unit.state === 'moving') stopUnit(unit);
@@ -51,18 +44,148 @@ export function updateCombat(ctx, dt) {
   }
 }
 
+// Marches to a point, engaging anything hostile met on the way and carrying on
+// once it is dealt with. A plain moveUnitTo, by contrast, is obeyed literally:
+// units on one ignore enemies until they arrive, which is what makes it
+// possible to pull an army out of a losing fight.
+export function attackMoveTo(ctx, unit, x, y) {
+  unit.targetId = null;
+  unit.targetOrdered = false;
+  unit.attackMove = { x, y };
+  moveUnitTo(ctx, unit, x, y, endMarch);
+}
+
+function endMarch(ctx, unit) {
+  unit.attackMove = null;
+  unit.state = 'idle';
+}
+
+// Drops whatever a unit was fighting, for orders that supersede it.
+export function clearCombatOrders(unit) {
+  unit.targetId = null;
+  unit.targetOrdered = false;
+  unit.attackMove = null;
+}
+
+// The tiles a building blocks. Not simply its centre plus or minus half its
+// size: an odd-sized building placed on a whole-number centre sits half a tile
+// off the grid, and what a unit can stand next to is the blocked tiles.
+function blockedRect(building) {
+  const { w, h } = building.footprint;
+  const left = Math.round(building.x - w / 2), top = Math.round(building.y - h / 2);
+  return { left, top, right: left + w, bottom: top + h };
+}
+
+// Distance that has to be covered to hit something. Buildings are measured to
+// the nearest edge of their footprint: their centre is inside blocked ground,
+// so measuring to that puts every building permanently out of melee reach.
+export function reachTo(unit, target) {
+  if (target.kind !== 'building') return Math.hypot(target.x - unit.x, target.y - unit.y);
+  const r = blockedRect(target);
+  const dx = Math.max(r.left - unit.x, 0, unit.x - r.right);
+  const dy = Math.max(r.top - unit.y, 0, unit.y - r.bottom);
+  return Math.hypot(dx, dy);
+}
+
+const isChasing = (unit) => unit.state === 'moving' && unit.moveTarget?.id !== undefined;
+
+function currentTarget(ctx, unit) {
+  let target = unit.targetId ? ctx.store.get(unit.targetId) : null;
+  if (target && (target.hp <= 0 || target.ownerId === unit.ownerId)) target = null;
+
+  if (target && !unit.targetOrdered) {
+    if (reachTo(unit, target) > unit.sight * LEASH_FACTOR) {
+      target = null;
+    } else if (target.kind === 'building' && ctx.time >= (unit.nextScanAt ?? 0)) {
+      // Pounding on a wall while its defenders arrive is no way to win a fight.
+      unit.nextScanAt = ctx.time + RESCAN_INTERVAL;
+      const foe = acquireTarget(ctx, unit);
+      if (foe?.kind === 'unit') target = foe;
+    }
+  }
+
+  if (!target) {
+    unit.targetOrdered = false;
+    const underMoveOrder = unit.state === 'moving' && !unit.attackMove && !isChasing(unit);
+    if (!underMoveOrder) target = acquireTarget(ctx, unit);
+  }
+  unit.targetId = target ? target.id : null;
+  return target;
+}
+
+// Nothing left to fight: end a chase, then either resume an interrupted march
+// or go idle.
+function standDown(ctx, unit) {
+  if (isChasing(unit)) stopUnit(unit);
+  if (unit.state === 'attacking') unit.state = 'idle';
+  if (unit.state === 'idle' && unit.attackMove) {
+    moveUnitTo(ctx, unit, unit.attackMove.x, unit.attackMove.y, endMarch);
+  }
+}
+
+// Closes on a target that is out of range. The unit really is 'moving' while it
+// does — MovementSystem only drives units in that state, and flagging a chase as
+// 'attacking' instead is what used to freeze units the moment they saw an enemy.
+function chase(ctx, unit, target) {
+  if (unit.speed <= 0 || (unit.stance === 'holdPosition' && !unit.targetOrdered)) {
+    unit.targetId = null;
+    standDown(ctx, unit);
+    return;
+  }
+  if (ctx.time < (unit.nextChaseAt ?? 0)) return;
+  const chasing = isChasing(unit) && unit.moveTarget.id === target.id;
+  if (chasing && Math.hypot(target.x - unit.chaseX, target.y - unit.chaseY) < CHASE_DRIFT) return;
+
+  const spot = approachPoint(ctx, unit, target);
+  if (chasing) redirectUnit(ctx, unit, spot.x, spot.y);
+  else moveUnitTo(ctx, unit, spot.x, spot.y);
+  unit.moveTarget.id = target.id;
+  unit.chaseX = target.x; unit.chaseY = target.y;
+  unit.nextChaseAt = ctx.time + CHASE_INTERVAL;
+}
+
+// Where to stand to hit something. For a building, a tile of its own on the
+// ring around the footprint: sending everyone at the centre resolves to one
+// shared substitute tile, and the whole army jams up against a single wall.
+function approachPoint(ctx, unit, target) {
+  if (target.kind !== 'building') return { x: target.x, y: target.y };
+  const { left, top, right, bottom } = blockedRect(target);
+
+  const claimed = new Map();
+  for (const other of ctx.store.unitsOf(unit.ownerId)) {
+    if (other === unit || other.targetId !== target.id) continue;
+    const at = isChasing(other) ? other.moveTarget : other;
+    const key = `${Math.floor(at.x)},${Math.floor(at.y)}`;
+    claimed.set(key, (claimed.get(key) || 0) + 1);
+  }
+
+  let best = null, bestCost = Infinity;
+  for (let ty = top - 1; ty <= bottom; ty++) {
+    for (let tx = left - 1; tx <= right; tx++) {
+      const onRing = tx < left || tx >= right || ty < top || ty >= bottom;
+      if (!onRing || !ctx.map.grid.isWalkable(tx, ty)) continue;
+      const cost = Math.hypot(tx + 0.5 - unit.x, ty + 0.5 - unit.y) + 4 * (claimed.get(`${tx},${ty}`) || 0);
+      if (cost < bestCost) { bestCost = cost; best = { x: tx + 0.5, y: ty + 0.5 }; }
+    }
+  }
+  return best || { x: target.x, y: target.y };
+}
+
+// Nearest enemy worth fighting: anything that moves before any building.
 function acquireTarget(ctx, unit) {
   if (unit.stance === 'passive') return null;
   const radius = AGGRO_RADIUS[unit.stance] ?? unit.sight;
   const searchRadius = radius == null ? unit.sight : radius;
-  let best = null, bestDist = Infinity;
-  for (const other of ctx.spatialGrid.queryRadius(unit.x, unit.y, searchRadius)) {
+  let best = null, bestScore = Infinity;
+  for (const other of ctx.spatialGrid.queryRadius(unit.x, unit.y, searchRadius + 2)) {
     if (other.hp === undefined || other.hp <= 0) continue;
     if (other.ownerId === unit.ownerId || other.ownerId === undefined) continue;
     if (!ctx.players[unit.ownerId] || !ctx.players[other.ownerId]) continue;
     if (ctx.players[unit.ownerId].isAllyOf?.(other.ownerId)) continue;
-    const d = Math.hypot(other.x - unit.x, other.y - unit.y);
-    if (d <= searchRadius && d < bestDist) { bestDist = d; best = other; }
+    const d = reachTo(unit, other);
+    if (d > searchRadius) continue;
+    const score = d + (other.kind === 'building' ? 1000 : 0);
+    if (score < bestScore) { bestScore = score; best = other; }
   }
   return best;
 }
