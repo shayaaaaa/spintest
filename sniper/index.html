@@ -58,6 +58,9 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--brass); out
 body.focus #vFocus { opacity: 1; }
 #flash { background: radial-gradient(circle, rgba(255, 230, 170, .35), transparent 60%); }
 #flash.on { opacity: 1; transition: none; }
+#alarm { background: radial-gradient(ellipse at center, rgba(216, 30, 20, .14) 30%, rgba(216, 30, 20, .72)); }
+#alarm.on { animation: alarm 1s ease-in-out infinite; }
+@keyframes alarm { 0%, 70%, 100% { opacity: 0; } 12%, 42% { opacity: 1; } }
 
 /* ---------- HUD ---------- */
 #hud { position: absolute; inset: 0; pointer-events: none; }
@@ -475,6 +478,7 @@ input[type=range] { width: 180px; accent-color: var(--brass); touch-action: pan-
 }
 @media (prefers-reduced-motion: reduce) {
   .pwait { animation: none; }
+  #alarm.on { animation: none; opacity: .7; }
   #rotate svg { animation: none; }
 }
 </style>
@@ -487,6 +491,7 @@ input[type=range] { width: 180px; accent-color: var(--brass); touch-action: pan-
   <div class="vign" id="vFocus"></div>
   <div class="vign" id="vHit"></div>
   <div class="vign" id="flash"></div>
+  <div class="vign" id="alarm"></div>
 
   <div id="hud" hidden>
     <div class="tl"><canvas id="radar" width="264" height="168"></canvas><div id="objective"></div>

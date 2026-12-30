@@ -12,7 +12,7 @@ const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 const lerp = (a, b, t) => a + (b - a) * t;
 const V = new THREE.Vector3(), V2 = new THREE.Vector3(), COL = new THREE.Color();
 
-export const PVP_VERSION = 2;   // both phones must agree on the rules and the messages: raise it when either changes
+export const PVP_VERSION = 3;   // both phones must agree on the rules and the messages: raise it when either changes
 
 export const DUEL = {
   wall: 3000, wallStep: 1000,
@@ -23,7 +23,8 @@ export const DUEL = {
   maxUnits: 90,                      // of the horde on the field at once
   ready: 3.5,                        // seconds to get ready
   moonEvery: 180, moonFor: 30,       // blood moon: both earn double
-  crateFirst: 2.5, crateOpen: 3, crateEvery: 55,    // supply crates: three to open the match (they land 8 to 10 seconds in), later one at a time
+  crateFirst: 1.5, crateOpen: 7, crateGap: 2, crateEvery: 55,    // supply crates: seven to open the match (they land 7 to 19 seconds in), later one at a time
+  alarm: 0.15,                       // of the wall left: the sniper's screen flashes red
   // As the match goes on the horde gets tougher and hungrier by itself, so no wall holds for ever (per minute, and its square).
   tough: [0.04, 0.13], hungry: [0.1, 0.08],
   snaps: 12,
@@ -114,7 +115,17 @@ function buildCrate() {
   chute.add(line); g.add(chute);
   const ring = new THREE.Mesh(RING, new THREE.MeshBasicMaterial({ color: 0xf0b13a, transparent: true, opacity: 0.8, depthWrite: false, fog: false, side: THREE.DoubleSide }));
   ring.scale.setScalar(2.4); ring.position.y = 0.08; ring.renderOrder = 4; g.add(ring);
-  return { root: g, box, chute, ring };
+  const arrow = new THREE.Sprite(ARROW ??= arrowMat()); arrow.center.set(0.5, 0); arrow.renderOrder = 9; g.add(arrow);
+  return { root: g, box, chute, ring, arrow };
+}
+// a gold arrow that points down at a crate and can be seen through whatever stands in front
+let ARROW;
+function arrowMat() {
+  const c = document.createElement('canvas'), x = c.getContext('2d'); c.width = 64; c.height = 80;
+  x.beginPath(); for (const [a, b] of [[32, 76], [59, 42], [43, 42], [43, 5], [21, 5], [21, 42], [5, 42]]) x.lineTo(a, b); x.closePath();
+  x.lineJoin = 'round'; x.lineWidth = 9; x.strokeStyle = '#2a1c06'; x.stroke(); x.fillStyle = '#ffce3d'; x.fill();
+  const map = new THREE.CanvasTexture(c); map.colorSpace = THREE.SRGBColorSpace;
+  return new THREE.SpriteMaterial({ map, depthTest: false, depthWrite: false, fog: false, toneMapped: false });
 }
 // The sniper as the horde sees them: on the tower, turned the way they look, with a red line while they look through the scope.
 function buildRival() {
@@ -156,7 +167,7 @@ export const DuelMixin = {
       cash: DUEL.cash, brains: DUEL.brains, income: DUEL.brainRate,
       lv: { sniper: Object.fromEntries(SHOP.sniper.map(i => [i.key, 0])), horde: Object.fromEntries(SHOP.horde.map(i => [i.key, 0])) },
       bag: { flare: 1, strike: 0 }, wait: { fog: 0, decoy: 0, roar: 0 }, cardCD: {},
-      moon: false, moonK: 0, fogK: 0, flareT: 0, boxes: [], boxIds: 0, opened: new Set(), crateT: DUEL.crateFirst, crates: { sniper: 0, horde: 0 },
+      moon: false, moonK: 0, fogK: 0, flareT: 0, boxes: [], drops: [], boxIds: 0, opened: new Set(), crateT: DUEL.crateFirst, crates: { sniper: 0, horde: 0 },
       sel: 'walker', pack: 1, sent: 0, count: 0, tick: 4, shopping: false, flags: 0,
       puppets: new Map(), gone: new Set(),
     };
@@ -384,8 +395,9 @@ export const DuelMixin = {
     // fakes fall apart at the wall
     for (const z of this.zombies) if (z.alive && z.decoy && z.state === 'attack') { z.hp = 0; z.die(new THREE.Vector3(0, 0, -1), {}, 0); }
     // supplies
-    if (!D.boxes.length) { if ((D.crateT -= dt) <= 0) { D.crateT = DUEL.crateEvery; this.duelDrop(D.boxIds ? 1 : DUEL.crateOpen); } }
-    else {
+    if (D.drops.length) { if (D.t >= D.drops[0].t) { const { x, z } = D.drops.shift(), hp = 260 * (1 + 0.3 * min); this.duelCrate({ x, z, y: 34, hp, max: hp }); } }
+    else if (!D.boxes.length && (D.crateT -= dt) <= 0) { D.crateT = DUEL.crateEvery; this.duelDrop(D.boxIds ? 1 : DUEL.crateOpen); }
+    if (D.boxes.length) {
       for (const C of D.boxes) C.y = Math.max(0, C.y - dt * 6);
       for (const z of this.zombies) {
         if (!z.alive || z.state !== 'walk' || z.decoy) continue;
@@ -396,13 +408,29 @@ export const DuelMixin = {
     }
     if (this.wallHp <= 0) this.duelOver();
   },
-  // n crates come down one after the other, each in its own part of the field: too far apart for one zombie to go from crate to crate
+  // Several crates come down one after the other in two rows, too far apart (11 m) for one zombie to go from crate to crate.
   duelDrop(n) {
-    const D = this.duel, hp = 260 * (1 + 0.3 * D.t / 60), w = 52 / n, edge = n > 1 ? 0.33 : 0.04, spots = Array.from({ length: n }, (_, i) => -26 + w * (i + rand(edge, 1 - edge))).sort(() => Math.random() - 0.5);
-    spots.forEach((x, i) => this.duelCrate({ x, z: rand(-58, -32), y: 34 + 5 * i, hp, max: hp }));
+    const D = this.duel, wide = Math.ceil(n / 2), swap = Math.random() < 0.5, spots = [];
+    for (let i = 0; i < n; i++) {
+      const back = i >= wide, x = 16 * (back ? i - wide - (n - wide - 1) / 2 : i - (wide - 1) / 2), z = back !== swap ? -54 : -37;
+      spots.push(this.duelSpot(n > 1 ? () => ({ x: x + rand(-2.4, 2.4), z: z + rand(-2.5, 2.5) }) : () => ({ x: rand(-24, 24), z: rand(-58, -32) })));
+    }
+    spots.sort(() => Math.random() - 0.5).forEach((o, i) => D.drops.push({ ...o, t: D.t + i * DUEL.crateGap }));
     this.duelNews(n);
   },
+  // a place where a crate stands on the ground, not in a tractor, and where the tower can see it
+  duelSpot(pick) {
+    const all = this.world.colliders, blocked = (from, to, short) => { V2.copy(to).sub(from); this.ray.far = V2.length() - short; this.ray.set(from, V2.normalize()); return this.ray.intersectObjects(all, false).length > 0; };
+    let o;
+    for (let i = 0; i < 14; i++) {
+      o = pick();
+      if (!blocked(new THREE.Vector3(EYE.x, EYE.y, EYE.z), new THREE.Vector3(o.x, 0.9, o.z), 1.3) && ![[0, 0], [-1, -1], [1, -1], [-1, 1], [1, 1]].some(([a, c]) => blocked(new THREE.Vector3(o.x + a, 40, o.z + c), new THREE.Vector3(o.x + a, 0, o.z + c), 0.4))) break;
+    }
+    return o;
+  },
   duelNews(n) { const s = this.duel.role === 'sniper'; this.ui.feed(n > 1 ? `${n} SUPPLY CRATES: ${s ? 'SHOOT THEM OPEN' : 'SEND ZOMBIES TO THEM'}` : `SUPPLY CRATE: ${s ? 'SHOOT IT OPEN' : 'SEND ZOMBIES TO IT'}`, 'gold'); },
+  // the sniper's wall is about to fall
+  duelAlarm() { const D = this.duel; return !!D && D.role === 'sniper' && D.t > 0 && this.state === 'playing' && !this.ending && this.wallHp > 0 && this.wallHp < this.wallMax * DUEL.alarm; },
   duelCrateHit(C, dmg, point) {
     if (!this.duel.boxes.includes(C) || this.ending) return;
     C.hp -= dmg;
@@ -432,7 +460,7 @@ export const DuelMixin = {
     const D = this.duel, i = D.boxes.indexOf(C);
     if (i < 0) return;
     D.boxes.splice(i, 1);
-    this.scene.remove(C.m.root); C.m.root.traverse(o => { if (o.geometry && o.geometry !== BOX && o.geometry !== RING) o.geometry.dispose(); });
+    this.scene.remove(C.m.root); C.m.root.traverse(o => { if (o.geometry && !o.isSprite && o.geometry !== BOX && o.geometry !== RING) o.geometry.dispose(); });
     for (const z of this.zombies) if (z.lure === C) z.lure = null;
     this.rebuildHittables();
   },
@@ -493,15 +521,13 @@ export const DuelMixin = {
     this.fogT = D.flags & FLAG.fog ? 1 : 0; this.roarT = D.flags & FLAG.roar ? 1 : 0; D.flareT = D.flags & FLAG.flare ? 1 : 0;
     const moon = !!(D.flags & FLAG.moon); if (moon !== D.moon) { D.moon = moon; this.duelMoon(moon); }
     const n = D.count = b.getUint16(34), P = D.puppets, there = [];
-    let fresh = 0;
     for (let i = 0; i < b.getUint8(32); i++) {
       const o = HEAD + n * ROW + i * BOX_ROW, id = b.getUint8(o);
       let C = D.boxes.find(c => c.id === id);
-      if (!C && !D.opened.has(id)) { C = { id, max: 100, y: 34 }; this.duelCrate(C); fresh++; }
+      if (!C && !D.opened.has(id)) { C = { id, max: 100, y: 34 }; this.duelCrate(C); if (id === 1) this.duelNews(DUEL.crateOpen); else if (id > DUEL.crateOpen) this.duelNews(1); }
       if (C) { Object.assign(C, { hp: b.getUint8(o + 1), x: b.getInt16(o + 2) / 100, z: b.getInt16(o + 4) / 100, y: b.getUint16(o + 6) / 100 }); there.push(C); }
     }
     for (const C of [...D.boxes]) if (!there.includes(C)) this.duelUncrate(C);
-    if (fresh) this.duelNews(fresh);
     for (let i = 0; i < n; i++) {
       const o = HEAD + i * ROW, id = b.getUint16(o), k = b.getUint8(o + 2), x = b.getInt16(o + 3) / 100, z = b.getInt16(o + 5) / 100, state = STATE[k >> 4 & 3];
       if (D.gone.has(id)) continue;
@@ -568,6 +594,9 @@ export const DuelMixin = {
     for (const C of D.boxes) {
       C.m.root.position.set(C.x, C.y, C.z); C.m.chute.visible = C.y > 0; C.m.chute.rotation.z = Math.sin(this.time * 1.7) * 0.08;
       C.m.ring.position.y = 0.08 - C.y; C.m.ring.scale.setScalar(2.4 + Math.sin(this.time * 5) * 0.25);
+      // the arrow stays the same size on the screen, near or far, and bounces
+      const cam = this.camera, h = 40 / (window.innerHeight || 400) * 2 * Math.tan(cam.fov * Math.PI / 360) * cam.position.distanceTo(C.m.root.position), hop = Math.abs(Math.sin(this.time * 4 + C.id));
+      C.m.arrow.scale.set(h * 0.8, h, 1); C.m.arrow.position.y = (C.y > 0 ? 7 : 1.7) + h * (0.1 + 0.5 * hop);
     }
   },
   // marks over the infected while a flare burns

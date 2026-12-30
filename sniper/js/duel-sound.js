@@ -9,7 +9,7 @@ const STEPS = [0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24];   // kills in a row climb
 export class DuelSound {
   constructor(g) {
     this.g = g; this.a = g.audio; this.danger = 0; this.beat = 0; this.next = 0; this.wall = 1; this.row = 0; this.rowT = -9; this.held = false;
-    this.ready = {}; this.flags = 0; this.boxes = new Map(); this.stompT = 0; this.windT = 0; this.boughtT = 0;
+    this.ready = {}; this.flags = 0; this.boxes = new Map(); this.flew = -99; this.alarmAt = 0; this.stompT = 0; this.windT = 0; this.boughtT = 0;
   }
   get host() { return this.g.duel.role === 'sniper'; }
   // where on the field: left or right, and how near
@@ -46,11 +46,12 @@ export class DuelSound {
     this.danger += (want - this.danger) * (1 - Math.exp(-dt * (want > this.danger ? 1.1 : 0.45)));
     if (!done) this.drums(wall);
     this.wallMoved(wall, done);
+    if (g.duelAlarm()) this.alarm(); else this.alarmAt = 0;
     if (boss && !done && (this.stompT -= dt) <= 0 && boss.state === 'walk') { this.stompT = 0.72; a.play('land', { ...this.at(boss.pos.x, boss.pos.z, 0.6), rate: 0.62, vary: 0.1 }); }
     // supplies
     let fly = null;
     for (const C of D.boxes) { const y = this.boxes.get(C.id); if (y === undefined) fly ??= C; else if (y > 0 && C.y <= 0) a.play('land', { ...this.at(C.x, C.z, 1.1) }); this.boxes.set(C.id, C.y); }
-    if (fly) this.plane(fly);   // one plane, however many it drops
+    if (fly && D.t - this.flew > 20) { this.flew = D.t; this.plane(fly); }   // one plane, however many it drops
     else if (!D.boxes.length && this.boxes.size) this.boxes.clear();
     // things that burn or blow for a while
     if (D.flareT > 0 && !done) this.fizz ??= a.play('fizz', { loop: true, out, gain: this.host ? 0.7 : 0.4, vary: 0 }); else if (this.fizz) { this.fizz.stop(0.5); this.fizz = null; }
@@ -75,6 +76,18 @@ export class DuelSound {
       }
       if (this.host && wall < 0.25 && (i === 0 || i === 4)) a.play('heart', { ...o, gain: 0.8 + 0.5 * (1 - wall * 4), rate: 1.05 });
     }
+  }
+
+  // Two tones a second, high and low, in step with the red flash; louder for the first few so it is noticed, then it stays in the back.
+  alarm() {
+    const ctx = this.a.ctx, t = ctx.currentTime;
+    if (!this.alarmAt) { this.alarmAt = t + 0.02; this.alarmN = 0; }
+    if (this.alarmAt > t + 0.1) return;
+    const at = Math.max(t, this.alarmAt), o = ctx.createOscillator(), f = ctx.createBiquadFilter(), g = ctx.createGain(), v = this.alarmN++ < 5 ? 0.2 : 0.11;
+    this.alarmAt = at + 1;
+    o.type = 'square'; o.frequency.setValueAtTime(740, at); o.frequency.setValueAtTime(555, at + 0.28); f.type = 'lowpass'; f.frequency.value = 2100;
+    g.gain.setValueAtTime(0, at); g.gain.linearRampToValueAtTime(v, at + 0.02); g.gain.setValueAtTime(v, at + 0.5); g.gain.linearRampToValueAtTime(0, at + 0.58);
+    o.connect(f).connect(g).connect(this.out); o.start(at); o.stop(at + 0.6);
   }
 
   wallMoved(wall, done) {

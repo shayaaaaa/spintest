@@ -207,7 +207,7 @@ export class HordeBot extends Bot {
   fetch() {
     const D = this.D;
     for (const C of D.boxes) {
-      if (D.t > 25 || C.y > 0 || C.asked) continue;
+      if (D.t > 45 || C.y > 0 || C.asked) continue;
       C.see ??= D.t + rand(0.5, 3.5);
       if (D.t < C.see || D.brains < duelUnit('walker').cost) continue;
       C.asked = true;

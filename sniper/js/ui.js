@@ -741,6 +741,7 @@ export class UI {
     const g = this.g;
     this.frameN++;
     if (g.duel) this.duelPulse();
+    const alarm = !!g.duel && g.duelAlarm(); if (this.alarmOn !== alarm) { this.alarmOn = alarm; $('alarm').classList.toggle('on', alarm); }
     this.trainPulse();
     if (this.screen !== null) return;
     if (g.state !== 'playing' && g.state !== 'killcam' && g.state !== 'over') return;
@@ -1230,6 +1231,12 @@ export class UI {
       const atk = z.state === 'attack';
       x.fillStyle = z.def.boss ? '#ff3a2a' : z.def.explode ? '#d8ff3a' : atk && blink ? '#ffffff' : '#ff5a44';
       x.beginPath(); x.arc(px, py, (z.def.boss ? 4.5 : z.def.wide ? 3 : 2.2) * s, 0, Math.PI * 2); x.fill();
+    }
+    // PvP: supply crates, blinking while they fall
+    if (g.duel) for (const C of g.duel.boxes) {
+      const px = cx + C.x * sc, py = cy + C.z * sc, r = 2.7 * s;
+      x.fillStyle = '#1b1204'; x.fillRect(px - r - s, py - r - s, 2 * (r + s), 2 * (r + s));
+      x.fillStyle = C.y > 0 && blink ? '#fff6d8' : '#ffce3d'; x.fillRect(px - r, py - r, 2 * r, 2 * r);
     }
     for (const sv of g.survivors) {
       if (!sv.alive) continue;
