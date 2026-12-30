@@ -10,11 +10,21 @@ import { TREE_FALL_SECONDS } from '../../systems/ResourceNodeSystem.js';
 const TILE_PX = 32;
 
 const TERRAIN_PALETTE = {
-  [Terrain.GRASS]: { base: '#436f33', dark: '#2f5526', light: '#5d8a42' },
+  [Terrain.GRASS]: { base: '#457532', dark: '#294a20', light: '#7aa844' },
   [Terrain.DIRT]: { base: '#7b5a39', dark: '#5d422a', light: '#977049' },
   [Terrain.WATER]: { base: '#2c5f8a', dark: '#1b3f60', light: '#4e8cba' },
   [Terrain.CLIFF]: { base: '#625c55', dark: '#443f3a', light: '#837b71' },
 };
+
+// Blends two hex colours, for the intermediate tones in a terrain transition.
+function mix(a, b, t) {
+  const pa = parseInt(a.slice(1), 16), pb = parseInt(b.slice(1), 16);
+  const c = (sh) => {
+    const ca = (pa >> sh) & 255, cb = (pb >> sh) & 255;
+    return Math.round(ca + (cb - ca) * t);
+  };
+  return `rgb(${c(16)},${c(8)},${c(0)})`;
+}
 
 // Deterministic value noise, so the ground looks varied but is identical every
 // run and every repaint.
@@ -31,24 +41,36 @@ function paintTile(ctx, map, tx, ty, type) {
   ctx.fillStyle = pal.base;
   ctx.fillRect(x, y, TILE_PX, TILE_PX);
 
-  // Blend toward differing neighbours so types meet in a ragged line instead
-  // of a hard grid edge.
+  // Where two terrain types meet, grade between them rather than switching
+  // straight across: a broad faint band of a tone mixed halfway between the
+  // two, then a tighter band of the neighbour's own colour right at the seam.
+  // Terrain guides for this genre make the same point about ground cover —
+  // tall grass butting directly against bare dirt looks wrong, and the fix is
+  // to step through intermediate tones rather than cut between them.
   const sides = [[1, 0], [-1, 0], [0, 1], [0, -1]];
   for (let i = 0; i < sides.length; i++) {
     const [dx, dy] = sides[i];
     const nType = map.terrainAt(tx + dx, ty + dy);
     if (nType === type) continue;
     const nPal = TERRAIN_PALETTE[nType] || TERRAIN_PALETTE[Terrain.GRASS];
-    ctx.fillStyle = nPal.base;
-    for (let k = 0; k < 5; k++) {
-      const t = (k + 0.5) / 5;
-      const r = TILE_PX * (0.16 + noise(tx, ty, i * 7 + k) * 0.2);
-      const px = x + (dx === 0 ? TILE_PX * t : dx > 0 ? TILE_PX : 0);
-      const py = y + (dy === 0 ? TILE_PX * t : dy > 0 ? TILE_PX : 0);
-      ctx.globalAlpha = 0.55;
-      ctx.beginPath();
-      ctx.ellipse(px, py, r, r, 0, 0, Math.PI * 2);
-      ctx.fill();
+    const steps = [
+      { color: mix(pal.base, nPal.base, 0.45), inset: 0.34, a: 0.5, spread: 0.26, salt: i * 7 },
+      { color: nPal.base, inset: 0.1, a: 0.62, spread: 0.18, salt: i * 7 + 97 },
+    ];
+    for (const st of steps) {
+      ctx.fillStyle = st.color;
+      ctx.globalAlpha = st.a;
+      for (let k = 0; k < 6; k++) {
+        const t = (k + 0.5) / 6;
+        const r = TILE_PX * (st.spread + noise(tx, ty, st.salt + k) * 0.18);
+        // Sit the blob in from the shared edge by the step's inset, so the
+        // mixed tone lies behind the neighbour's colour rather than beside it.
+        const px = x + (dx === 0 ? TILE_PX * t : dx > 0 ? TILE_PX * (1 - st.inset) : TILE_PX * st.inset);
+        const py = y + (dy === 0 ? TILE_PX * t : dy > 0 ? TILE_PX * (1 - st.inset) : TILE_PX * st.inset);
+        ctx.beginPath();
+        ctx.ellipse(px, py, r, r, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
   }
   ctx.globalAlpha = 1;
@@ -130,11 +152,100 @@ function paintVariation(ctx, map) {
       const tone = noise(px, py, 12) > 0.5 ? pal.light : pal.dark;
       g.addColorStop(0, tone);
       g.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.globalAlpha = 0.17 + noise(px, py, 15) * 0.13;
+      ctx.globalAlpha = 0.24 + noise(px, py, 15) * 0.2;
       ctx.fillStyle = g;
       ctx.beginPath();
       ctx.ellipse(jx, jy, r, r * (0.7 + noise(px, py, 19) * 0.5), noise(px, py, 21) * Math.PI, 0, Math.PI * 2);
       ctx.fill();
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+
+// Worn patches and scattered scenery, painted into the cached terrain canvas.
+//
+// Reference shots of this genre are striking for how little bare ground they
+// contain: paths wear through the grass, rocks and scrub break up the open
+// stretches, and almost nowhere is one flat colour. An empty field is the
+// single clearest sign of an unfinished-looking map. All of this is decoration
+// baked into the same canvas, so it is free every frame and — unlike real
+// terrain types — it never affects what units can walk over.
+function paintGroundFeatures(ctx, map) {
+  const step = TILE_PX * 5;
+  for (let py = 0; py < map.height * TILE_PX; py += step) {
+    for (let px = 0; px < map.width * TILE_PX; px += step) {
+      if (noise(px, py, 41) > 0.45) continue;
+      const cx = px + noise(px, py, 43) * step;
+      const cy = py + noise(px, py, 47) * step;
+      if (map.terrainAt(Math.floor(cx / TILE_PX), Math.floor(cy / TILE_PX)) !== Terrain.GRASS) continue;
+      // A worn patch is a cluster of overlapping blobs, so its outline is
+      // irregular rather than a circle sitting on the grass.
+      const pal = TERRAIN_PALETTE[Terrain.DIRT];
+      ctx.globalAlpha = 0.45 + noise(px, py, 53) * 0.25;
+      ctx.fillStyle = mix(pal.base, TERRAIN_PALETTE[Terrain.GRASS].dark, 0.2);
+      const lobes = 3 + Math.floor(noise(px, py, 59) * 3);
+      for (let k = 0; k < lobes; k++) {
+        const a = (k / lobes) * Math.PI * 2 + noise(px, py, 61 + k) * 2;
+        const d = TILE_PX * (0.3 + noise(px, py, 67 + k) * 0.8);
+        const r = TILE_PX * (0.5 + noise(px, py, 71 + k) * 0.7);
+        ctx.beginPath();
+        ctx.ellipse(cx + Math.cos(a) * d, cy + Math.sin(a) * d, r, r * 0.8, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+function paintDoodads(ctx, map) {
+  const step = TILE_PX * 2.4;
+  for (let py = 0; py < map.height * TILE_PX; py += step) {
+    for (let px = 0; px < map.width * TILE_PX; px += step) {
+      const roll = noise(px, py, 83);
+      if (roll > 0.6) continue;
+      const cx = px + noise(px, py, 89) * step;
+      const cy = py + noise(px, py, 97) * step;
+      const type = map.terrainAt(Math.floor(cx / TILE_PX), Math.floor(cy / TILE_PX));
+      if (type !== Terrain.GRASS && type !== Terrain.DIRT) continue;
+
+      ctx.fillStyle = 'rgba(0,0,0,0.26)';
+      ctx.beginPath();
+      ctx.ellipse(cx, cy + TILE_PX * 0.12, TILE_PX * 0.2, TILE_PX * 0.07, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (roll < 0.22) {
+        // Rock: a couple of angular facets, lit from the top-left like
+        // everything else so it sits in the same world as the sprites.
+        const r = TILE_PX * (0.17 + noise(px, py, 101) * 0.14);
+        ctx.beginPath();
+        ctx.moveTo(cx - r, cy + r * 0.5);
+        ctx.lineTo(cx - r * 0.6, cy - r * 0.6);
+        ctx.lineTo(cx + r * 0.3, cy - r * 0.8);
+        ctx.lineTo(cx + r, cy + r * 0.2);
+        ctx.closePath();
+        ctx.fillStyle = '#6d675d';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(14,11,9,0.6)';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+        ctx.fillStyle = '#8b8378';
+        ctx.beginPath();
+        ctx.moveTo(cx - r * 0.6, cy - r * 0.6);
+        ctx.lineTo(cx + r * 0.3, cy - r * 0.8);
+        ctx.lineTo(cx + r * 0.1, cy - r * 0.1);
+        ctx.closePath();
+        ctx.fill();
+      } else {
+        // Scrub: a few overlapping dark-green lumps.
+        const r = TILE_PX * (0.13 + noise(px, py, 103) * 0.1);
+        for (const [dx, dy, m] of [[-0.6, 0.1, 0.9], [0.6, 0.12, 0.85], [0, -0.35, 1]]) {
+          ctx.fillStyle = dy < 0 ? '#4d8438' : '#35632a';
+          ctx.beginPath();
+          ctx.ellipse(cx + dx * r, cy + dy * r, r * m, r * m * 0.85, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
     }
   }
   ctx.globalAlpha = 1;
@@ -155,11 +266,13 @@ function terrainCanvasFor(map) {
     }
   }
   paintVariation(ctx, map);
+  paintGroundFeatures(ctx, map);
   for (let ty = 0; ty < map.height; ty++) {
     for (let tx = 0; tx < map.width; tx++) {
       paintDetail(ctx, map, tx, ty, map.terrainAt(tx, ty));
     }
   }
+  paintDoodads(ctx, map);
   terrainCache.set(map, canvas);
   return canvas;
 }

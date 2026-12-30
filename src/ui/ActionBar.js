@@ -2,6 +2,7 @@ import { enqueueTrain, enqueueResearch, canAfford, currentSupply } from '../syst
 import { startPlacement } from '../input/BuildPlacementController.js';
 import { setStance } from '../systems/CombatSystem.js';
 import { castAbility, learnAbility } from '../systems/AbilitySystem.js';
+import { getUnitSprite, getBuildingSprite } from '../render/sprites/ShapeSprites.js';
 
 const STANCES = [
   { id: 'aggressive', label: 'Aggr.' },
@@ -39,9 +40,35 @@ export class ActionBar {
     for (const e of selected.slice(0, 12)) {
       const chip = document.createElement('div');
       chip.className = 'unit-chip';
-      chip.innerHTML = `<strong>${e.name}</strong><span>${Math.round(e.hp)}/${e.maxHp} HP</span>`;
+      chip.appendChild(this._portrait(e));
+      const text = document.createElement('div');
+      text.className = 'chip-text';
+      const pct = Math.max(0, Math.min(1, e.hp / e.maxHp));
+      text.innerHTML =
+        `<strong>${e.name}</strong>` +
+        `<span>${Math.round(e.hp)}/${e.maxHp}</span>` +
+        `<div class="chip-hp"><div class="chip-hp-fill" style="width:${pct * 100}%"></div></div>`;
+      chip.appendChild(text);
       this.selectionInfoEl.appendChild(chip);
     }
+  }
+
+  // The selected thing's own sprite, drawn into the chip. A command bar in this
+  // genre leads with a portrait of what you have selected, and reusing the
+  // in-world art means the picture is always of the actual unit rather than a
+  // stand-in that has to be kept in sync with it.
+  _portrait(e) {
+    const SIZE = 42;
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = SIZE;
+    canvas.className = 'unit-portrait';
+    const c = canvas.getContext('2d');
+    const color = this.ctx.players[e.ownerId]?.race?.color || '#8d8d8d';
+    const sprite = e.kind === 'building'
+      ? getBuildingSprite(!!e.isTownHall, color, SIZE, SIZE)
+      : getUnitSprite(e.role, color, SIZE);
+    c.drawImage(sprite, 0, 0, SIZE, SIZE);
+    return canvas;
   }
 
   _renderPlacementControls() {
