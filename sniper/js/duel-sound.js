@@ -9,7 +9,7 @@ const STEPS = [0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24];   // kills in a row climb
 export class DuelSound {
   constructor(g) {
     this.g = g; this.a = g.audio; this.danger = 0; this.beat = 0; this.next = 0; this.wall = 1; this.row = 0; this.rowT = -9; this.held = false;
-    this.ready = {}; this.flags = 0; this.crateY = null; this.stompT = 0; this.windT = 0; this.boughtT = 0;
+    this.ready = {}; this.flags = 0; this.boxes = new Map(); this.stompT = 0; this.windT = 0; this.boughtT = 0;
   }
   get host() { return this.g.duel.role === 'sniper'; }
   // where on the field: left or right, and how near
@@ -48,8 +48,10 @@ export class DuelSound {
     this.wallMoved(wall, done);
     if (boss && !done && (this.stompT -= dt) <= 0 && boss.state === 'walk') { this.stompT = 0.72; a.play('land', { ...this.at(boss.pos.x, boss.pos.z, 0.6), rate: 0.62, vary: 0.1 }); }
     // supplies
-    const C = D.crate;
-    if (C) { if (this.crateY === null) this.plane(C); else if (this.crateY > 0 && C.y <= 0) a.play('land', { ...this.at(C.x, C.z, 1.1) }); this.crateY = C.y; } else this.crateY = null;
+    let fly = null;
+    for (const C of D.boxes) { const y = this.boxes.get(C.id); if (y === undefined) fly ??= C; else if (y > 0 && C.y <= 0) a.play('land', { ...this.at(C.x, C.z, 1.1) }); this.boxes.set(C.id, C.y); }
+    if (fly) this.plane(fly);   // one plane, however many it drops
+    else if (!D.boxes.length && this.boxes.size) this.boxes.clear();
     // things that burn or blow for a while
     if (D.flareT > 0 && !done) this.fizz ??= a.play('fizz', { loop: true, out, gain: this.host ? 0.7 : 0.4, vary: 0 }); else if (this.fizz) { this.fizz.stop(0.5); this.fizz = null; }
     if (g.fogT > 0 && !done) { if ((this.windT -= dt) <= 0) { this.windT = 2.3; a.play('wind', { out, gain: this.host ? 0.9 : 0.5, vary: 0.2, pan: Math.random() - 0.5 }); } } else this.windT = 0;

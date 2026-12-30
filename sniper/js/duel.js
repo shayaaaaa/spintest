@@ -12,7 +12,7 @@ const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 const lerp = (a, b, t) => a + (b - a) * t;
 const V = new THREE.Vector3(), V2 = new THREE.Vector3(), COL = new THREE.Color();
 
-export const PVP_VERSION = 1;   // both phones must agree on the rules and the messages: raise it when either changes
+export const PVP_VERSION = 2;   // both phones must agree on the rules and the messages: raise it when either changes
 
 export const DUEL = {
   wall: 3000, wallStep: 1000,
@@ -23,13 +23,13 @@ export const DUEL = {
   maxUnits: 90,                      // of the horde on the field at once
   ready: 3.5,                        // seconds to get ready
   moonEvery: 180, moonFor: 30,       // blood moon: both earn double
-  crateFirst: 40, crateEvery: 55,    // supply crates
+  crateFirst: 2.5, crateOpen: 3, crateEvery: 55,    // supply crates: three to open the match (they land 8 to 10 seconds in), later one at a time
   // As the match goes on the horde gets tougher and hungrier by itself, so no wall holds for ever (per minute, and its square).
   tough: [0.04, 0.13], hungry: [0.1, 0.08],
   snaps: 12,
 };
 const tougher = min => 1 + DUEL.tough[0] * min + DUEL.tough[1] * min * min;
-const hungrier = min => 1 + DUEL.hungry[0] * min + DUEL.hungry[1] * min * min;
+export const hungrier = min => 1 + DUEL.hungry[0] * min + DUEL.hungry[1] * min * min;
 
 const RIFLES = ['ranger', 'vulture', 'longbow', 'thunder', 'phantom'], AUTOS = ['viper', 'ironclad', 'grinder'], ROCKETS = ['thumper', 'hydra'];
 const BREEDS = ['soldier', 'bloater', 'brute', 'boss'], BREED_NAME = { soldier: 'Soldiers', bloater: 'Bloaters', brute: 'Brutes', boss: 'Butchers' };
@@ -80,21 +80,20 @@ function gun(id, lv) {
     mag: w.cls === 'rocket' ? w.mag + Math.floor(lv.mag / 3) : Math.round(w.mag * (1 + 0.25 * lv.mag)) };
 }
 
-// ---------------------------------------------------------------- the picture of the field: one row of 10 bytes for each infected
-const HEAD = 46, ROW = 10, S = { walk: 0, attack: 1, rise: 2 }, STATE = ['walk', 'attack', 'rise'];
+// ---------------------------------------------------------------- the picture of the field: one row of 10 bytes for each infected, then 8 for each crate
+const HEAD = 40, ROW = 10, BOX_ROW = 8, S = { walk: 0, attack: 1, rise: 2 }, STATE = ['walk', 'attack', 'rise'];
 export const FLAG = { scoped: 1, reloading: 2, shopping: 4, fog: 8, roar: 16, moon: 32, flare: 64 };
 function pack(g) {
-  const D = g.duel, live = g.zombies.filter(z => z.alive), b = new DataView(new ArrayBuffer(HEAD + live.length * ROW)), C = D.crate;
-  b.setUint8(0, 1);
+  const D = g.duel, live = g.zombies.filter(z => z.alive), b = new DataView(new ArrayBuffer(HEAD + live.length * ROW + D.boxes.length * BOX_ROW));
+  b.setUint8(0, 2);
   b.setUint8(1, (g.scopeShown ? 1 : 0) | (g.reloading > 0 ? 2 : 0) | (D.shopping ? 4 : 0) | (g.fogT > 0 ? 8 : 0) | (g.roarT > 0 ? 16 : 0) | (D.moon ? 32 : 0) | (D.flareT > 0 ? 64 : 0));
   b.setUint16(2, D.seq = (D.seq + 1) & 65535);
   b.setFloat32(4, D.t); b.setFloat32(8, g.wallHp); b.setFloat32(12, g.wallMax); b.setFloat32(16, D.brains); b.setFloat32(20, D.income);
   b.setInt16(24, g.yaw * 1e4); b.setInt16(26, g.pitch * 1e4);
   TRICKS.forEach((a, i) => b.setUint8(28 + i, Math.min(255, Math.ceil(D.wait[a.key] * 4))));
   b.setUint8(31, Math.min(255, Math.ceil((D.cardCD.boss || 0) * 4)));
-  b.setUint8(32, C ? (C.y > 0 ? 1 : 2) : 0);
-  if (C) { b.setUint8(33, Math.ceil(100 * C.hp / C.max)); b.setInt16(34, C.x * 100); b.setInt16(36, C.z * 100); b.setUint16(38, C.y * 100); }
-  b.setUint16(40, live.length); b.setUint32(42, g.stats.kills);
+  b.setUint8(32, D.boxes.length); b.setUint16(34, live.length); b.setUint32(36, g.stats.kills);
+  D.boxes.forEach((C, i) => { const o = HEAD + live.length * ROW + i * BOX_ROW; b.setUint8(o, C.id); b.setUint8(o + 1, Math.ceil(100 * Math.max(0, C.hp) / C.max)); b.setInt16(o + 2, C.x * 100); b.setInt16(o + 4, C.z * 100); b.setUint16(o + 6, C.y * 100); });
   live.forEach((z, i) => {
     const o = HEAD + i * ROW, p = z.pos;
     b.setUint16(o, z.id); b.setUint8(o + 2, KINDS.indexOf(z.type) | (S[z.state] ?? 0) << 4 | (z.decoy ? 128 : 0));
@@ -157,7 +156,7 @@ export const DuelMixin = {
       cash: DUEL.cash, brains: DUEL.brains, income: DUEL.brainRate,
       lv: { sniper: Object.fromEntries(SHOP.sniper.map(i => [i.key, 0])), horde: Object.fromEntries(SHOP.horde.map(i => [i.key, 0])) },
       bag: { flare: 1, strike: 0 }, wait: { fog: 0, decoy: 0, roar: 0 }, cardCD: {},
-      moon: false, moonK: 0, fogK: 0, flareT: 0, crate: null, crateT: DUEL.crateFirst, crates: { sniper: 0, horde: 0 },
+      moon: false, moonK: 0, fogK: 0, flareT: 0, boxes: [], boxIds: 0, opened: new Set(), crateT: DUEL.crateFirst, crates: { sniper: 0, horde: 0 },
       sel: 'walker', pack: 1, sent: 0, count: 0, tick: 4, shopping: false, flags: 0,
       puppets: new Map(), gone: new Set(),
     };
@@ -190,7 +189,7 @@ export const DuelMixin = {
     if (!D) return;
     D.bot?.stop();
     this.snd.stop(); this.snd = null;
-    this.duelCrate(null);
+    for (const C of [...D.boxes]) this.duelUncrate(C);
     const M = MAPS[D.map];
     this.scene.fog.near = M.fogNear; this.scene.fog.far = M.fogFar; this.scene.fog.color.set(M.fog); this.scene.background.set(M.fog);
     for (const { l, color, ground } of D.lights) { l.color.copy(color); if (ground) l.groundColor.copy(ground); }
@@ -385,50 +384,57 @@ export const DuelMixin = {
     // fakes fall apart at the wall
     for (const z of this.zombies) if (z.alive && z.decoy && z.state === 'attack') { z.hp = 0; z.die(new THREE.Vector3(0, 0, -1), {}, 0); }
     // supplies
-    const C = D.crate;
-    if (!C) {
-      if ((D.crateT -= dt) <= 0) { D.crateT = DUEL.crateEvery; const hp = 260 * (1 + 0.3 * min); this.duelCrate({ x: rand(-24, 24), z: rand(-58, -32), y: 34, hp, max: hp }); this.ui.feed(D.role === 'sniper' ? 'SUPPLY CRATE: SHOOT IT OPEN' : 'SUPPLY CRATE: SEND ZOMBIES TO IT', 'gold'); }
-    } else {
-      if (C.y > 0) C.y = Math.max(0, C.y - dt * 6);
-      else for (const z of this.zombies) {
+    if (!D.boxes.length) { if ((D.crateT -= dt) <= 0) { D.crateT = DUEL.crateEvery; this.duelDrop(D.boxIds ? 1 : DUEL.crateOpen); } }
+    else {
+      for (const C of D.boxes) C.y = Math.max(0, C.y - dt * 6);
+      for (const z of this.zombies) {
         if (!z.alive || z.state !== 'walk' || z.decoy) continue;
-        const d = Math.hypot(z.pos.x - C.x, z.pos.z - C.z);
-        if (d < 1.5 + 0.4 * z.scale) { this.duelLoot('horde'); break; }
-        if (d < 11) z.lure = C;
+        let C = null, near = 11;   // the nearest one on the ground
+        for (const o of D.boxes) if (o.y <= 0) { const d = Math.hypot(z.pos.x - o.x, z.pos.z - o.z); if (d < near) { near = d; C = o; } }
+        if (C && near < 1.5 + 0.4 * z.scale) this.duelLoot('horde', C); else z.lure = C;
       }
     }
     if (this.wallHp <= 0) this.duelOver();
   },
-  duelCrateHit(dmg, point) {
-    const C = this.duel.crate;
-    if (!C || this.ending) return;
+  // n crates come down one after the other, each in its own part of the field: too far apart for one zombie to go from crate to crate
+  duelDrop(n) {
+    const D = this.duel, hp = 260 * (1 + 0.3 * D.t / 60), w = 52 / n, edge = n > 1 ? 0.33 : 0.04, spots = Array.from({ length: n }, (_, i) => -26 + w * (i + rand(edge, 1 - edge))).sort(() => Math.random() - 0.5);
+    spots.forEach((x, i) => this.duelCrate({ x, z: rand(-58, -32), y: 34 + 5 * i, hp, max: hp }));
+    this.duelNews(n);
+  },
+  duelNews(n) { const s = this.duel.role === 'sniper'; this.ui.feed(n > 1 ? `${n} SUPPLY CRATES: ${s ? 'SHOOT THEM OPEN' : 'SEND ZOMBIES TO THEM'}` : `SUPPLY CRATE: ${s ? 'SHOOT IT OPEN' : 'SEND ZOMBIES TO IT'}`, 'gold'); },
+  duelCrateHit(C, dmg, point) {
+    if (!this.duel.boxes.includes(C) || this.ending) return;
     C.hp -= dmg;
     if (point) this.fx.splinters(point, 8);
     this.audio.wood(this.panOf(C), 0.4);
-    if (C.hp <= 0) this.duelLoot('sniper');
+    if (C.hp <= 0) this.duelLoot('sniper', C);
   },
-  duelLoot(side) {
-    const D = this.duel, C = D.crate, me = D.role === 'sniper', min = D.t / 60, p = new THREE.Vector3(C.x, C.y + 0.6, C.z);
+  duelLoot(side, C) {
+    const D = this.duel, me = D.role === 'sniper', min = D.t / 60, p = new THREE.Vector3(C.x, C.y + 0.6, C.z);
     D.crates[side]++;
-    this.duelCrate(null);
+    this.duelUncrate(C);
     let n;
     if (side === 'sniper') { n = this.earn(120 + 50 * min); if (me) this.ui.feed(`CRATE OPEN  +$${n}`, 'gold'); else this.ui.feed('THE SNIPER GOT THE CRATE', 'bad'); }
     else { n = Math.round((70 + 28 * min) * (D.moon ? 2 : 1)); D.brains += n; if (me) this.ui.feed('THE HORDE GOT THE CRATE', 'bad'); else this.ui.feed(`THE CRATE IS YOURS  +${n} BRAINS`, 'gold'); }
     this.snd.loot(side, p.x, p.z);
     for (let i = 0; i < 4; i++) this.fx.splinters(p, 8);
-    D.out.push({ loot: side, n, at: [p.x, p.y, p.z] });
+    D.out.push({ loot: side, id: C.id, n, at: [p.x, p.y, p.z] });
   },
-  // show, move or take away the crate, on either phone
+  // show a crate or take it away, on either phone
   duelCrate(C) {
-    const D = this.duel, old = D.crate;
-    if (!C) {
-      if (!old) return;
-      this.scene.remove(old.m.root); old.m.root.traverse(o => { if (o.geometry && o.geometry !== BOX && o.geometry !== RING) o.geometry.dispose(); });
-      for (const z of this.zombies) z.lure = null;
-      D.crate = null; this.rebuildHittables(); return;
-    }
-    C.m = buildCrate(); C.m.box.userData.crate = true; D.crate = C;
+    const D = this.duel;
+    C.id ??= D.boxIds = D.boxIds % 255 + 1;
+    C.m = buildCrate(); C.m.box.userData.crate = C; D.boxes.push(C);
     this.scene.add(C.m.root); this.rebuildHittables();
+  },
+  duelUncrate(C) {
+    const D = this.duel, i = D.boxes.indexOf(C);
+    if (i < 0) return;
+    D.boxes.splice(i, 1);
+    this.scene.remove(C.m.root); C.m.root.traverse(o => { if (o.geometry && o.geometry !== BOX && o.geometry !== RING) o.geometry.dispose(); });
+    for (const z of this.zombies) if (z.lure === C) z.lure = null;
+    this.rebuildHittables();
   },
   duelMoon(on) {
     this.snd.moon(on);
@@ -463,7 +469,7 @@ export const DuelMixin = {
     if (!D.host) return;
     D.bot?.boomed(p, radius, dmg);
     D.out.push({ boom: [+p.x.toFixed(1), +p.z.toFixed(1), radius] });
-    if (D.crate && !o.fromBloater && Math.hypot(p.x - D.crate.x, p.y - D.crate.y, p.z - D.crate.z) < radius) this.duelCrateHit(dmg);
+    if (!o.fromBloater) for (const C of [...D.boxes]) if (Math.hypot(p.x - C.x, p.y - C.y, p.z - C.z) < radius) this.duelCrateHit(C, dmg);
   },
   duelShot(end) {
     const D = this.duel;
@@ -476,7 +482,7 @@ export const DuelMixin = {
     const D = this.duel;
     if (!D || D.role !== 'horde' || this.ending || this.state === 'over') return;
     const b = new DataView(buffer), seq = b.getUint16(2);
-    if (b.getUint8(0) !== 1 || (D.seen !== undefined && ((seq - D.seen) & 65535) > 32768)) return;   // an old one that came late
+    if (b.getUint8(0) !== 2 || (D.seen !== undefined && ((seq - D.seen) & 65535) > 32768)) return;   // an old one that came late
     D.seen = seq;
     D.flags = b.getUint8(1); D.t = b.getFloat32(4);
     const wall = b.getFloat32(8); this.wallMax = b.getFloat32(12);
@@ -486,13 +492,16 @@ export const DuelMixin = {
     D.cardCD.boss = b.getUint8(31) / 4;
     this.fogT = D.flags & FLAG.fog ? 1 : 0; this.roarT = D.flags & FLAG.roar ? 1 : 0; D.flareT = D.flags & FLAG.flare ? 1 : 0;
     const moon = !!(D.flags & FLAG.moon); if (moon !== D.moon) { D.moon = moon; this.duelMoon(moon); }
-    const cs = b.getUint8(32);
-    if (!cs) this.duelCrate(null);
-    else {
-      if (!D.crate) { this.duelCrate({ x: 0, z: 0, y: 34 }); this.ui.feed('SUPPLY CRATE: SEND ZOMBIES TO IT', 'gold'); }
-      D.crate.hp = b.getUint8(33); D.crate.max = 100; D.crate.x = b.getInt16(34) / 100; D.crate.z = b.getInt16(36) / 100; D.crate.y = b.getUint16(38) / 100;
+    const n = D.count = b.getUint16(34), P = D.puppets, there = [];
+    let fresh = 0;
+    for (let i = 0; i < b.getUint8(32); i++) {
+      const o = HEAD + n * ROW + i * BOX_ROW, id = b.getUint8(o);
+      let C = D.boxes.find(c => c.id === id);
+      if (!C && !D.opened.has(id)) { C = { id, max: 100, y: 34 }; this.duelCrate(C); fresh++; }
+      if (C) { Object.assign(C, { hp: b.getUint8(o + 1), x: b.getInt16(o + 2) / 100, z: b.getInt16(o + 4) / 100, y: b.getUint16(o + 6) / 100 }); there.push(C); }
     }
-    const n = D.count = b.getUint16(40), P = D.puppets;
+    for (const C of [...D.boxes]) if (!there.includes(C)) this.duelUncrate(C);
+    if (fresh) this.duelNews(fresh);
     for (let i = 0; i < n; i++) {
       const o = HEAD + i * ROW, id = b.getUint16(o), k = b.getUint8(o + 2), x = b.getInt16(o + 3) / 100, z = b.getInt16(o + 5) / 100, state = STATE[k >> 4 & 3];
       if (D.gone.has(id)) continue;
@@ -529,7 +538,8 @@ export const DuelMixin = {
       this.snd.shot(e, to.x, to.z);
     } else if (e.boom) { const [x, z, r] = e.boom; this.fx.explosion(new THREE.Vector3(x, 0, z), r / 6); this.audio.explosion(0.6); }
     else if (e.loot) {
-      this.duelCrate(null); D.crates[e.loot === 'horde' ? 'horde' : 'sniper']++;
+      D.opened.add(e.id); for (const C of D.boxes) if (C.id === e.id) { this.duelUncrate(C); break; }   // a late picture may still show it
+      D.crates[e.loot === 'horde' ? 'horde' : 'sniper']++;
       this.snd.loot(e.loot, +e.at[0], +e.at[2]);
       for (let i = 0; i < 4; i++) this.fx.splinters(new THREE.Vector3(...e.at), 8);
       if (e.loot === 'horde') { this.ui.feed(`THE CRATE IS YOURS  +${e.n} BRAINS`, 'gold'); } else this.ui.feed('THE SNIPER GOT THE CRATE', 'bad');
@@ -555,8 +565,7 @@ export const DuelMixin = {
     F.near = lerp(M.fogNear, 6, D.fogK); F.far = lerp(M.fogFar, 34, D.fogK);
     F.color.set(M.fog).lerp(COL.set(0x4a1210), D.moonK * 0.85); this.scene.background.copy(F.color); D.sky.color.setHex(0xffffff).lerp(COL.set(0xb03020), D.moonK * 0.85);
     for (const { l, color, ground } of D.lights) { l.color.copy(color).lerp(COL.set(0xff4a34), D.moonK * 0.7); if (ground) l.groundColor.copy(ground).lerp(COL.set(0x401010), D.moonK * 0.7); }
-    const C = D.crate;
-    if (C) {
+    for (const C of D.boxes) {
       C.m.root.position.set(C.x, C.y, C.z); C.m.chute.visible = C.y > 0; C.m.chute.rotation.z = Math.sin(this.time * 1.7) * 0.08;
       C.m.ring.position.y = 0.08 - C.y; C.m.ring.scale.setScalar(2.4 + Math.sin(this.time * 5) * 0.25);
     }

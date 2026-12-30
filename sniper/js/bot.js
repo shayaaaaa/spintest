@@ -5,7 +5,7 @@
 import * as THREE from './three.module.min.js';
 import { EYE, WALL_Z, WALL_HALF } from './data.js';
 import { DEPLOY } from './horde.js';
-import { DUEL, SHOP, TRICKS, FLAG, duelPrice, duelUnit, duelUnits } from './duel.js';
+import { hungrier, DUEL, SHOP, TRICKS, FLAG, duelPrice, duelUnit, duelUnits } from './duel.js';
 import { Learner, sum, note, study, relive, remember, matches, brain, practice } from './bot-brain.js';
 
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x)), rand = (a, b) => a + Math.random() * (b - a), pick = l => l[Math.floor(Math.random() * l.length)];
@@ -119,6 +119,7 @@ export class HordeBot extends Bot {
     if ((this.wait -= dt) > 0) return;
     this.wait = 0.2;
     this.tricks();
+    this.fetch();
     this.shop();
     this.send();
   }
@@ -202,6 +203,18 @@ export class HordeBot extends Bot {
     this.learn(0, p.x, r);
   }
 
+  // One zombie for each of the crates that open the match, once it is down; it takes a moment to notice, as a player does.
+  fetch() {
+    const D = this.D;
+    for (const C of D.boxes) {
+      if (D.t > 25 || C.y > 0 || C.asked) continue;
+      C.see ??= D.t + rand(0.5, 3.5);
+      if (D.t < C.see || D.brains < duelUnit('walker').cost) continue;
+      C.asked = true;
+      if (!this.g.zombies.some(z => z.alive && !z.decoy && Math.hypot(z.pos.x - C.x, z.pos.z - C.z) < 9)) { D.cardCD.walker = 0; this.order({ d: ['walker', C.x + rand(-3, 3), C.z - rand(1, 4), 1] }); this.seen = D.brains; }
+    }
+  }
+
   // ------------------------------------------------- tricks: when to use them, by how many are out there
   tricks() {
     const D = this.D, L = this.L[1], [n, size] = this.crowd();
@@ -256,7 +269,9 @@ export class HordeBot extends Bot {
 // ================================================================ the bot holds the wall
 const GUNS = ['sniper', 'auto', 'pistol', 'rocket'], FAR = ['near', 'mid', 'far', 'edge'], CARE = { quick: 0.12, steady: 0.38, careful: 0.8 };
 const reach = d => d < 26 ? 'near' : d < 42 ? 'mid' : d < 60 ? 'far' : 'edge';
-const SHOT = ['base', ...tag('gun', GUNS), 'head', ...tag('head', FAR), ...tag('care', Object.keys(CARE)), ...tag('headcare', Object.keys(CARE)), ...GUNS.flatMap(g => tag(g, FAR)), 'fast', 'big', 'helmet', 'crowd:few', 'crowd:some', 'crowd:many'];
+const SHOT = ['base', ...tag('gun', GUNS), 'head', ...tag('head', FAR), ...tag('care', Object.keys(CARE)), ...tag('headcare', Object.keys(CARE)), ...GUNS.flatMap(g => tag(g, FAR)), 'fast', 'big', 'helmet', 'crowd:few', 'crowd:some', 'crowd:many',
+  // added later, so at the end: which gun is good at what
+  ...['sniper', 'auto', 'pistol'].flatMap(g => [g + ':fast', g + ':big']), 'blast', ...tag('blast', FAR)];
 const TIME = ['base', ...tag('gun', GUNS), ...tag('care', Object.keys(CARE)), 'fresh', 'turn', 'swap', 'bolt'];
 const POWER = ['base', 'late', 'dmg', 'speed', 'mag', ...tag('rifle', [1, 2, 3, 4]), ...tag('auto', [1, 2, 3]), ...tag('rocket', [1, 2]), 'thin', 'thick', 'fog'];
 const HARM = { walker: 6, runner: 5, soldier: 8, bloater: 16, brute: 16, boss: 45 };
@@ -279,7 +294,7 @@ export function body() { const k = 1 - Math.exp(-practice('sniper') / 14); retur
 export class SniperBot extends Bot {
   constructor(kind) {
     super('sniper', [
-      new Learner(SHOT, { base: [0.8, 0.4], head: [0.6, 0.6] }, { doubt: 0.5, noise: 0.8 }),
+      new Learner(SHOT, { base: [0.8, 0.4], head: [0.6, 0.6], blast: [0, 0.2] }, { doubt: 0.5, noise: 0.8 }),
       new Learner(POWER, { base: [0.9, 0.5], dmg: [0.06, 0.07], speed: [0.06, 0.07], mag: [0.06, 0.07], ...Object.fromEntries([1, 2, 3, 4].map(i => ['rifle:' + i, [0.12 * i, 0.3]])), ...Object.fromEntries([1, 2, 3].map(i => ['auto:' + i, [0.12 * i, 0.3]])), ...Object.fromEntries([1, 2].map(i => ['rocket:' + i, [0.12 * i, 0.3]])) }, { doubt: 0.2, noise: 0.35 }),
       new Learner(TIME, { base: [0.5, 0.3], fresh: [0.3, 0.2], turn: [0.4, 0.3], swap: [0.6, 0.3], bolt: [0.5, 0.3] }, { doubt: 0.25, noise: 0.4 }),
     ], { first: ['nearest', 'soon', 'any'], repair: ['late', 'half', 'early'], strike: ['small', 'crowd'] }, kind);
@@ -297,7 +312,7 @@ export class SniperBot extends Bot {
     let done = 0;
     for (const z of this.g.zombies) if (z.alive) { const d = Math.hypot(z.pos.x - p.x, z.pos.z - p.z); if (d < radius) done += Math.min(z.hp, dmg * (1 - d / radius * 0.6)); }
     this.took += done;
-    const S = this.left.shift(); if (S) this.learn(0, S.x, done / S.dmg);
+    const S = this.left.shift(); if (S) this.learn(0, S.x, Math.min(2, done / S.plan));
   }
   grow() { hands(); steady(this.rec.hand, this.kind ? 0.5 : 1); }
   // The player shoots, just before the round does its damage. Shots at the same one within a moment are one action.
@@ -310,8 +325,8 @@ export class SniperBot extends Bot {
       if (o.alive && off < 1.6 + o.scale && off < near) { near = off; z = o; high = from.y + Math.tan(pitch) * l - o.pos.y; }
     }
     if (!z) return;
-    const head = w.cls !== 'rocket' && high > z.scale * 1.27, B = this.burst, x = this.kinds(z, Math.hypot(z.pos.x, z.pos.z), w.cls, null, head, this.targets);
-    if (w.cls === 'rocket') { this.left.push({ x, dmg: w.dmg }); return; }
+    const head = w.cls !== 'rocket' && high > z.scale * 1.27, B = this.burst, x = this.kinds(z, Math.hypot(z.pos.x, z.pos.z), w.cls, null, head);
+    if (w.cls === 'rocket') { this.left.push({ x, plan: this.blast(z, w.blast, w.dmg).all }); return; }
     const land = shot.res.reduce((s, h) => s + (h.kind === 'z' ? h.dmg.dmg : 0), 0) / w.dmg;
     if (B && B.z === z && B.w === w && g.time - B.t < 0.7) { B.n++; B.land += land; return; }
     this.shot(); this.burst = { z, w, x, t: g.time, n: 1, land };
@@ -348,32 +363,54 @@ export class SniperBot extends Bot {
   }
 
   // ------------------------------------------------- whom to shoot, with what, where, and how carefully
-  // how a shot at z is described
-  kinds(z, d, gun, care, head, all) {
-    const n = gun === 'rocket' ? all.filter(o => o !== z && Math.hypot(o.pos.x - z.pos.x, o.pos.z - z.pos.z) < 5).length : 0;
-    return this.L[0].mix('base', 'gun:' + gun, gun + ':' + reach(d), ...(care ? ['care:' + care] : []), ...(head ? ['head', 'head:' + reach(d), ...(care ? ['headcare:' + care] : [])] : []), ...(z.def.lean ? ['fast'] : []), ...(z.scale > 1.3 ? ['big'] : []), ...(head && z.helmet ? ['helmet'] : []), ...(gun === 'rocket' ? ['crowd:' + (n < 2 ? 'few' : n < 5 ? 'some' : 'many')] : []));
+  // how a shot at z is described; a rocket is judged by how much of what its blast should do it really does
+  kinds(z, d, gun, care, head) {
+    if (gun === 'rocket') return this.L[0].mix('base', 'blast', 'blast:' + reach(d), ...(care ? ['care:' + care] : []));
+    return this.L[0].mix('base', 'gun:' + gun, gun + ':' + reach(d), ...(care ? ['care:' + care] : []), ...(head ? ['head', 'head:' + reach(d), ...(care ? ['headcare:' + care] : [])] : []), ...(z.def.lean ? ['fast', gun + ':fast'] : []), ...(z.scale > 1.3 ? ['big', gun + ':big'] : []), ...(head && z.helmet ? ['helmet'] : []));
   }
+  // what a blast at z should do: the damage in all, and what it is worth
+  blast(z, radius, dmg, worth) {
+    let all = 0, gain = 0, n = 0;
+    for (const o of this.targets) {
+      const d = Math.hypot(o.pos.x - z.pos.x, o.pos.z - z.pos.z);
+      if (d >= radius) continue;
+      const does = Math.min(o.hp, dmg * (1 - d / radius * 0.6));
+      n++; all += does; if (worth) gain += worth.get(o) * does / o.hp;
+    }
+    return { all: Math.max(1, all), gain, n };
+  }
+  // Each gun for what it does best: a rocket for a group, also at the wall (the damage to the wall is weighed against what the
+  // group would bite off it), a heavy rifle for those in a line, and a bloater in a crowd is a bomb. How well each gun does
+  // near and far, on the fast and on the big ones, it learns from its own shots.
   choose() {
     const g = this.g, L = this.L[0], w = L.draw(this.bold), clock = this.L[2], tw = clock.mean, rush = { nearest: 5, soon: 14, any: 40 }[this.way.first], ready = GUNS.filter(c => g.slots[c] && g.slots[c].reloading <= 0 && g.slots[c].ammo > 0);
     if (!ready.length) return null;
-    const list = this.targets.map(z => {
-      const d = Math.hypot(z.pos.x, z.pos.z), eta = Math.max(0, (WALL_Z - z.pos.z) / Math.max(0.3, z.speed));
-      return { z, d, worth: HARM[z.type] * (Math.exp(-eta / rush) + 0.12) };
-    }).sort((a, b) => b.worth - a.worth).slice(0, 9);
+    const worth = new Map(this.targets.map(z => [z, HARM[z.type] * (Math.exp(-Math.max(0, (WALL_Z - z.pos.z) / Math.max(0.3, z.speed)) / rush) + 0.12)]));
+    const list = this.targets.map(z => ({ z, d: Math.hypot(z.pos.x, z.pos.z), worth: worth.get(z) })).sort((a, b) => b.worth - a.worth).slice(0, 9);
     let best = null;
     for (const t of list) {
-      const z = t.z, turn = Math.abs(Math.atan2(-z.pos.x, -z.pos.z) - this.yaw);
-      const near = list.filter(o => o !== t && Math.hypot(o.z.pos.x - z.pos.x, o.z.pos.z - z.pos.z) < 5), all = list.map(o => o.z);
+      const z = t.z, yaw = Math.atan2(-z.pos.x, -z.pos.z), turn = Math.abs(yaw - this.yaw), fresh = z !== this.held;
+      const bomb = z.type === 'bloater' ? this.blast(z, 6, 340, worth).gain - t.worth : 0;
       for (const gun of ready) {
-        const slot = g.slots[gun], r = slot.w, shots = r.cls === 'auto' ? Math.max(1, 0.7 / r.bolt) : 1, fresh = z !== this.held;
+        const slot = g.slots[gun], r = slot.w, rocket = gun === 'rocket', shots = r.cls === 'auto' ? Math.max(1, 0.7 / r.bolt) : 1;
         const when = clock.mix('base', 'gun:' + gun, { fresh: +fresh, turn: Math.round(turn * 4) / 4, swap: g.cls === gun ? 0 : 1, bolt: Math.round(Math.max(0, slot.chamber) * 4) / 4 }), seconds = sum(tw, when) + (r.reload / r.mag) * shots * 0.4;
-        if (gun === 'rocket' && t.d < 24) continue;
-        for (const care in CARE) for (const head of gun === 'rocket' ? [0] : [0, 1]) {
-          const x = this.kinds(z, t.d, gun, care, head, all);
-          const part = Math.max(0.02, sum(w, x)), lands = part * r.dmg * shots, most = head ? z.def.headMult * (r.hs || 1) : 1;
-          let worth = t.worth * Math.min(1, lands / z.hp, shots * part / most);   // a head shot that misses does nothing, however hard it would have hit
-          if (gun === 'rocket') for (const o of near) worth += o.worth * Math.min(1, lands / 2 / o.z.hp);
-          const v = worth / Math.max(0.12, seconds + tw[clock.at['care:' + care]]);
+        let group = 0, cost = 0;
+        if (rocket) {
+          group = this.blast(z, r.blast, r.dmg, worth).gain;
+          cost = r.dmg * 0.12 * Math.max(0, 1 - Math.hypot(Math.max(0, Math.abs(z.pos.x) - WALL_HALF), z.pos.z - WALL_Z) / r.blast) / (6 * hungrier(this.D.t / 60));   // the wall it costs, against six seconds of biting
+        } else if (r.pen > 1) {
+          let n = r.pen - 1;
+          for (const o of this.targets) if (n > 0 && o !== z) { const d = Math.hypot(o.pos.x, o.pos.z); if (d > t.d && d < t.d * 1.1 && Math.abs(Math.atan2(-o.pos.x, -o.pos.z) - yaw) * d < 0.4) { group += worth.get(o) * Math.min(1, r.dmg / o.hp); n--; } }
+        }
+        for (const care in CARE) for (const head of rocket ? [0] : [0, 1]) {
+          const x = this.kinds(z, t.d, gun, care, head), part = Math.max(0.02, sum(w, x));
+          let value;
+          if (rocket) value = group * Math.min(1.2, part) - cost;
+          else {
+            const most = head ? z.def.headMult * (r.hs || 1) : 1, down = Math.min(1, part * r.dmg * shots / z.hp, shots * part / most);   // a head shot that misses does nothing, however hard it would have hit
+            value = (t.worth + bomb) * down + group * Math.min(1, part);
+          }
+          const v = value / Math.max(0.12, seconds + tw[clock.at['care:' + care]]);
           if (!best || v > best.v) best = { v, z, gun, care, head, x, when, fresh };
         }
       }
@@ -382,13 +419,15 @@ export class SniperBot extends Bot {
     return best;
   }
   aim(dt) {
-    const g = this.g, D = this.D, C = D.crate;
+    const g = this.g, D = this.D;
     let A = this.act;
-    if (A && !(A.crate ? C && C.hp > 0 : A.z.alive && this.targets.includes(A.z))) { if (A.fired) this.done(A); A = this.act = null; }
+    if (A && !(A.crate ? D.boxes.includes(A.crate) : A.z.alive && this.targets.includes(A.z))) { if (A.fired) this.done(A); A = this.act = null; }
     if (!A) {
       if (this.busy > 0) return this.settle(dt);
-      const free = !this.targets.some(z => z.pos.z > -33);
-      if (C && C.hp > 0 && free && g.slots.sniper.ammo > 0) A = { crate: true, gun: g.slots.auto?.ammo > 5 && g.slots.auto.reloading <= 0 ? 'auto' : 'sniper', care: 'steady' };
+      const free = this.targets.filter(z => (WALL_Z - z.pos.z) / Math.max(0.3, z.speed) < 4).length < 2;   // one zombie at the wall can wait, a crate cannot
+      const C = free && D.boxes.length ? D.boxes.reduce((a, b) => this.turn(a) + a.hp / a.max <= this.turn(b) + b.hp / b.max ? a : b) : null;   // one it has hit already, or the nearest to where it looks
+      const ready = c => g.slots[c]?.ammo > 0 && g.slots[c].reloading <= 0, gun = ['auto', 'pistol', 'sniper'].find(ready);   // the fastest one that is loaded
+      if (C && gun) { A = { crate: C, gun, care: gun === 'sniper' ? 'steady' : 'quick', fresh: this.box !== C }; this.box = C; }
       else A = this.targets.length ? this.choose() : null;
       if (!A) {
         for (const c of GUNS) { const s = g.slots[c]; if (s && s.ammo < s.w.mag * 0.6) g.startReload(s); }
@@ -420,9 +459,9 @@ export class SniperBot extends Bot {
     if (A.fired && (r.cls !== 'auto' || A.fired * r.bolt > 0.7 || g.cur.ammo <= 0)) this.done(A);
     else if (!A.fired && g.cur.ammo <= 0) this.act = null;
   }
+  turn(o) { return Math.abs(Math.atan2(-o.x, -o.z) - this.yaw); }
   point(A) {
-    const C = this.D.crate;
-    if (A.crate) return V.set(C.x, C.y + 0.65, C.z);
+    if (A.crate) return V.set(A.crate.x, A.crate.y + 0.65, A.crate.z);
     return A.head ? A.z.headWorld() : V.set(A.z.pos.x, A.z.pos.y + A.z.scale * 1.02, A.z.pos.z);
   }
   settle(dt) {   // nothing to shoot: look where they usually come from
@@ -445,7 +484,7 @@ export class SniperBot extends Bot {
       g.scene.updateMatrixWorld(); g.ray.set(from, dir); g.ray.far = 420;
       const hit = g.castRay()[0];
       g.spawnRocket(from.clone().addScaledVector(dir, 0.6), hit ? hit.point.clone() : from.clone().addScaledVector(dir, 420), r, !!hit);
-      if (A.x) this.left.push({ x: A.x, dmg: r.dmg });
+      if (A.x) this.left.push({ x: A.x, plan: this.blast(A.z, r.blast, r.dmg).all });
       return true;
     }
     const shot = g.traceShot(from, dir);

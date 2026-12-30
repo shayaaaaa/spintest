@@ -737,7 +737,7 @@ export class Game {
     const list = this.world ? [...this.world.colliders] : [];
     if (!this.herdOn) for (const z of this.zombies) if (z.alive) list.push(...z.hitMeshes());
     for (const s of this.survivors) if (s.alive) list.push(...s.m.hit);
-    if (this.duel?.crate) list.push(this.duel.crate.m.box);
+    if (this.duel) for (const C of this.duel.boxes) list.push(C.m.box);
     return (this.hitList = list);
   }
 
@@ -1418,7 +1418,7 @@ export class Game {
         res.push({ kind: 'z', z, part: ud.part, point: h.point.clone(), base, dmg: dm, willKill: z.hp - dm.dmg <= 0 });
         if (--pen <= 0) { end = h.point.clone(); break; }
       } else if (ud.crate) {
-        res.push({ kind: 'crate', point: h.point.clone(), base: this.damageAt(h.distance) });
+        res.push({ kind: 'crate', crate: ud.crate, point: h.point.clone(), base: this.damageAt(h.distance) });
         end = h.point.clone();
         break;
       } else if (ud.survivor) {
@@ -1452,7 +1452,7 @@ export class Game {
         else if (mine) this.audio.hit(this.panOf(z.pos));
       } else if (h.kind === 'crate') {
         hitAny = true;
-        this.duelCrateHit(h.base, h.point);
+        this.duelCrateHit(h.crate, h.base, h.point);
       } else if (h.kind === 's') {
         h.s.kill(true);
       } else {
