@@ -3,6 +3,7 @@ import { drawFog } from './layers/FogLayer.js';
 import { drawEntities } from './layers/EntityLayer.js';
 import { drawSelection, drawDragBox } from './layers/SelectionLayer.js';
 import { drawEffects, drawBuildGhost, drawTargetReticle } from './layers/EffectsLayer.js';
+import { drawAtmosphere } from './layers/AtmosphereLayer.js';
 
 export class Renderer {
   constructor(canvas) {
@@ -30,6 +31,7 @@ export class Renderer {
     drawEffects(ctx2d, camera, view.effectsState);
     if (view.buildGhost) drawBuildGhost(ctx2d, camera, view.buildGhost);
     if (view.targetReticle) drawTargetReticle(ctx2d, camera, view.targetReticle.x, view.targetReticle.y);
+    drawAtmosphere(ctx2d, camera);
     drawFog(ctx2d, camera, gameCtx.fogByOwner[gameCtx.localPlayerId]);
     if (view.dragBox) drawDragBox(ctx2d, view.dragBox);
   }
