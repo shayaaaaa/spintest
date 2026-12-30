@@ -210,34 +210,44 @@ function humanoid(ctx, s, color, opts = {}) {
   }
 
   if (tool === 'hammer') {
-    const hx = cx + halfW * 1.5;
-    form(ctx, s, roundRectPath(ctx, hx - s * 0.022, s * 0.36, s * 0.044, s * 0.34, s * 0.02),
-      WOOD, { width: Math.max(1, s * 0.04) });
-    form(ctx, s, roundRectPath(ctx, hx - s * 0.085, s * 0.3, s * 0.17, s * 0.1, s * 0.025),
-      lit(ctx, STEEL, s * 0.3, s * 0.4), { rim: 0.7 });
+    // Oversized on purpose. Weapons in this tradition are far bigger than a
+    // person could really swing, because at the size a unit occupies on screen
+    // the weapon is most of what distinguishes one trooper from another — a
+    // correctly proportioned tool reads as a smudge beside the body.
+    const hx = cx + halfW * 1.45;
+    form(ctx, s, roundRectPath(ctx, hx - s * 0.03, s * 0.3, s * 0.06, s * 0.44, s * 0.025),
+      WOOD, { width: Math.max(1, s * 0.045) });
+    form(ctx, s, roundRectPath(ctx, hx - s * 0.13, s * 0.22, s * 0.26, s * 0.15, s * 0.03),
+      lit(ctx, STEEL, s * 0.22, s * 0.37), { rim: 0.8 });
+    ctx.fillStyle = 'rgba(20,16,12,0.45)';
+    ctx.fillRect(hx - s * 0.13, s * 0.285, s * 0.26, s * 0.022);
   } else if (tool === 'bow') {
     ctx.strokeStyle = WOOD;
-    ctx.lineWidth = Math.max(1.4, s * 0.05);
+    ctx.lineWidth = Math.max(1.8, s * 0.07);
     ctx.beginPath();
-    ctx.arc(cx + halfW * 1.35, s * 0.55, s * 0.19, -Math.PI * 0.45, Math.PI * 0.45);
+    ctx.arc(cx + halfW * 1.3, s * 0.5, s * 0.27, -Math.PI * 0.46, Math.PI * 0.46);
     ctx.stroke();
     ctx.strokeStyle = 'rgba(240,235,220,0.8)';
     ctx.lineWidth = Math.max(1, s * 0.02);
     ctx.beginPath();
-    ctx.moveTo(cx + halfW * 1.35 + s * 0.17 * Math.cos(-Math.PI * 0.45), s * 0.55 + s * 0.19 * Math.sin(-Math.PI * 0.45));
-    ctx.lineTo(cx + halfW * 1.35 + s * 0.17 * Math.cos(Math.PI * 0.45), s * 0.55 + s * 0.19 * Math.sin(Math.PI * 0.45));
+    ctx.moveTo(cx + halfW * 1.3 + s * 0.25 * Math.cos(-Math.PI * 0.46), s * 0.5 + s * 0.27 * Math.sin(-Math.PI * 0.46));
+    ctx.lineTo(cx + halfW * 1.3 + s * 0.25 * Math.cos(Math.PI * 0.46), s * 0.5 + s * 0.27 * Math.sin(Math.PI * 0.46));
     ctx.stroke();
   } else if (tool === 'blade') {
-    const hx = cx + halfW * 1.55;
+    const hx = cx + halfW * 1.5;
+    // A broad, heavy blade with a crossguard, for the same reason the hammer is
+    // outsized: the silhouette has to carry at a glance.
     form(ctx, s, () => {
       ctx.beginPath();
-      ctx.moveTo(hx, s * 0.24);
-      ctx.lineTo(hx + s * 0.05, s * 0.3);
-      ctx.lineTo(hx + s * 0.03, s * 0.62);
-      ctx.lineTo(hx - s * 0.03, s * 0.62);
-      ctx.lineTo(hx - s * 0.05, s * 0.3);
+      ctx.moveTo(hx, s * 0.14);
+      ctx.lineTo(hx + s * 0.085, s * 0.26);
+      ctx.lineTo(hx + s * 0.06, s * 0.6);
+      ctx.lineTo(hx - s * 0.06, s * 0.6);
+      ctx.lineTo(hx - s * 0.085, s * 0.26);
       ctx.closePath();
-    }, lit(ctx, STEEL, s * 0.24, s * 0.62), { width: Math.max(1, s * 0.04), rim: 0.9 });
+    }, lit(ctx, STEEL, s * 0.14, s * 0.6), { width: Math.max(1, s * 0.045), rim: 0.95 });
+    form(ctx, s, roundRectPath(ctx, hx - s * 0.12, s * 0.58, s * 0.24, s * 0.05, s * 0.02),
+      lit(ctx, GOLD, s * 0.58, s * 0.63), { width: Math.max(1, s * 0.035) });
   }
 }
 
@@ -330,9 +340,18 @@ export function getBuildingSprite(isTownHall, color, wPx, hPx) {
     form(ctx, s, roundRectPath(ctx, w * 0.08, h * 0.52, w * 0.84, h * 0.4, s * 0.06),
       lit(ctx, '#6f6a60', h * 0.52, h * 0.92), { rim: 0.5 });
 
-    // Timber-and-plaster wall in team colour.
+    // Timber wall in team colour, with the uprights showing. A flat panel reads
+    // as plaster; banded timber reads as something built out of heavy stuff,
+    // which is the character the reference art has everywhere.
     form(ctx, s, roundRectPath(ctx, w * 0.14, h * 0.34, w * 0.72, h * 0.34, s * 0.05),
       lit(ctx, color, h * 0.34, h * 0.68), { rim: 0.8 });
+    ctx.save();
+    roundRectPath(ctx, w * 0.14, h * 0.34, w * 0.72, h * 0.34, s * 0.05)();
+    ctx.clip();
+    ctx.fillStyle = 'rgba(40,26,14,0.4)';
+    for (let i = 1; i < 5; i++) ctx.fillRect(w * (0.14 + i * 0.144), h * 0.34, w * 0.018, h * 0.34);
+    ctx.fillRect(w * 0.14, h * 0.5, w * 0.72, h * 0.022); // mid rail
+    ctx.restore();
 
     // Roof.
     form(ctx, s, () => {
@@ -342,6 +361,37 @@ export function getBuildingSprite(isTownHall, color, wPx, hPx) {
       ctx.lineTo(w * 0.06, h * 0.4);
       ctx.closePath();
     }, lit(ctx, '#8d3f31', h * 0.06, h * 0.4), { rim: 0.7 });
+
+    // Iron spikes along the ridge, and stakes driven in at the footing. Rough
+    // ironwork and a palisade are what make a structure read as fortified
+    // rather than as a cottage.
+    ctx.strokeStyle = 'rgba(14,11,9,0.75)';
+    ctx.lineWidth = Math.max(1, s * 0.022);
+    for (const t of [0.28, 0.5, 0.72]) {
+      const rx = w * (0.06 + t * 0.88);
+      const ry = h * (0.4 - Math.abs(t - 0.5) * 2 * 0.34);
+      ctx.fillStyle = '#9aa3ad';
+      ctx.beginPath();
+      ctx.moveTo(rx - w * 0.022, ry);
+      ctx.lineTo(rx, ry - h * 0.1);
+      ctx.lineTo(rx + w * 0.022, ry);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+    for (const t of [0.04, 0.2, 0.8, 0.96]) {
+      const sx = w * t;
+      ctx.fillStyle = '#5c4228';
+      ctx.beginPath();
+      ctx.moveTo(sx - w * 0.026, h * 0.95);
+      ctx.lineTo(sx - w * 0.02, h * 0.62);
+      ctx.lineTo(sx, h * 0.55);
+      ctx.lineTo(sx + w * 0.02, h * 0.62);
+      ctx.lineTo(sx + w * 0.026, h * 0.95);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
 
     // Door and warm window light.
     form(ctx, s, roundRectPath(ctx, w * 0.42, h * 0.62, w * 0.16, h * 0.3, s * 0.04),
