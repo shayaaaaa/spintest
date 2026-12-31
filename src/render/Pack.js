@@ -1,32 +1,32 @@
 import * as THREE from 'three';
 
-// Reads assets/world.pack (written by tools/build_assets.py): a gzipped JSON
-// header plus one binary blob holding every model, texture and icon. In the
-// single-file build the same bytes sit in the page as base64.
-export async function loadPack(onProgress = () => {}) {
-  if (typeof DecompressionStream === 'undefined') throw new Error('This browser is too old to unpack the game art.');
-  const embedded = document.getElementById('worldPack');
-  let gz;
-  if (embedded) {
-    const text = atob(embedded.textContent.trim());
-    gz = new Uint8Array(text.length);
-    for (let i = 0; i < text.length; i++) gz[i] = text.charCodeAt(i);
-    embedded.remove();
-  } else {
-    const res = await fetch('assets/world.pack');
-    if (!res.ok) throw new Error('The game art could not be loaded.');
-    gz = new Uint8Array(await res.arrayBuffer());
-  }
-  onProgress(0.15);
-  const raw = await new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
-  const headLen = new DataView(raw).getUint32(0, true);
-  const head = JSON.parse(new TextDecoder().decode(new Uint8Array(raw, 4, headLen)));
-  onProgress(0.25);
+// Reads what tools/build_assets.py wrote: world.json says what there is,
+// models.bin holds every model's vertices, img/ the textures and icons.
+const DIR = 'assets/world/';
+const get = async (file) => {
+  const res = await fetch(DIR + file).catch(() => null);
+  if (!res?.ok) throw new Error('The game art could not be loaded. Check your connection and reload.');
+  return res;
+};
 
-  const pack = { head, raw, base: 4 + headLen, textures: {}, ground: null, icons: {}, refill };
+export async function loadPack(onProgress = () => {}) {
+  const pictures = new Map(); // fetched together, kept until the page closes
+  const picture = (name) => {
+    if (!pictures.has(name)) pictures.set(name, get(`img/${name}.webp`).then((r) => r.blob()));
+    return pictures.get(name);
+  };
+  const models = get('models.bin').then((r) => r.arrayBuffer());
+  models.catch(() => {}); // reported where it is awaited
+  const head = await (await get('world.json')).json();
+  onProgress(0.05);
+  const names = [...Object.values(head.tex).flat(2), ...Object.values(head.ground), ...Object.values(head.icons)].filter(Boolean);
+  let here = 0;
+  await Promise.all([models, ...names.map((n) => picture(n).then(() => onProgress(0.05 + 0.45 * (++here / names.length))))]);
+
+  const pack = { head, raw: await models, base: 0, picture, textures: {}, ground: null, icons: {}, refill };
   const layers = Object.values(head.tex).reduce((n, l) => n + l.length, 0) + Object.keys(head.ground).length;
   let done = 0;
-  const step = () => onProgress(0.25 + 0.7 * (++done / layers));
+  const step = () => onProgress(0.5 + 0.48 * (++done / layers));
   for (const [size, list] of Object.entries(head.tex)) {
     pack.textures[size] = arrayTexture(await decodeLayers(pack, list, +size, step), +size, list.length);
   }
@@ -39,13 +39,11 @@ export async function loadPack(onProgress = () => {}) {
     for (const [size, list] of Object.entries(head.tex)) refresh(pack.textures[size], await decodeLayers(pack, list, +size, () => {}));
     refresh(pack.ground, await decodeLayers(pack, ground, 512, () => {}));
   }
-  for (const [name, at] of Object.entries(head.icons)) pack.icons[name] = URL.createObjectURL(blobOf(pack, at));
+  for (const [name, at] of Object.entries(head.icons)) pack.icons[name] = URL.createObjectURL(await picture(at));
   // Plain stone and wood for the interface to be built out of.
-  pack.rock = await createImageBitmap(blobOf(pack, head.ground.rock));
+  pack.rock = await createImageBitmap(await picture(head.ground.rock));
   return pack;
 }
-
-const blobOf = (pack, [off, len]) => new Blob([new Uint8Array(pack.raw, pack.base + off, len)], { type: 'image/webp' });
 
 // Colour and transparency are stored as separate images: a canvas premultiplies
 // alpha, so a combined image would lose the colour of see-through texels, and
@@ -56,7 +54,7 @@ async function decodeLayers(pack, list, size, step) {
   canvas.width = canvas.height = size;
   const c = canvas.getContext('2d', { willReadFrequently: true });
   const pixels = async (at) => {
-    const bmp = await createImageBitmap(blobOf(pack, at));
+    const bmp = await createImageBitmap(await pack.picture(at));
     c.drawImage(bmp, 0, 0);
     bmp.close();
     return c.getImageData(0, 0, size, size).data;

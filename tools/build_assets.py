@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds assets/world.pack from open-licensed source art.
+"""Builds assets/world/ from open-licensed source art.
 
     python3 tools/build_assets.py <megaglest dir> <0ad public.zip>
 
@@ -8,9 +8,10 @@ Sources (both CC BY-SA 3.0; see assets/CREDITS.md): the MegaGlest data
 over with their animations frame by frame; buildings and scenery are regraded,
 combined with a few parts modelled here, and scaled to the game's tiles.
 
-A pack is: u32 header length, JSON header, binary blob, all gzipped.
+Written out: world.json (what there is and where), models.bin (all the vertex
+data, addressed by world.json) and img/*.webp (textures and icons).
 """
-import glob, gzip, io, json, math, os, struct, sys, zipfile
+import glob, io, json, math, os, struct, sys, zipfile
 import xml.etree.ElementTree as ET
 import numpy as np
 from PIL import Image, ImageEnhance, ImageFilter
@@ -18,7 +19,7 @@ from PIL import Image, ImageEnhance, ImageFilter
 HERE = os.path.dirname(os.path.abspath(__file__))
 MG = sys.argv[1]
 AD = zipfile.ZipFile(sys.argv[2]); AD_NAMES = set(AD.namelist())
-OUT = os.path.join(HERE, '..', 'assets', 'world.pack')
+OUT = os.path.join(HERE, '..', 'assets', 'world')
 
 OPAQUE, CUTOUT, TEAM_MIX, TEAM_MUL, GLOW = 0, 1, 2, 3, 4
 
@@ -362,8 +363,10 @@ def octa(n):
 blob = bytearray(); head = {'tex': {}, 'ground': {}, 'icons': {}, 'models': {}}
 def put(b):
     while len(blob) % 4: blob.append(0)
-    o = len(blob); blob.extend(b); return [o, len(b)]
-def webp(im, q): f = io.BytesIO(); im.save(f, 'WEBP', quality=q, method=6); return put(f.getvalue())
+    o = len(blob); blob.extend(b); return o
+os.makedirs(os.path.join(OUT, 'img'), exist_ok=True)
+for old in glob.glob(os.path.join(OUT, 'img', '*.webp')): os.remove(old)
+def webp(im, q, name): im.save(os.path.join(OUT, 'img', name + '.webp'), 'WEBP', quality=q, method=6); return name
 def bleed(im):
     """Fills colour under transparent texels so mip levels don't go black."""
     a = np.asarray(im.getchannel('A')); x = np.asarray(im.convert('RGB')).astype(np.float32); m = (a > 100).astype(np.float32); 
@@ -376,14 +379,14 @@ def bleed(im):
     return Image.fromarray(np.clip(out, 0, 255).astype(np.uint8))
 for size, ims in TEX.sets.items():
     L = []
-    for im in ims:
-        a = im.getchannel('A'); has = np.asarray(a).min() < 250; L.append([webp(bleed(im) if has else im.convert('RGB'), 82), webp(a.convert('RGB'), 60) if has else None])
+    for i, im in enumerate(ims):
+        a = im.getchannel('A'); has = np.asarray(a).min() < 250; L.append([webp(bleed(im) if has else im.convert('RGB'), 82, f't{size}-{i}'), webp(a.convert('RGB'), 60, f't{size}-{i}a') if has else None])
     head['tex'][str(size)] = L
 G = 'art/textures/terrain/types/'
 for n, f, g in (('grass', 'temp_grass_clovers_2.png', dict(bright=1.0, contrast=1.05, sat=1.12, tint=(.86, 1.0, .72))), ('grass2', 'temp_grass_long.png', dict(bright=.85, contrast=1.0, sat=1.1, tint=(.8, .95, .7))), ('dirt', 'temperate/mud_01.png', dict(bright=.86, contrast=1.12, sat=1.0, tint=(1.0, .93, .84))), ('rock', 'temp_cliff_c.png', dict(bright=.88, contrast=1.05, sat=.7, tint=(1.0, .95, .88))), ('pave', 'temperate/paving_001.png', dict(bright=.98, contrast=1.15, sat=.75, tint=(1.0, .96, .9))), ('forest', 'temperate/forestfloor_003.png', dict(bright=1.05, sat=.9))):
-    head['ground'][n] = webp(grade(ad_image(f, G), **g).convert('RGB').resize((512, 512), Image.LANCZOS), 80)
+    head['ground'][n] = webp(grade(ad_image(f, G), **g).convert('RGB').resize((512, 512), Image.LANCZOS), 80, 'ground-' + n)
 def icon(name, path):
-    head['icons'][name] = webp(Image.open(path).convert('RGB').resize((64, 64), Image.LANCZOS), 82)
+    head['icons'][name] = webp(Image.open(path).convert('RGB').resize((64, 64), Image.LANCZOS), 82, 'icon-' + name)
 ICONS = dict(
     wrenchHand='tech/units/worker/images/worker', stoker='tech/units/guard/images/guard', clanktread='tech/units/catapult/images/catapult', ironclad='tech/units/horseman/images/horseman', ironwright='romans/units/general/images/guard',
     snarehand='norsemen/units/thrall/images/thrull', ridgeLasher='norsemen/units/battleaxe/images/battleaxe', warYak='magic/units/behemoth/images/behemoth', direwolf='magic/units/dragon_rider/images/drake_rider', beastcaller='norsemen/units/thor/images/thor',
@@ -398,9 +401,9 @@ for name, m in MODELS.items():
     clips = {}
     for c, g in m['clips'].items():
         lo, hi = g.bounds(); ext = np.maximum(hi - lo, 1e-4); q = np.round((g.pos - lo) / ext * 65535).astype('<u2'); assert len(g.uv) < 65536; total += g.pos.shape[0] * g.pos.shape[1]
-        clips[c] = dict(f=int(g.pos.shape[0]), v=len(g.uv), i=int(g.idx.size), idx=put(g.idx.astype('<u2').tobytes())[0], uv=put(np.clip(np.round(g.uv * 2048), -32767, 32767).astype('<i2').tobytes())[0], at=put(np.stack([g.layer, g.mode], -1).tobytes())[0], pos=put(q.tobytes())[0], nor=put(octa(g.nor).tobytes())[0], lo=[round(float(x), 4) for x in lo], ext=[round(float(x), 4) for x in ext])
+        clips[c] = dict(f=int(g.pos.shape[0]), v=len(g.uv), i=int(g.idx.size), idx=put(g.idx.astype('<u2').tobytes()), uv=put(np.clip(np.round(g.uv * 2048), -32767, 32767).astype('<i2').tobytes()), at=put(np.stack([g.layer, g.mode], -1).tobytes()), pos=put(q.tobytes()), nor=put(octa(g.nor).tobytes()), lo=[round(float(x), 4) for x in lo], ext=[round(float(x), 4) for x in ext])
     d = dict(size=m['size'], clips=clips); [d.__setitem__(k, v) for k, v in m.items() if k not in ('size', 'clips')]; head['models'][name] = d
-j = json.dumps(head, separators=(',', ':')).encode(); j += b' ' * (-len(j) % 4)
-raw = struct.pack('<I', len(j)) + j + bytes(blob); os.makedirs(os.path.dirname(OUT), exist_ok=True); z = gzip.compress(raw, 9, mtime=0); open(OUT, 'wb').write(z)
-print(f"{len(MODELS)} models, {total} vertex-frames, layers {[len(v) for v in TEX.sets.values()]}, raw {len(raw)/1e6:.1f} MB, pack {len(z)/1e6:.2f} MB")
+with open(os.path.join(OUT, 'models.bin'), 'wb') as f: f.write(blob)
+with open(os.path.join(OUT, 'world.json'), 'w') as f: json.dump(head, f, separators=(',', ':'))
+print(f"{len(MODELS)} models, {total} vertex-frames, layers {[len(v) for v in TEX.sets.values()]}, models {len(blob)/1e6:.1f} MB")
 for n in head['models']: c = head['models'][n]['clips']; k = c['idle']; print(f"  {n:28s} tris {k['i']//3:5d} size {k['ext']}", end='\n')

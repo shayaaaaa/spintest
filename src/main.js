@@ -96,7 +96,10 @@ const newMatch = (raceId) => play(new Game({ participants: [{ ownerId: 0, raceId
 
 function resumeMatch() {
   const saved = GameState.loadFromLocalStorage();
-  if (!saved) return newMatch(menus.raceId);
+  if (saved) restore(saved); else newMatch(menus.raceId);
+}
+
+function restore(saved) {
   const next = new Game({ levelId: saved.levelId, participants: [] });
   next.applySnapshot(saved);
   play(next);
@@ -163,5 +166,11 @@ async function start() {
   showDemo();
   el('loadingScreen').classList.add('hidden');
   menus.mainMenu(true);
+
+  // When the page is updated while someone is playing, it reloads itself:
+  // carry the match across so nobody loses it.
+  const hot = window.claude?.hot;
+  hot?.snapshot?.(() => (ui && !game.gameOver ? { match: GameState.serialize(game) } : {}));
+  hot?.ready?.((data) => { if (data?.match) restore(data.match); });
 }
 start();

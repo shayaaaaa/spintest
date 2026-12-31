@@ -1,6 +1,6 @@
 # Art credits
 
-`world.pack` is built by `tools/build_assets.py` from two free-content games.
+Everything in `world/` is built by `tools/build_assets.py` from two free-content games.
 Nothing in it comes from Blizzard Entertainment or any other commercial game.
 
 | Source | What is used | Authors | Licence |
@@ -12,7 +12,7 @@ Nothing in it comes from Blizzard Entertainment or any other commercial game.
 combined with new parts; team-colour areas repainted; textures resized and
 colour-graded; animation frames resampled.
 
-`world.pack` is a derivative work and is itself offered under CC BY-SA 3.0. If
+The contents of `world/` are a derivative work and are themselves offered under CC BY-SA 3.0. If
 you pass it on, keep this file with it.
 
 Fonts: Cinzel and Marcellus (SIL Open Font License 1.1; see `vendor/`).
