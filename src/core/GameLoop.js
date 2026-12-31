@@ -19,16 +19,19 @@ export class GameLoop {
     if (this.running) return;
     this.running = true;
     this.lastTime = performance.now();
-    cancelAnimationFrame(this.pending); // left over from a stop a moment ago
     this.pending = requestAnimationFrame(this._raf);
   }
 
   stop() {
     this.running = false;
+    cancelAnimationFrame(this.pending);
   }
 
   _raf(now) {
     if (!this.running) return;
+    // Asked for first, so that if something goes wrong below the match stumbles
+    // for a frame instead of standing still for good.
+    this.pending = requestAnimationFrame(this._raf);
     // The frame's own timestamp can be a shade older than the moment of starting.
     let frameMs = Math.max(0, now - this.lastTime);
     this.lastTime = now;
@@ -36,14 +39,12 @@ export class GameLoop {
 
     this.accumulator += frameMs;
     while (this.accumulator >= SIM_STEP_MS) {
-      this.onTick(SIM_STEP_MS / 1000);
       this.accumulator -= SIM_STEP_MS;
+      this.onTick(SIM_STEP_MS / 1000);
     }
 
     const alpha = this.accumulator / SIM_STEP_MS;
     this.onRender(alpha);
-
-    if (this.running) this.pending = requestAnimationFrame(this._raf);
   }
 }
 

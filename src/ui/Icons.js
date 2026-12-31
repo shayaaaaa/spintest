@@ -25,7 +25,9 @@ export class Icons {
     const [name, hue = 0] = PICTURES[`${id}_${race}`] || PICTURES[id] || [id];
     const url = !SELF_PORTRAIT.has(id) && this.pack.icons[name];
     if (url) return { url, hue };
-    return { url: this.shot(race ? `${race}:${id}` : id), hue: 0 };
+    // Buildings look different for every side; people are only ever on one.
+    const own = `${race}:${id}`;
+    return { url: this.shot(this.renderer.library.has(own) ? own : id), hue: 0 };
   }
 
   of(game, e) {
