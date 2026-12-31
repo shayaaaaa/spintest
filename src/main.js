@@ -66,7 +66,11 @@ function play(next) {
   renderer.quiet = false;
   window.__game = game; window.__view = view; window.__renderer = renderer; // for the browser tests
   Object.assign(view, {
-    onConfirmPlacement: () => { if (!confirmPlacement(game, view).ok) ui.message('You can’t build there.'); ui.refresh(); },
+    onConfirmPlacement: () => {
+      const { ok, problem } = confirmPlacement(game, view);
+      if (!ok) ui.message(problem === 'mine' ? 'Too close to the gold mine.' : 'You can’t build there.');
+      ui.refresh();
+    },
     onCancelPlacement: () => { cancelPlacement(view); ui.refresh(); },
     onBuildGhostMoved: () => refreshValidity(game, view.buildGhost),
   });

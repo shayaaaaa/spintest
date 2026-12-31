@@ -1,5 +1,6 @@
 import { placeBuilding, nearestWorker } from '../systems/BuildSystem.js';
 import { canAfford } from '../systems/ProductionSystem.js';
+import { siteProblem } from '../world/footprint.js';
 
 // Placing a building by touch: choosing one puts a see-through copy on the
 // ground, which can be dragged about; tapping it (or the button) commits, and
@@ -25,11 +26,7 @@ export function startPlacement(ctx, view, ownerId, buildingTypeId) {
 // Search outward in rings for the nearest fully-walkable footprint instead.
 function findNearestOpenSpot(ctx, ownerId, footprint, cx, cy) {
   const isOpen = (topLeftX, topLeftY) => {
-    for (let y = topLeftY; y < topLeftY + footprint.h; y++) {
-      for (let x = topLeftX; x < topLeftX + footprint.w; x++) {
-        if (!ctx.map.grid.isWalkable(x, y)) return false;
-      }
-    }
+    if (siteProblem(ctx, topLeftX, topLeftY, footprint)) return false;
     // Not across the path between the mine and the hall.
     const mx = topLeftX + footprint.w / 2, my = topLeftY + footprint.h / 2;
     for (const n of ctx.store.resourceNodes) if (n.resourceType !== 'lumber' && Math.hypot(n.x - mx, n.y - my) < 3.6) return false;
@@ -64,12 +61,8 @@ export function refreshValidity(ctx, ghost) {
   ghost.x = topLeftX + w / 2;
   ghost.y = topLeftY + h / 2;
 
-  let ok = true;
-  for (let y = topLeftY; y < topLeftY + h && ok; y++) {
-    for (let x = topLeftX; x < topLeftX + w; x++) {
-      if (!ctx.map.grid.isWalkable(x, y)) { ok = false; break; }
-    }
-  }
+  ghost.problem = siteProblem(ctx, topLeftX, topLeftY, ghost.footprint);
+  let ok = !ghost.problem;
   const player = ctx.players[ghost.ownerId];
   if (!canAfford(player, ghost.def.cost)) ok = false;
   if (ghost.def.requiresTech && !player.researchedTech.has(ghost.def.requiresTech)) ok = false;
@@ -79,7 +72,7 @@ export function refreshValidity(ctx, ghost) {
 
 export function confirmPlacement(ctx, view) {
   const ghost = view.buildGhost;
-  if (!ghost || !refreshValidity(ctx, ghost)) return { ok: false };
+  if (!ghost || !refreshValidity(ctx, ghost)) return { ok: false, problem: ghost?.problem };
   const left = Math.round(ghost.x - ghost.footprint.w / 2), top = Math.round(ghost.y - ghost.footprint.h / 2);
   const chosen = view.selection.entities(ctx.store).filter((u) => u.canBuild && u.ownerId === ghost.ownerId);
   const worker = nearestWorker(ctx, ghost.ownerId, ghost, chosen) || nearestWorker(ctx, ghost.ownerId, ghost);

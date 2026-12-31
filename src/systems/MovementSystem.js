@@ -120,6 +120,11 @@ const SUBCELL_RADIUS = 0.34;
 // (gather queues only ever hold workers, the narrowest body in the roster).
 const QUEUE_FOLLOW_GAP = 0.7;
 
+// How near counts as there when somebody is already standing on the spot: wide
+// enough for a whole army sent to one place a man at a time. Without it everyone
+// but the first would shoulder at the crowd for good, too busy to fight.
+export const CLOSE_ENOUGH = 2.2;
+
 // Issues a move order: sets state, requests a path via the shared queue.
 // `onArrive` (optional) fires once the unit reaches the destination —
 // used by attack-move / gather / rally-point flows to chain a next action.
@@ -208,6 +213,15 @@ function isPreciseFinalTarget(path, tx, ty) {
   return !!last && last.tx === Math.floor(tx) && last.ty === Math.floor(ty);
 }
 
+// To the place asked for or, when that is inside something solid, to the open
+// ground nearest it.
+function distanceLeft(unit) {
+  const { x, y, moveTarget, path } = unit, end = path[path.length - 1];
+  const there = Math.hypot(moveTarget.x - x, moveTarget.y - y);
+  if (unit.finalTargetPrecise || unit.givingWay) return there;
+  return Math.min(there, Math.hypot(end.tx + 0.5 - x, end.ty + 0.5 - y));
+}
+
 export function stopUnit(unit) {
   unit.state = 'idle';
   unit.path = null;
@@ -260,7 +274,7 @@ export function updateMovement(ctx, dt) {
     } else if (ctx.time - unit.stuckSince > STUCK_REPATH_SECONDS) {
       unit.stuckBest = undefined;
       unit.stuckSince = ctx.time;
-      if (Math.hypot(unit.moveTarget.x - unit.x, unit.moveTarget.y - unit.y) <= unit.settleWithin) {
+      if (distanceLeft(unit) <= unit.settleWithin) {
         arrive(ctx, unit);
         continue;
       }

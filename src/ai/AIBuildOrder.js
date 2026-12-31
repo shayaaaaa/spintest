@@ -2,6 +2,7 @@ import { openTreeSide } from '../entities/ResourceNode.js';
 import { enqueueTrain, enqueueResearch, canAfford, currentSupply } from '../systems/ProductionSystem.js';
 import { placeBuilding, orderWork, nearestWorker, hasWorker, needsWork } from '../systems/BuildSystem.js';
 import { issueGatherOrder } from '../systems/GatheringSystem.js';
+import { siteProblem } from '../world/footprint.js';
 
 // Generic, data-driven build-order logic: derives what to do next purely
 // from each race's data table shape (townHallId/workerTypeId/buildings/
@@ -166,11 +167,7 @@ function buildAt(ctx, ownerId, def, spot) {
   const footprint = def.footprint || { w: 2, h: 2 };
   const topLeftX = Math.round(spot.x - footprint.w / 2);
   const topLeftY = Math.round(spot.y - footprint.h / 2);
-  for (let y = topLeftY; y < topLeftY + footprint.h; y++) {
-    for (let x = topLeftX; x < topLeftX + footprint.w; x++) {
-      if (!ctx.map.grid.isWalkable(x, y)) return false;
-    }
-  }
+  if (siteProblem(ctx, topLeftX, topLeftY, footprint)) return false;
   placeBuilding(ctx, ownerId, def, topLeftX, topLeftY, nearestWorker(ctx, ownerId, spot));
   return true;
 }

@@ -1,4 +1,4 @@
-import { moveUnitTo } from '../systems/MovementSystem.js';
+import { CLOSE_ENOUGH, moveUnitTo } from '../systems/MovementSystem.js';
 import { attackMoveTo, clearCombatOrders } from '../systems/CombatSystem.js';
 import { currentSupply } from '../systems/ProductionSystem.js';
 
@@ -47,14 +47,14 @@ export function runArmyTactics(ctx, ownerId, aiState, difficulty) {
     if (danger && u.state === 'attacking' && u.hp / u.maxHp < RETREAT_HP_RATIO && townHall) {
       clearCombatOrders(u);
       u.inWave = false;
-      moveUnitTo(ctx, u, townHall.x, townHall.y + 2);
+      moveUnitTo(ctx, u, townHall.x, townHall.y + 2, null, CLOSE_ENOUGH);
     }
   }
   const hero = [...ctx.store.unitsOf(ownerId)].find((u) => u.isHero && u.hp > 0);
   if (danger && hero && hero.hp / hero.maxHp < RETREAT_HP_RATIO && townHall && hero.state !== 'moving') {
     clearCombatOrders(hero);
     hero.inWave = false;
-    moveUnitTo(ctx, hero, townHall.x, townHall.y + 2);
+    moveUnitTo(ctx, hero, townHall.x, townHall.y + 2, null, CLOSE_ENOUGH);
   }
 
   if (aiState.attacking) {

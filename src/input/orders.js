@@ -1,4 +1,4 @@
-import { moveUnitTo, stopUnit } from '../systems/MovementSystem.js';
+import { CLOSE_ENOUGH, moveUnitTo, stopUnit } from '../systems/MovementSystem.js';
 import { issueGatherOrder, leaveGatherNode } from '../systems/GatheringSystem.js';
 import { orderWork } from '../systems/BuildSystem.js';
 import { attackMoveTo, clearCombatOrders, setStance } from '../systems/CombatSystem.js';
@@ -26,23 +26,26 @@ function release(ctx, unit) {
   if (unit.stance === 'holdPosition') setStance(unit, 'aggressive');
 }
 
+// Off to (x, y), or as near as the crowd there allows.
+const walk = (ctx, unit, x, y) => moveUnitTo(ctx, unit, x, y, null, CLOSE_ENOUGH);
+
 export function orderMove(ctx, units, x, y) {
   const spread = formationOffsets(units.length);
-  units.forEach((u, i) => { release(ctx, u); moveUnitTo(ctx, u, x + spread[i].dx, y + spread[i].dy); });
+  units.forEach((u, i) => { release(ctx, u); walk(ctx, u, x + spread[i].dx, y + spread[i].dy); });
 }
 
 export function orderAttackMove(ctx, units, x, y) {
   const spread = formationOffsets(units.length);
   units.forEach((u, i) => {
     release(ctx, u);
-    (u.dmgMax > 0 ? attackMoveTo : moveUnitTo)(ctx, u, x + spread[i].dx, y + spread[i].dy);
+    (u.dmgMax > 0 ? attackMoveTo : walk)(ctx, u, x + spread[i].dx, y + spread[i].dy);
   });
 }
 
 export function orderAttack(ctx, units, target) {
   for (const u of units) {
     release(ctx, u);
-    if (u.dmgMax <= 0) { moveUnitTo(ctx, u, target.x, target.y); continue; }
+    if (u.dmgMax <= 0) { walk(ctx, u, target.x, target.y); continue; }
     stopUnit(u);
     u.targetId = target.id;
     u.targetOrdered = true;
@@ -54,7 +57,7 @@ export function orderGather(ctx, units, node) {
   for (const u of units) {
     release(ctx, u);
     if (u.canGather) issueGatherOrder(ctx, u, node);
-    else moveUnitTo(ctx, u, node.x, node.y);
+    else walk(ctx, u, node.x, node.y);
   }
 }
 
@@ -63,7 +66,7 @@ export function orderRepair(ctx, units, building) {
   for (const u of units) {
     if (u.canBuild) { orderWork(ctx, u, building); continue; }
     release(ctx, u);
-    moveUnitTo(ctx, u, building.x, building.y);
+    walk(ctx, u, building.x, building.y);
   }
 }
 

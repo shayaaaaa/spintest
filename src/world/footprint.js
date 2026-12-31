@@ -11,8 +11,27 @@ export function blockedRect(building) {
 
 // From a point to the nearest edge of the building.
 export function distanceToBuilding(x, y, building) {
-  const r = blockedRect(building);
+  return distanceToRect(x, y, blockedRect(building));
+}
+
+function distanceToRect(x, y, r) {
   return Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom));
+}
+
+// Ground kept clear around a gold mine. A wall right up against one pens in
+// whoever is digging there.
+const MINE_ROOM = 2;
+
+// Why nothing can go up on these tiles: 'blocked', 'mine', or null if it can.
+export function siteProblem(ctx, left, top, { w, h }) {
+  for (let y = top; y < top + h; y++) for (let x = left; x < left + w; x++) if (!ctx.map.grid.isWalkable(x, y)) return 'blocked';
+  const rect = { left, top, right: left + w, bottom: top + h };
+  for (const n of ctx.store.resourceNodes) {
+    if (n.resourceType !== 'lumber' && n.amount > 0 && distanceToRect(n.x, n.y, rect) < MINE_ROOM) return 'mine';
+  }
+  // Everyone else steps off a new site; a ballista can't.
+  for (const u of ctx.store.all) if (u.kind === 'unit' && u.speed <= 0 && u.hp > 0 && distanceToRect(u.x, u.y, rect) < u.bodyRadius) return 'blocked';
+  return null;
 }
 
 // A place beside the building for `unit` to walk to: the closest free tile on

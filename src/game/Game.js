@@ -12,7 +12,7 @@ import { Player } from './Player.js';
 import { checkVictory } from './VictoryConditions.js';
 import { AIController } from '../ai/AIController.js';
 
-import { updateMovement, moveUnitTo } from '../systems/MovementSystem.js';
+import { CLOSE_ENOUGH, updateMovement, moveUnitTo } from '../systems/MovementSystem.js';
 import { updateGathering, issueGatherOrder } from '../systems/GatheringSystem.js';
 import { updateResourceNodes } from '../systems/ResourceNodeSystem.js';
 import { updateProduction } from '../systems/ProductionSystem.js';
@@ -190,7 +190,7 @@ export class Game {
       if (node) issueGatherOrder(this, unit, node);
       if (site) orderWork(this, unit, site);
       if (march) attackMoveTo(this, unit, march.x, march.y);
-      if (go) moveUnitTo(this, unit, go.x, go.y);
+      if (go) moveUnitTo(this, unit, go.x, go.y, null, CLOSE_ENOUGH);
     }
     // Older saves don't say who was building what, so the nearest hand takes over.
     for (const b of this.store.all) {

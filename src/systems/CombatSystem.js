@@ -1,4 +1,4 @@
-import { moveUnitTo, redirectUnit, stopUnit } from './MovementSystem.js';
+import { CLOSE_ENOUGH, moveUnitTo, redirectUnit, stopUnit } from './MovementSystem.js';
 import { distanceToBuilding, spotBeside } from '../world/footprint.js';
 
 // Small, original damage-type vs armor-class multiplier table (a genre
@@ -59,7 +59,7 @@ export function attackMoveTo(ctx, unit, x, y) {
   unit.targetOrdered = false;
   unit.post = null;
   unit.attackMove = unit.speed > 0 ? { x, y } : null;
-  moveUnitTo(ctx, unit, x, y, endMarch);
+  moveUnitTo(ctx, unit, x, y, endMarch, CLOSE_ENOUGH);
 }
 
 function endMarch(ctx, unit) {
@@ -124,7 +124,7 @@ function standDown(ctx, unit) {
   const { post } = unit;
   if (unit.attackMove) {
     unit.post = null;
-    moveUnitTo(ctx, unit, unit.attackMove.x, unit.attackMove.y, endMarch);
+    moveUnitTo(ctx, unit, unit.attackMove.x, unit.attackMove.y, endMarch, CLOSE_ENOUGH);
   } else if (post) {
     if (Math.hypot(post.x - unit.x, post.y - unit.y) < NEAR_POST) { unit.post = null; return; }
     moveUnitTo(ctx, unit, post.x, post.y, (c, u) => { u.post = null; u.state = 'idle'; }, NEAR_POST);
