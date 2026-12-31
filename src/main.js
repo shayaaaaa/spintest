@@ -25,6 +25,8 @@ function resize() {
   renderer.resize(w, h, dpr);
   if (ui) ui.resize(w, h, dpr);
   else if (view) { view.camera.setView(0, 0, w, h); view.camera.clamp(); }
+  // Resizing wipes the picture, and while paused nothing else would redraw it.
+  if (view && loop && !loop.running) renderer.render(view, 1);
 }
 
 function makeView() {

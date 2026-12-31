@@ -65,6 +65,7 @@ const EFFECTS = {
       if (other.hp === undefined || other.hp <= 0 || other.ownerId === hero.ownerId) continue;
       if (Math.hypot(other.x - x, other.y - y) > radius) continue;
       other.hp = Math.max(0, other.hp - dmg);
+      ctx.eventBus.emit('spellHit', { target: other });
       if (other.hp > 0) continue;
       ctx.eventBus.emit('unitDied', { unit: other, killer: hero });
       grantHeroXp(ctx, hero, other);

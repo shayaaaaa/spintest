@@ -134,10 +134,11 @@ export class InputMapper {
   command(p) {
     if (this.view.targeting) { this.view.targeting = null; return this.onChange(); }
     if (this.view.buildGhost) return this.view.onCancelPlacement();
-    const mine = this.mine(), units = mine.filter((e) => e.kind === 'unit'), at = this.ground(p), build = units.some((u) => u.canBuild);
+    const mine = this.mine(), units = mine.filter((e) => e.kind === 'unit'), at = this.ground(p), build = units.some((u) => u.canBuild), fight = units.some((u) => u.dmgMax > 0);
     // Friends standing about there are looked past: the mine behind them, or
-    // the ground under them, is what was meant.
-    const hit = this.pick(p.x, p.y, (e) => e.kind === 'resourceNode' || (units.length > 0 && (this.isFoe(e) || (build && e.ownerId === this.game.localPlayerId && needsWork(e)))));
+    // the ground under them, is what was meant. So are enemies, for people
+    // with nothing to fight them with.
+    const hit = this.pick(p.x, p.y, (e) => e.kind === 'resourceNode' || (units.length > 0 && ((fight && this.isFoe(e)) || (build && e.ownerId === this.game.localPlayerId && needsWork(e)))));
     if (units.length) {
       if (hit?.kind === 'resourceNode') { orderGather(this.game, units, hit); return this.onOrder(hit, false); }
       if (this.isFoe(hit)) { orderAttack(this.game, units, hit); return this.onOrder(hit, true); }

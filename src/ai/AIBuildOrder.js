@@ -7,7 +7,6 @@ import { issueGatherOrder } from '../systems/GatheringSystem.js';
 // from each race's data table shape (townHallId/workerTypeId/buildings/
 // units/techtree), so the same code drives all three races without
 // per-race literal step lists to keep in sync by hand.
-const WORKER_TARGET = 7;
 const ESCORT = 3; // soldiers to have before saving up for the altar and the hero
 const LUMBER_WORKERS = 2; // the rest mine; lumber costs are small next to gold
 // Extra tiles of walking a worker will accept to avoid each one already at a node.
@@ -31,19 +30,20 @@ function productionBuildingDefs(race) {
   return Object.values(race.buildings).filter((b) => !b.isTownHall && b.trains?.length);
 }
 
-export function runEconomyAndBuildOrder(ctx, ownerId, aiState) {
+export function runEconomyAndBuildOrder(ctx, ownerId, aiState, difficulty) {
   const player = ctx.players[ownerId];
   const race = ctx.racesById[player.raceId];
   const townHall = ownTownHall(ctx, ownerId, race);
   // Without its hall it can't grow, but what is left goes on fighting.
   if (townHall) {
     const workerCount = [...ctx.store.unitsOf(ownerId)].filter((u) => u.canGather).length;
-    if (workerCount < WORKER_TARGET && townHall.queue.length === 0) enqueueTrain(ctx, townHall, race.workerTypeId);
+    if (workerCount < difficulty.workers && townHall.queue.length === 0) enqueueTrain(ctx, townHall, race.workerTypeId);
     assignIdleWorkers(ctx, ownerId, townHall);
   }
   keepBuilding(ctx, ownerId);
 
-  const prodDefs = townHall ? productionBuildingDefs(race) : [];
+  const heroTime = ctx.time >= difficulty.heroAfter;
+  const prodDefs = townHall ? productionBuildingDefs(race).filter((d) => heroTime || !d.trains.some((id) => race.heroes?.[id])) : [];
   for (const def of prodDefs) {
     const gateOk = !def.requiresTech || player.researchedTech.has(def.requiresTech);
     if (!gateOk) continue;
@@ -74,11 +74,13 @@ export function runEconomyAndBuildOrder(ctx, ownerId, aiState) {
   const awaitingHero = heroDef && !ownUnits.some((u) => u.typeId === heroDef.id)
     && ![...ctx.store.buildingsOf(ownerId)].some((b) => b.queue.some((q) => q.id === heroDef.id));
   const altarUp = heroDef && [...ctx.store.buildingsOf(ownerId)].some((b) => b.trains.includes(heroDef.id) && !b.underConstruction);
-  const saving = awaitingHero && townHall && (altarUp || ownUnits.filter((u) => u.dmgMax > 0 && u.speed > 0).length >= ESCORT);
+  const soldiers = ownUnits.filter((u) => u.dmgMax > 0 && u.speed > 0 && !u.isHero && u.hp > 0).length;
+  const saving = awaitingHero && townHall && heroTime && (altarUp || soldiers >= ESCORT);
+  const enough = soldiers >= difficulty.soldiers + Math.floor(ctx.time / difficulty.soldierEvery);
   // Room is held back for the hero, or the army fills the cap and it never fits.
   const reserved = awaitingHero ? heroDef.supplyCost : 0;
   for (const building of ctx.store.buildingsOf(ownerId)) {
-    if (saving || building.underConstruction || building.queue.length > 0 || building.typeId === race.townHallId) continue;
+    if (saving || enough || building.underConstruction || building.queue.length > 0 || building.typeId === race.townHallId) continue;
     const { used, cap } = currentSupply(ctx, ownerId);
     const options = building.trains
       .map((id) => race.units[id])

@@ -66,7 +66,7 @@ export function runArmyTactics(ctx, ownerId, aiState, difficulty) {
     // With nobody to guard against, or no room to train more, those at home
     // come along too.
     const { used, cap } = currentSupply(ctx, ownerId);
-    if (!danger || used >= cap - 1) for (const u of [...army, hero]) if (u && !u.inWave && u.state === 'idle' && (!danger || u.hp > u.maxHp * 0.6)) { u.inWave = true; wave.push(u); }
+    if (!danger || (used >= cap - 1 && aiState.waves > 2)) for (const u of [...army, hero]) if (u && !u.inWave && u.state === 'idle' && (!danger || u.hp > u.maxHp * 0.6)) { u.inWave = true; wave.push(u); }
     wave.forEach((u, i) => { if (u.state === 'idle') marchOn(ctx, u, objective, i); });
     return;
   }
@@ -83,11 +83,16 @@ export function runArmyTactics(ctx, ownerId, aiState, difficulty) {
   const target = attackObjective(ctx, ownerId);
   if (!target) return;
 
-  [...army, hero].filter(Boolean).forEach((u, i) => {
+  // Attacks start small and grow, so the first is a warning and not the end;
+  // the rest stay to guard. Nobody holds back from an open door.
+  const size = danger ? difficulty.firstWave + 2 * aiState.waves : Infinity;
+  const wave = [hero, ...army].filter((u) => u && u.state !== 'attacking').slice(0, size);
+  wave.forEach((u, i) => {
     u.inWave = true;
     marchOn(ctx, u, target, i);
   });
   aiState.attacking = true;
   aiState.lastAttackTime = ctx.time;
-  aiState.lastAttackSize = army.length;
+  aiState.lastAttackSize = wave.length;
+  if (danger) aiState.waves++;
 }

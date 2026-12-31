@@ -12,13 +12,18 @@ const ARMOR_FACTOR = {
 
 const AGGRO_RADIUS = { aggressive: null, defensive: 4, passive: 0, holdPosition: null };
 // How far past its own sight a unit follows something it picked a fight with
-// by itself. A target the player pointed at is followed for as long as it lives.
+// by itself, measured from its post: where it stood, or left its march, when the
+// fight began. Afterwards it goes back there. Without that, a wounded enemy
+// running for home would draw a whole garrison across the map behind it. A
+// target the player pointed at is followed for as long as it lives.
 const LEASH_FACTOR = 1.6;
 // A chase is re-aimed once its quarry has moved this far, and never more often
 // than the interval — path requests share a small per-tick budget.
 const CHASE_DRIFT = 0.75;
 const CHASE_INTERVAL = 0.4;
 const RESCAN_INTERVAL = 1;
+const NEAR_POST = 2;
+const GIVE_UP_SECONDS = 10;
 
 export function updateCombat(ctx, dt) {
   for (const unit of ctx.store.all) {
@@ -52,6 +57,7 @@ export function updateCombat(ctx, dt) {
 export function attackMoveTo(ctx, unit, x, y) {
   unit.targetId = null;
   unit.targetOrdered = false;
+  unit.post = null;
   unit.attackMove = unit.speed > 0 ? { x, y } : null;
   moveUnitTo(ctx, unit, x, y, endMarch);
 }
@@ -66,6 +72,7 @@ export function clearCombatOrders(unit) {
   unit.targetId = null;
   unit.targetOrdered = false;
   unit.attackMove = null;
+  unit.post = null;
 }
 
 // Distance that has to be covered to hit something. Buildings are measured to
@@ -83,7 +90,9 @@ function currentTarget(ctx, unit) {
   if (target && (target.hp <= 0 || target.ownerId === unit.ownerId)) target = null;
 
   if (target && !unit.targetOrdered) {
-    if (reachTo(unit, target) > unit.sight * LEASH_FACTOR) {
+    if (reachTo(unit, target) > unit.sight * LEASH_FACTOR || tooFar(unit, target)) {
+      unit.gaveUpOn = target.id; // or it would only pick the same chase up again from here
+      unit.gaveUpUntil = ctx.time + GIVE_UP_SECONDS;
       target = null;
     } else if (target.kind === 'building' && ctx.time >= (unit.nextScanAt ?? 0)) {
       // Pounding on a wall while its defenders arrive is no way to win a fight.
@@ -95,20 +104,31 @@ function currentTarget(ctx, unit) {
 
   if (!target) {
     unit.targetOrdered = false;
-    const underMoveOrder = unit.state === 'moving' && !unit.attackMove && !isChasing(unit);
+    const underMoveOrder = unit.state === 'moving' && !unit.attackMove && !isChasing(unit) && unit.moveTarget !== unit.wayBack;
     if (!underMoveOrder) target = acquireTarget(ctx, unit);
+    if (target) unit.post ??= { x: unit.x, y: unit.y };
   }
   unit.targetId = target ? target.id : null;
   return target;
 }
 
-// Nothing left to fight: end a chase, then either resume an interrupted march
-// or go idle.
+// Further from the post than a fight is worth following.
+const tooFar = (unit, target) => !!unit.post && reachTo(unit.post, target) > unit.sight * LEASH_FACTOR;
+
+// Nothing left to fight: end a chase, then resume an interrupted march, or go
+// back to where it was called away from.
 function standDown(ctx, unit) {
   if (isChasing(unit)) stopUnit(unit);
   if (unit.state === 'attacking') unit.state = 'idle';
-  if (unit.state === 'idle' && unit.attackMove) {
+  if (unit.state !== 'idle') return;
+  const { post } = unit;
+  if (unit.attackMove) {
+    unit.post = null;
     moveUnitTo(ctx, unit, unit.attackMove.x, unit.attackMove.y, endMarch);
+  } else if (post) {
+    if (Math.hypot(post.x - unit.x, post.y - unit.y) < NEAR_POST) { unit.post = null; return; }
+    moveUnitTo(ctx, unit, post.x, post.y, (c, u) => { u.post = null; u.state = 'idle'; }, NEAR_POST);
+    unit.wayBack = unit.moveTarget; // unlike an ordered walk, this one it breaks off to fight
   }
 }
 
@@ -151,7 +171,8 @@ function acquireTarget(ctx, unit) {
     if (!ctx.players[unit.ownerId] || !ctx.players[other.ownerId]) continue;
     if (ctx.players[unit.ownerId].isAllyOf?.(other.ownerId)) continue;
     const d = reachTo(unit, other);
-    if (d > searchRadius) continue;
+    if (d > searchRadius || tooFar(unit, other)) continue;
+    if (other.id === unit.gaveUpOn && ctx.time < unit.gaveUpUntil && d > unit.range) continue;
     const score = d + (other.kind === 'building' ? 1000 : 0);
     if (score < bestScore) { bestScore = score; best = other; }
   }

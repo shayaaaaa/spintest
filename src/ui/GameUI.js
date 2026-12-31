@@ -25,6 +25,7 @@ export class GameUI {
     this.offs = [
       game.eventBus.on('selectionChanged', () => { this.card.menu = null; this.view.targeting = null; this.refresh(); }),
       game.eventBus.on('unitDamaged', ({ target }) => this._alarm(target)),
+      game.eventBus.on('spellHit', ({ target }) => this._alarm(target)),
     ];
   }
 

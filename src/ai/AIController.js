@@ -4,8 +4,13 @@ import { runHeroSpells } from './AIHeroSpells.js';
 
 const DEFAULT_DIFFICULTY = {
   decisionInterval: 1.2,   // seconds between AI decisions (~0.8Hz)
-  aggressionInterval: 70,  // seconds between forced attacks even with a small army
+  soldiers: 3,             // the most it keeps to begin with...
+  soldierEvery: 360,       // ...and one more each time this many seconds go by
+  firstWave: 2,            // how many come the first time; two more each time after
+  aggressionInterval: 90,  // seconds between forced attacks even with a small army
   graceSeconds: 180,       // no attack before this, however ready it is
+  workers: 7,              // how many it keeps gathering
+  heroAfter: 420,          // when it starts putting gold aside for its hero
   armySizeScale: 1,        // multiplies the idle-army-size attack threshold
   incomeMultiplier: 1,     // small passive resource trickle scalar
 };
@@ -17,7 +22,7 @@ export class AIController {
     this.ownerId = ownerId;
     this.difficulty = { ...DEFAULT_DIFFICULTY, ...difficulty };
     this.timer = Math.random() * this.difficulty.decisionInterval; // stagger multiple AIs
-    this.state = { attacking: false, lastAttackTime: 0, buildRingIndex: 0 };
+    this.state = { attacking: false, lastAttackTime: 0, lastAttackSize: 0, waves: 0, buildRingIndex: 0 };
   }
 
   update(ctx, dt) {
@@ -33,7 +38,7 @@ export class AIController {
       player.resources.materials += 2 * (this.difficulty.incomeMultiplier - 1);
     }
 
-    runEconomyAndBuildOrder(ctx, this.ownerId, this.state);
+    runEconomyAndBuildOrder(ctx, this.ownerId, this.state, this.difficulty);
     runArmyTactics(ctx, this.ownerId, this.state, this.difficulty);
     runHeroSpells(ctx, this.ownerId);
   }
