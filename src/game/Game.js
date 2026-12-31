@@ -1,5 +1,5 @@
 import { EntityStore } from '../entities/EntityStore.js';
-import { createUnit } from '../entities/Unit.js';
+import { createUnit, createSummon } from '../entities/Unit.js';
 import { createBuilding } from '../entities/Building.js';
 import { createResourceNode } from '../entities/ResourceNode.js';
 import { GameMap } from '../world/Map.js';
@@ -12,12 +12,12 @@ import { Player } from './Player.js';
 import { checkVictory } from './VictoryConditions.js';
 import { AIController } from '../ai/AIController.js';
 
-import { updateMovement } from '../systems/MovementSystem.js';
-import { updateGathering } from '../systems/GatheringSystem.js';
+import { updateMovement, moveUnitTo } from '../systems/MovementSystem.js';
+import { updateGathering, issueGatherOrder } from '../systems/GatheringSystem.js';
 import { updateResourceNodes } from '../systems/ResourceNodeSystem.js';
 import { updateProduction } from '../systems/ProductionSystem.js';
-import { orderWork, nearestWorker, updateBuilders } from '../systems/BuildSystem.js';
-import { updateCombat } from '../systems/CombatSystem.js';
+import { orderWork, nearestWorker, hasWorker, updateBuilders } from '../systems/BuildSystem.js';
+import { updateCombat, attackMoveTo } from '../systems/CombatSystem.js';
 import { updateAbilities } from '../systems/AbilitySystem.js';
 import { updateVisibility } from '../systems/VisibilitySystem.js';
 import { updateLifecycle } from '../systems/LifecycleSystem.js';
@@ -129,7 +129,13 @@ export class Game {
       player.researchedTech = new Set(p.researchedTech);
       this.players[p.id] = player;
       this.fogByOwner[p.id] = new FogOfWar(this.map.width, this.map.height);
-      if (p.isAI) this.aiControllers.push(new AIController(p.id));
+      const fog = this.fogByOwner[p.id].grid;
+      if (p.explored?.length === fog.length) for (let i = 0; i < fog.length; i++) fog[i] = +p.explored[i];
+      if (p.isAI) {
+        const ai = new AIController(p.id);
+        Object.assign(ai.state, p.plan);
+        this.aiControllers.push(ai);
+      }
     }
 
     for (const b of snapshot.buildings) {
@@ -142,35 +148,55 @@ export class Game {
       building.constructionProgress = b.constructionProgress;
       building.queue = b.queue;
       building.rallyPoint = b.rally || null;
+      for (const id of b.foundBy ?? Object.keys(this.fogByOwner)) this.fogByOwner[id]?.seen.add(building.id);
       this.map.grid.setRectBlocked(
         Math.round(b.x - def.footprint.w / 2), Math.round(b.y - def.footprint.h / 2),
         def.footprint.w, def.footprint.h, true,
       );
     }
 
+    const jobs = [];
     for (const u of snapshot.units) {
+      if (u.isSummon) { createSummon(this.store, u); continue; }
       const race = racesById[this.players[u.ownerId].raceId];
       const def = u.isHero ? race.heroes[u.typeId] : race.units[u.typeId];
       const unit = createUnit(this.store, { ownerId: u.ownerId, def, x: u.x, y: u.y, isHero: u.isHero });
       Object.assign(unit, {
-        hp: u.hp, level: u.level, xp: u.xp, xpToNext: u.xpToNext, abilityPoints: u.abilityPoints,
+        hp: u.hp, maxHp: u.maxHp ?? Math.max(unit.maxHp, u.hp), inWave: u.inWave, level: u.level, xp: u.xp, xpToNext: u.xpToNext, abilityPoints: u.abilityPoints,
         cargoType: u.cargoType, cargoAmount: u.cargoAmount, stance: u.stance,
       });
       if (u.abilities) for (const a of u.abilities) {
         const entry = unit.abilities.find((e) => e.id === a.id);
-        if (entry) entry.level = a.level;
+        if (entry) { entry.level = a.level; entry.cooldownLeft = a.cooldownLeft ?? 0; }
       }
+      if (u.job) jobs.push([unit, u.job]);
     }
 
     for (const n of snapshot.resourceNodes) createResourceNode(this.store, n);
     this._pruneFelledTrees();
-    // Who was building what isn't in the save, so the nearest hand takes over.
-    for (const b of this.store.all) {
-      const worker = b.kind === 'building' && b.underConstruction && nearestWorker(this, b.ownerId, b);
-      if (worker) orderWork(this, worker, b);
-    }
+    this._resumeJobs(jobs);
 
     this.spatialGrid.rebuild(this.store.all);
+  }
+
+  // Sends everyone back to what they were doing when the game was saved.
+  _resumeJobs(jobs) {
+    const at = new Map();
+    for (const e of this.store.all) if (e.kind !== 'unit') at.set(`${e.kind === 'building'}:${e.x},${e.y}`, e);
+    const find = (building, p) => p && at.get(`${building}:${p.x},${p.y}`);
+    for (const b of this.store.all) if (b.kind === 'building' && b.rallyPoint?.onNode) b.rallyPoint.nodeId = find(false, b.rallyPoint)?.id ?? null;
+    for (const [unit, { gather, work, march, go }] of jobs) {
+      const node = find(false, gather), site = find(true, work);
+      if (node) issueGatherOrder(this, unit, node);
+      if (site) orderWork(this, unit, site);
+      if (march) attackMoveTo(this, unit, march.x, march.y);
+      if (go) moveUnitTo(this, unit, go.x, go.y);
+    }
+    // Older saves don't say who was building what, so the nearest hand takes over.
+    for (const b of this.store.all) {
+      const worker = b.kind === 'building' && b.underConstruction && !hasWorker(this, b) && nearestWorker(this, b.ownerId, b);
+      if (worker) orderWork(this, worker, b);
+    }
   }
 
   // The map is rebuilt from the level on load, so every tree comes back —

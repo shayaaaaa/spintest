@@ -1,3 +1,6 @@
+import { createSummon } from '../entities/Unit.js';
+import { grantHeroXp } from './CombatSystem.js';
+
 // Hero ability learning, casting, and resolution. Abilities are looked up
 // by id in the shared src/data/abilities.js registry — this file only
 // knows how to execute the small set of effect kinds that registry uses.
@@ -45,18 +48,7 @@ const EFFECTS = {
     const x = targetSpec?.x ?? hero.x;
     const y = targetSpec?.y ?? hero.y;
     const hp = (def.params.hpPerLevel || 100) * level;
-    const turret = ctx.store.add({
-      kind: 'unit', typeId: 'summonedTurret', name: 'Ballista', role: 'summon',
-      x, y, renderX: x, renderY: y, facing: 0,
-      ownerId: hero.ownerId, hp, maxHp: hp, armor: 2, armorClass: 'fortified',
-      dmgMin: 8, dmgMax: 14, dmgType: 'piercing', range: 5, cooldown: 1, sight: 6,
-      attackTimer: 0, targetId: null, stance: 'aggressive',
-      cargoType: null, cargoAmount: 0, cargoCapacity: 0,
-      speed: 0, canBuild: false, canGather: false, supplyCost: 0,
-      state: 'idle', path: null, pathIndex: 0, moveTarget: null, order: null,
-      level: 0, xp: 0, xpToNext: Infinity, abilityPoints: 0, abilities: [],
-      isSummon: true, expiresAt: ctx.time + (def.params.duration || 20),
-    });
+    const turret = createSummon(ctx.store, { ownerId: hero.ownerId, x, y, hp, expiresAt: ctx.time + (def.params.duration || 20) });
     ctx.eventBus.emit('unitSpawned', { unit: turret });
   },
   heal(ctx, hero, def, level, targetSpec) {
@@ -73,7 +65,9 @@ const EFFECTS = {
       if (other.hp === undefined || other.hp <= 0 || other.ownerId === hero.ownerId) continue;
       if (Math.hypot(other.x - x, other.y - y) > radius) continue;
       other.hp = Math.max(0, other.hp - dmg);
-      if (other.hp <= 0) ctx.eventBus.emit('unitDied', { unit: other, killer: hero });
+      if (other.hp > 0) continue;
+      ctx.eventBus.emit('unitDied', { unit: other, killer: hero });
+      grantHeroXp(ctx, hero, other);
     }
   },
   stun(ctx, hero, def, level, targetSpec) {

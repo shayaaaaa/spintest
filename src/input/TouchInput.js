@@ -2,14 +2,16 @@
 // high-level gestures via the callbacks object rather than raw events, so
 // InputMapper never touches DOM event details.
 const HOLD_MS = 250;
+const TOUCH_HOLD_MS = 400; // long enough that resting a finger isn't an order
 const MOVE_TOLERANCE_PX = 8;
+const TOUCH_TOLERANCE_PX = 12; // a finger held still rolls a little
 
 export class TouchInput {
   constructor(element, callbacks) {
     this.element = element;
-    this.cb = callbacks; // { onTap, onOrder, onBoxSelectStart, onBoxSelectMove, onBoxSelectEnd, onPan, onPanEnd, onPinch, onPinchEnd }
+    this.cb = callbacks; // { onTap, onHold, onPress, onPressEnd, onOrder, onBoxSelectStart, onBoxSelectMove, onBoxSelectEnd, onPan, onPanEnd, onPinch, onPinchEnd }
     this.pointers = new Map(); // pointerId -> {x,y}
-    this.mode = 'idle'; // idle | pending | boxSelect | pan | pinch
+    this.mode = 'idle'; // idle | pending | held | boxSelect | pan | pinch | orderPending
     this.down = null; // {x,y,time}
     this.lastSingle = null; // for pan delta tracking
     this.pinchStartDist = 0;
@@ -50,9 +52,10 @@ export class TouchInput {
       // intervening pointermove events (e.g. a perfectly still finger)
       // must still arm box-select once HOLD_MS elapses.
       clearTimeout(this.holdTimer);
-      this.holdTimer = setTimeout(() => this._onHoldTimeout(e.pointerId), HOLD_MS);
+      this.holdTimer = setTimeout(() => this._onHoldTimeout(e.pointerId), this.mouse ? HOLD_MS : TOUCH_HOLD_MS);
+      if (!this.mouse) this.cb.onPress?.({ ...pos, ms: TOUCH_HOLD_MS });
     } else if (this.pointers.size === 2) {
-      clearTimeout(this.holdTimer);
+      this._endPress();
       // Entering pinch/two-finger-pan: cancel any single-finger interpretation.
       if (this.mode === 'boxSelect') this.cb.onBoxSelectEnd?.(null);
       if (this.mode === 'pan') this.cb.onPanEnd?.();
@@ -90,9 +93,9 @@ export class TouchInput {
 
     if (this.mode === 'pending') {
       const moved = dist(pos, this.down);
-      if (moved > MOVE_TOLERANCE_PX) {
+      if (moved > (this.mouse ? MOVE_TOLERANCE_PX : TOUCH_TOLERANCE_PX)) {
         // Moved before the hold timer fired: a finger pans, a mouse draws a box.
-        clearTimeout(this.holdTimer);
+        this._endPress();
         if (this.mouse && this.cb.dragSelects?.() !== false) {
           this.mode = 'boxSelect';
           this.cb.onBoxSelectStart?.({ x: this.down.x, y: this.down.y, held: false });
@@ -118,12 +121,21 @@ export class TouchInput {
   _onHoldTimeout(pointerId) {
     if (this.mode !== 'pending' || !this.pointers.has(pointerId)) return;
     if (this.cb.dragSelects?.() === false) return; // placing or aiming: a held finger is still just a finger
+    this._endPress();
+    // An order goes out while the finger is still down; whatever the finger
+    // does afterwards is part of the same press.
+    if (!this.mouse && this.cb.onHold?.({ x: this.down.x, y: this.down.y })) { this.mode = 'held'; return; }
     this.mode = 'boxSelect';
     this.cb.onBoxSelectStart?.({ x: this.down.x, y: this.down.y, held: true });
   }
 
-  _onUp(e) {
+  _endPress() {
     clearTimeout(this.holdTimer);
+    this.cb.onPressEnd?.();
+  }
+
+  _onUp(e) {
+    this._endPress();
     this.pointers.delete(e.pointerId);
     this.element.releasePointerCapture?.(e.pointerId);
 
@@ -145,7 +157,7 @@ export class TouchInput {
     if (this.mode === 'orderPending') {
       if (this.button === 2) this.cb.onOrder?.({ x: this.down.x, y: this.down.y });
     } else if (this.mode === 'pending') {
-      if (e.type !== 'pointercancel') this.cb.onTap?.({ x: this.down.x, y: this.down.y });
+      if (e.type !== 'pointercancel') this.cb.onTap?.({ x: this.down.x, y: this.down.y, touch: !this.mouse, at: e.timeStamp / 1000 });
     } else if (this.mode === 'boxSelect') {
       const pos = this._localPos(e);
       this.cb.onBoxSelectEnd?.({ x: pos.x, y: pos.y });

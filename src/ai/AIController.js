@@ -1,5 +1,6 @@
 import { runEconomyAndBuildOrder } from './AIBuildOrder.js';
 import { runArmyTactics } from './AICombatTactics.js';
+import { runHeroSpells } from './AIHeroSpells.js';
 
 const DEFAULT_DIFFICULTY = {
   decisionInterval: 1.2,   // seconds between AI decisions (~0.8Hz)
@@ -26,8 +27,7 @@ export class AIController {
 
     const player = ctx.players[this.ownerId];
     if (!player) return;
-    const hasTownHall = [...ctx.store.buildingsOf(this.ownerId)].some((b) => b.isTownHall);
-    if (!hasTownHall) return; // defeated
+    if (!ctx.store.buildingsOf(this.ownerId).size) return; // defeated
 
     if (this.difficulty.incomeMultiplier > 1) {
       player.resources.materials += 2 * (this.difficulty.incomeMultiplier - 1);
@@ -35,5 +35,6 @@ export class AIController {
 
     runEconomyAndBuildOrder(ctx, this.ownerId, this.state);
     runArmyTactics(ctx, this.ownerId, this.state, this.difficulty);
+    runHeroSpells(ctx, this.ownerId);
   }
 }

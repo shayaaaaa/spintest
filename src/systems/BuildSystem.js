@@ -1,6 +1,6 @@
 import { createBuilding } from '../entities/Building.js';
 import { moveUnitTo, redirectUnit } from './MovementSystem.js';
-import { issueGatherOrder, leaveGatherNode } from './GatheringSystem.js';
+import { issueGatherOrder, leaveGatherNode, assignedNode } from './GatheringSystem.js';
 import { clearCombatOrders } from './CombatSystem.js';
 import { blockedRect, distanceToBuilding, spotBeside } from '../world/footprint.js';
 
@@ -27,7 +27,7 @@ export function placeBuilding(ctx, ownerId, def, left, top, worker = null) {
 export const needsWork = (b) => b?.kind === 'building' && b.hp > 0 && (b.underConstruction || b.hp < b.maxHp);
 
 export function orderWork(ctx, unit, building) {
-  const back = unit.state === 'building' ? unit.resumeNodeId : unit.gatherNodeId;
+  const back = unit.resumeNodeId && isOnJob(unit) ? unit.resumeNodeId : assignedNode(ctx, unit)?.id ?? null;
   leaveGatherNode(ctx, unit);
   clearCombatOrders(unit);
   const taken = (other) => (other.workingOn !== building.id ? null : other.state === 'building' ? other : other.state === 'moving' && other.moveTarget === other.workTrip ? other.moveTarget : null);
@@ -51,10 +51,13 @@ function finish(ctx, unit) {
   if (node?.amount > 0) issueGatherOrder(ctx, unit, node);
 }
 
+// Hammering, or walking to the site.
+export const isOnJob = (u) => u.state === 'building' || (u.state === 'moving' && !!u.workTrip && u.moveTarget === u.workTrip);
+
 // Is anyone building it, or on the way to?
 export function hasWorker(ctx, building) {
   for (const u of ctx.store.unitsOf(building.ownerId)) {
-    if (u.workingOn === building.id && u.hp > 0 && (u.state === 'building' || (u.state === 'moving' && u.moveTarget === u.workTrip))) return true;
+    if (u.workingOn === building.id && u.hp > 0 && isOnJob(u)) return true;
   }
   return false;
 }

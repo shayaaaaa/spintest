@@ -23,6 +23,7 @@ export class FogOfWar {
     this.width = width;
     this.height = height;
     this.grid = new Uint8Array(width * height).fill(Visibility.HIDDEN);
+    this.seen = new Set(); // ids of the enemy buildings found so far
     this.dirty = true;
   }
 
@@ -57,4 +58,11 @@ export class FogOfWar {
 export function tileVisibility(fog, wx, wy) {
   if (!fog) return Visibility.VISIBLE;
   return fog.at(Math.floor(wx), Math.floor(wy));
+}
+
+// How well something of the enemy's can be seen. A building once found stays on
+// the map, but one put up since on ground scouted earlier isn't known about.
+export function visibilityOf(fog, e) {
+  const v = tileVisibility(fog, e.x, e.y);
+  return v === Visibility.EXPLORED && e.kind === 'building' && !fog.seen.has(e.id) ? Visibility.HIDDEN : v;
 }

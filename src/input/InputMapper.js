@@ -1,12 +1,19 @@
 import { orderMove, orderAttackMove, orderAttack, orderGather, orderRepair, setRally } from './orders.js';
 import { needsWork } from '../systems/BuildSystem.js';
 import { castAbility } from '../systems/AbilitySystem.js';
-import { Visibility, tileVisibility } from '../world/FogOfWar.js';
+import { Visibility, visibilityOf } from '../world/FogOfWar.js';
 
 const FINGER = 24; // CSS pixels: nothing is harder to hit than this
-const DOUBLE_TAP_SECONDS = 0.35;
+const DOUBLE_TAP_SECONDS = 0.4;
+const DOUBLE_TAP_PX = 40;
+const NEARBY = 8; // tiles: how far a double tap reaches for more of the same
+const HINTS = 3;  // how often to explain holding before leaving people to it
 
-// Turns gestures into orders and camera moves. All picking is done where
+// Turns gestures into orders and camera moves. With a finger, a tap selects, a
+// second quick tap adds everyone of that kind nearby, and holding sends whoever
+// is selected to work, walk or fight there; holding with nobody selected and
+// then dragging draws a selection box. With a mouse, the left button selects
+// or does the obvious thing and the right button gives orders. All picking is done where
 // things appear on the screen, since the view is in perspective and units
 // stand up off the ground they occupy.
 export class InputMapper {
@@ -18,9 +25,12 @@ export class InputMapper {
   callbacks() {
     return {
       onTap: (p) => this.tap(p),
+      onHold: (p) => this.hold(p),
+      onPress: (p) => { this.view.press = this.canOrder() ? { x: p.x, y: p.y, at: performance.now(), ms: p.ms } : null; },
+      onPressEnd: () => { this.view.press = null; },
       onOrder: (p) => this.command(p),
       onBoxSelectStart: (p) => this.boxStart(p),
-      onBoxSelectMove: (p) => { const b = this.view.dragBox; if (b) { b.curX = p.x; b.curY = p.y; } },
+      onBoxSelectMove: (p) => this.boxMove(p),
       onBoxSelectEnd: (p) => this.boxEnd(p),
       dragSelects: () => !this.view.buildGhost && !this.view.targeting,
       onPan: (d) => this.pan(d),
@@ -42,16 +52,26 @@ export class InputMapper {
 
   // ---- selecting several ----
   boxStart(p) {
-    this.explaining = false;
+    this.explaining = null;
     if (this.view.buildGhost || this.view.targeting) return;
     const hit = p.held && this.pick(p.x, p.y);
-    if (hit) { this.explaining = true; this.onExplain(hit, p); return; }
+    if (hit) { this.explaining = { x: p.x, y: p.y }; this.onExplain(hit, p); return; }
     this.view.dragBox = { startX: p.x, startY: p.y, curX: p.x, curY: p.y };
+  }
+  boxMove(p) {
+    // Held on a tree, say, and then dragged: it was the box that was wanted.
+    const from = this.explaining;
+    if (from && Math.hypot(p.x - from.x, p.y - from.y) > 24) {
+      this.explaining = null; this.onExplainEnd();
+      this.view.dragBox = { startX: from.x, startY: from.y, curX: p.x, curY: p.y };
+    }
+    const b = this.view.dragBox;
+    if (b) { b.curX = p.x; b.curY = p.y; }
   }
   boxEnd(p) {
     const box = this.view.dragBox;
     this.view.dragBox = null;
-    if (this.explaining) { this.explaining = false; this.onExplainEnd(); return; }
+    if (this.explaining) { this.explaining = null; this.onExplainEnd(); return; }
     if (!box || !p) return;
     const x0 = Math.min(box.startX, p.x), x1 = Math.max(box.startX, p.x), y0 = Math.min(box.startY, p.y), y1 = Math.max(box.startY, p.y);
     const inside = [...this.game.store.unitsOf(this.game.localPlayerId)].filter((u) => {
@@ -68,35 +88,60 @@ export class InputMapper {
     const { view, game } = this;
     if (view.targeting) return this.aim(p);
     if (view.buildGhost) return this.placementTap(p);
-    const hit = this.pick(p.x, p.y);
-    if (hit && hit.ownerId === game.localPlayerId) {
-      const builders = needsWork(hit) ? this.mine().filter((u) => u.canBuild) : [];
-      if (!builders.length) return this.select(hit);
-      orderRepair(game, builders, hit);
-      return this.onOrder(hit, false);
+    const hit = this.pick(p.x, p.y), own = hit?.ownerId === game.localPlayerId, before = this.lastTap, now = p.at;
+    this.lastTap = null;
+    if (before && now - before.at < DOUBLE_TAP_SECONDS && Math.hypot(p.x - before.x, p.y - before.y) < DOUBLE_TAP_PX) {
+      // Someone on the move has walked on, or a comrade has stepped into the
+      // way: what counts is who the first tap was on.
+      const first = game.store.get(before.id);
+      if (first?.hp > 0 && (!own || hit.typeId === first.typeId)) return this.selectKind(first, p.touch);
     }
-    if (this.mine().some((e) => e.kind === 'unit')) return this.command(p, hit);
+    if (own) {
+      const builders = !p.touch && needsWork(hit) ? this.mine().filter((u) => u.canBuild) : [];
+      if (builders.length) { orderRepair(game, builders, hit); return this.onOrder(hit, false); }
+      if (hit.kind === 'unit') this.lastTap = { id: hit.id, at: now, x: p.x, y: p.y };
+      return view.selection.set([hit.id]);
+    }
+    const waiting = this.canOrder();
+    if (!p.touch && this.mine().some((e) => e.kind === 'unit')) return this.command(p);
     if (hit) view.selection.set([hit.id]); else view.selection.clear();
+    if (p.touch && waiting && (this.hinted = (this.hinted || 0) + 1) <= HINTS) this.say('Tap selects. Hold to give an order.');
   }
 
-  // Tapping the same unit twice picks up every one of its kind in view.
-  select(e) {
-    const { view, game } = this, now = performance.now() / 1000, again = this.lastTap?.id === e.id && now - this.lastTap.at < DOUBLE_TAP_SECONDS;
-    this.lastTap = { id: e.id, at: now };
-    if (!again || e.kind !== 'unit') return view.selection.set([e.id]);
-    const c = view.camera, onScreen = (u) => { const q = c.project(u.x, u.y); return q.x >= c.left && q.y >= c.top && q.x <= c.left + c.viewportWidth && q.y <= c.top + c.viewportHeight; };
-    view.selection.set([...game.store.unitsOf(game.localPlayerId)].filter((u) => u.typeId === e.typeId && u.hp > 0 && onScreen(u)).map((u) => u.id));
+  // Everyone of the same kind: nearby for a finger, in view for a mouse.
+  selectKind(e, touch) {
+    const { view, game } = this, c = view.camera;
+    const near = (u) => Math.hypot(u.x - e.x, u.y - e.y) <= NEARBY;
+    const onScreen = (u) => { const q = c.project(u.x, u.y); return q.x >= c.left && q.y >= c.top && q.x <= c.left + c.viewportWidth && q.y <= c.top + c.viewportHeight; };
+    view.selection.set([...game.store.unitsOf(game.localPlayerId)].filter((u) => u.typeId === e.typeId && u.hp > 0 && (touch ? near(u) : onScreen(u))).map((u) => u.id));
+  }
+
+  // Is anyone selected who would act on an order?
+  canOrder() {
+    if (this.view.targeting || this.view.buildGhost) return false;
+    return this.mine().some((e) => (e.kind === 'unit' ? e.speed > 0 || e.dmgMax > 0 : e.trains?.length && !e.underConstruction));
+  }
+
+  // A held finger. False leaves the press to become a selection box.
+  hold(p) {
+    if (!this.canOrder()) return false;
+    this.command(p);
+    try { navigator.vibrate?.(15); } catch { /* not allowed here */ }
+    return true;
   }
 
   // The obvious thing to do there with what is selected.
-  command(p, hit = this.pick(p.x, p.y)) {
+  command(p) {
     if (this.view.targeting) { this.view.targeting = null; return this.onChange(); }
     if (this.view.buildGhost) return this.view.onCancelPlacement();
-    const mine = this.mine(), units = mine.filter((e) => e.kind === 'unit'), at = this.ground(p);
+    const mine = this.mine(), units = mine.filter((e) => e.kind === 'unit'), at = this.ground(p), build = units.some((u) => u.canBuild);
+    // Friends standing about there are looked past: the mine behind them, or
+    // the ground under them, is what was meant.
+    const hit = this.pick(p.x, p.y, (e) => e.kind === 'resourceNode' || (units.length > 0 && (this.isFoe(e) || (build && e.ownerId === this.game.localPlayerId && needsWork(e)))));
     if (units.length) {
       if (hit?.kind === 'resourceNode') { orderGather(this.game, units, hit); return this.onOrder(hit, false); }
       if (this.isFoe(hit)) { orderAttack(this.game, units, hit); return this.onOrder(hit, true); }
-      if (needsWork(hit) && units.some((u) => u.canBuild)) { orderRepair(this.game, units.filter((u) => u.canBuild), hit); return this.onOrder(hit, false); }
+      if (hit) { orderRepair(this.game, units, hit); return this.onOrder(hit, false); }
       orderMove(this.game, units, at.x, at.y);
       return this.onOrder(at, false);
     }
@@ -172,7 +217,7 @@ export class InputMapper {
       if (e.kind === 'resourceNode' ? e.amount <= 0 : !(e.hp > 0)) continue;
       if (Math.abs(e.x - on.x) > 5 || e.y - on.y > 5 || on.y - e.y > 5) continue;
       if (e.kind !== 'resourceNode' && e.ownerId !== game.localPlayerId) {
-        const v = tileVisibility(fog, e.x, e.y);
+        const v = visibilityOf(fog, e);
         if (e.kind === 'unit' ? v !== Visibility.VISIBLE : v === Visibility.HIDDEN) continue;
       }
       const tree = e.kind === 'resourceNode' && e.resourceType === 'lumber';

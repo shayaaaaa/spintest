@@ -69,6 +69,21 @@ export function createUnit(store, { ownerId, def, x, y, isHero = false }) {
   return store.add(entity);
 }
 
+// A ballista a hero sets up: it stands where it is put, and not for long.
+export function createSummon(store, { ownerId, x, y, hp, maxHp = hp, expiresAt }) {
+  return store.add({
+    kind: 'unit', typeId: 'summonedTurret', name: 'Ballista', role: 'summon', isHero: false,
+    bodyRadius: bodyRadiusOf('summon', false),
+    ...Transform(x, y), ...Owner(ownerId), ...Health(maxHp), ...Cargo(0),
+    ...Combat({ dmgMin: 8, dmgMax: 14, dmgType: 'piercing', range: 5, cooldown: 1, sight: 6 }),
+    hp, armor: 2, armorClass: 'fortified',
+    speed: 0, canBuild: false, canGather: false, supplyCost: 0,
+    state: 'idle', path: null, pathIndex: 0, moveTarget: null, order: null,
+    level: 0, xp: 0, xpToNext: Infinity, abilityPoints: 0, abilities: [],
+    isSummon: true, expiresAt,
+  });
+}
+
 export function isAlive(unit) {
   return unit.hp > 0;
 }

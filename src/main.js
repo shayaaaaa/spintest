@@ -11,6 +11,7 @@ import { confirmPlacement, cancelPlacement, refreshValidity } from './input/Buil
 import { GameUI } from './ui/GameUI.js';
 import { Icons } from './ui/Icons.js';
 import { MenuScreens } from './ui/MenuScreens.js';
+import { Visibility, tileVisibility } from './world/FogOfWar.js';
 
 const el = (id) => document.getElementById(id);
 const canvas = el('gameCanvas');
@@ -31,7 +32,7 @@ function makeView() {
   camera.setBounds(game.map.width, game.map.height);
   const hall = [...game.store.buildingsOf(game.localPlayerId)].find((b) => b.isTownHall) || game.map.spawnPoints[0];
   camera.x = hall.x + 1; camera.y = hall.y + 1.5;
-  return { camera, selection: new SelectionManager(game.eventBus), dragBox: null, buildGhost: null, targeting: null, portrait: null, portraitOf: null };
+  return { camera, selection: new SelectionManager(game.eventBus), dragBox: null, buildGhost: null, targeting: null, press: null, portrait: null, portraitOf: null };
 }
 
 const otherRace = (id) => { const rest = Object.keys(racesById).filter((r) => r !== id); return rest[Math.floor(Math.random() * rest.length)]; };
@@ -80,8 +81,9 @@ function play(next) {
     setTimeout(() => { // long enough to watch the last wall come down
       if (game !== over) return;
       loop.stop();
-      const won = winnerId === game.localPlayerId;
-      menus.gameOver(won, won ? 'The enemy’s halls lie in ruins.' : 'Your settlement has fallen.');
+      if (winnerId === game.localPlayerId) menus.gameOver('Victory!', 'The enemy’s halls lie in ruins.');
+      else if (winnerId === null) menus.gameOver('Draw!', 'Neither settlement is left standing.');
+      else menus.gameOver('Defeat!', 'Your settlement has fallen.');
     }, 2500);
   });
   menus.mainMenu(false);
@@ -90,7 +92,10 @@ function play(next) {
   view.camera.zoom = Math.min(1.15, Math.max(0.7, Math.sqrt(view.camera.viewportWidth * view.camera.viewportHeight) / 560));
   view.camera.clamp();
   loop.start();
+  if (matchMedia('(pointer: coarse)').matches) ui.message('Tap to select. Hold to give an order.', true);
 }
+
+const outOfSight = (e) => e.kind === 'unit' && e.ownerId !== game.localPlayerId && tileVisibility(game.fogByOwner[game.localPlayerId], e.x, e.y) !== Visibility.VISIBLE;
 
 const newMatch = (raceId) => play(new Game({ participants: [{ ownerId: 0, raceId, isAI: false }, { ownerId: 1, raceId: otherRace(raceId), isAI: true }] }));
 
@@ -137,7 +142,7 @@ async function start() {
     onTick: (dt) => {
       game.tick(dt);
       renderer.tick();
-      view.selection.prune(game.store);
+      view.selection.prune(game.store, outOfSight);
     },
     onRender: (alpha) => {
       const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000);
@@ -156,7 +161,8 @@ async function start() {
     onStart: newMatch, onResume: resumeMatch,
     onSave: () => GameState.saveToLocalStorage(game),
     onQuit: () => { showDemo(); menus.mainMenu(true); },
-    onPause: () => loop.stop(), onUnpause: () => loop.start(),
+    // Once it is decided there is nothing to pause or save: the end screen is on its way.
+    onPause: () => { if (game.gameOver) return false; loop.stop(); return true; }, onUnpause: () => loop.start(),
   });
   new TouchInput(canvas, new Proxy({}, { get: (_, name) => (...args) => gestures?.[name]?.(...args) }));
   window.addEventListener('resize', resize);

@@ -32,8 +32,12 @@ export function updateLifecycle(ctx, dt) {
 }
 
 function cleanupReferences(ctx, entity) {
-  if (entity.kind === 'unit' && entity.gatherNodeId) {
+  if (entity.kind === 'unit') {
     leaveGatherNode(ctx, entity); // frees its harvest slot / queue spot and promotes a replacement
+    // It does nothing more while it falls. Left in the middle of a job it would
+    // go on to take a new place at the mine, and hold it for good.
+    stopUnit(entity);
+    entity.state = 'dead';
   }
   // Clear anyone targeting the dead entity so combat re-acquires next tick.
   for (const u of ctx.store.all) {

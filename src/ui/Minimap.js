@@ -1,4 +1,4 @@
-import { Visibility } from '../world/FogOfWar.js';
+import { Visibility, visibilityOf } from '../world/FogOfWar.js';
 import { teamOf } from '../game/teams.js';
 
 // The whole map at a glance. Press or drag to look somewhere.
@@ -53,7 +53,7 @@ export class Minimap {
   refresh() {
     const { c, game } = this, { map } = game, n = this.canvas.width;
     if (!n || !this.size) return;
-    const k = n / map.width, px = n / this.size, fog = game.fogByOwner[game.localPlayerId], seen = (e) => fog.at(Math.floor(e.x), Math.floor(e.y));
+    const k = n / map.width, px = n / this.size, fog = game.fogByOwner[game.localPlayerId];
     c.drawImage(this.land, 0, 0);
     c.fillStyle = '#123c12';
     for (const t of map.trees) c.fillRect(Math.floor(t.x * k), Math.floor(t.y * k), Math.ceil(k), Math.ceil(k));
@@ -63,7 +63,7 @@ export class Minimap {
     for (const e of game.store.resourceNodes) if (e.resourceType !== 'lumber' && e.amount > 0) dot(e.x, e.y, 2 * px, '#ffd42a');
     for (const kind of ['building', 'unit']) for (const e of game.store.all) {
       if (e.kind !== kind || e.hp <= 0) continue;
-      if (e.ownerId !== game.localPlayerId) { const v = seen(e); if (kind === 'building' ? v === Visibility.HIDDEN : v !== Visibility.VISIBLE) continue; }
+      if (e.ownerId !== game.localPlayerId) { const v = visibilityOf(fog, e); if (kind === 'building' ? v === Visibility.HIDDEN : v !== Visibility.VISIBLE) continue; }
       dot(e.x, e.y, kind === 'building' ? e.footprint.w * 0.42 * k : 1.35 * px, teamOf(game, e.ownerId).hex);
     }
     this.pings = this.pings.filter((p) => game.time - p.at < 6);

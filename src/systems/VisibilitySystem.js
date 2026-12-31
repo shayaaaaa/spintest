@@ -1,3 +1,5 @@
+import { Visibility, tileVisibility } from '../world/FogOfWar.js';
+
 // Feeds each human player's FogOfWar from their units' and buildings'
 // sight radii. Recomputed on a timer (not every tick) — see ctx.fogTimer.
 const RECOMPUTE_INTERVAL = 0.3; // seconds (~3Hz)
@@ -19,5 +21,6 @@ export function updateVisibility(ctx, dt) {
       sighters.push({ tx: Math.floor(b.x), ty: Math.floor(b.y), sight: b.sight || 6 });
     }
     fog.recompute(sighters);
+    for (const e of ctx.store.all) if (e.kind === 'building' && tileVisibility(fog, e.x, e.y) === Visibility.VISIBLE) fog.seen.add(e.id);
   }
 }

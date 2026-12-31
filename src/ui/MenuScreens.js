@@ -10,7 +10,7 @@ export class MenuScreens {
     click('resumeBtn', onResume);
     click('creditsBtn', () => { show('mainMenu', false); show('creditsScreen', true); });
     click('creditsBackBtn', () => { show('creditsScreen', false); show('mainMenu', true); });
-    click('pauseBtn', () => { onPause(); show('pauseMenu', true); });
+    click('pauseBtn', () => { if (onPause()) show('pauseMenu', true); });
     click('resumeFromPauseBtn', () => { show('pauseMenu', false); onUnpause(); });
     click('saveBtn', (e) => { const b = e.currentTarget; b.textContent = onSave() ? 'Game Saved' : 'Could Not Save'; setTimeout(() => { b.textContent = 'Save Game'; }, 1500); });
     click('quitBtn', () => { show('pauseMenu', false); onQuit(); });
@@ -33,8 +33,9 @@ export class MenuScreens {
   }
 
   mainMenu(on) { show('mainMenu', on); if (on) show('resumeBtn', hasSavedGame()); }
-  gameOver(won, text) {
-    document.getElementById('gameOverTitle').textContent = won ? 'Victory!' : 'Defeat!';
+  gameOver(title, text) {
+    show('pauseMenu', false);
+    document.getElementById('gameOverTitle').textContent = title;
     document.getElementById('gameOverText').textContent = text;
     show('gameOverScreen', true);
   }

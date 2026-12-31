@@ -6,7 +6,7 @@ import { Effects, S, COLORS } from './Effects.js';
 import { world } from './shade.js';
 import { drawOverlay } from './Overlay.js';
 import { teamOf } from '../game/teams.js';
-import { Visibility, tileVisibility } from '../world/FogOfWar.js';
+import { Visibility, tileVisibility, visibilityOf } from '../world/FogOfWar.js';
 import { TREE_FALL_SECONDS } from '../systems/ResourceNodeSystem.js';
 
 // How each unit moves, what it is made of (for hit effects) and what it throws.
@@ -345,7 +345,7 @@ export class Renderer {
     const fog = game.fogByOwner[game.localPlayerId], stamp = [];
     for (const b of game.store.all) {
       if (b.kind !== 'building' || b.hp <= 0) continue;
-      const own = b.ownerId === game.localPlayerId, vis = own ? Visibility.VISIBLE : tileVisibility(fog, b.x, b.y);
+      const own = b.ownerId === game.localPlayerId, vis = own ? Visibility.VISIBLE : visibilityOf(fog, b);
       if (vis === Visibility.HIDDEN) continue;
       const race = game.players[b.ownerId].raceId;
       b.paved = PAVED.has(race);

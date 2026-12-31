@@ -1,4 +1,4 @@
-import { enqueueTrain, enqueueResearch, canAfford, currentSupply, cancelJob, cancelConstruction, hasHero } from '../systems/ProductionSystem.js';
+import { enqueueTrain, trainCost, enqueueResearch, canAfford, currentSupply, cancelJob, cancelConstruction, hasHero } from '../systems/ProductionSystem.js';
 import { startPlacement } from '../input/BuildPlacementController.js';
 import { orderStop, orderHold } from '../input/orders.js';
 import { castAbility, learnAbility } from '../systems/AbilitySystem.js';
@@ -153,7 +153,8 @@ export class CommandCard {
 
   _buildMenu() {
     const out = [], race = this._race(), player = this.game.players[this.game.localPlayerId];
-    Object.values(race.buildings).filter((d) => !d.isTownHall).forEach((def, i) => {
+    const halls = [...this.game.store.buildingsOf(this.game.localPlayerId)].some((b) => b.isTownHall && b.hp > 0);
+    Object.values(race.buildings).filter((d) => !d.isTownHall || !halls).forEach((def, i) => {
       out[i] = this._cmd(def.id, def.id, def.name, def.desc, () => {
         if (!canAfford(player, def.cost)) return { ok: false, reason: 'cost' };
         this.menu = null;
@@ -173,8 +174,9 @@ export class CommandCard {
       const def = race.units[id] || race.heroes?.[id];
       if (!def) continue;
       const { used, cap } = currentSupply(game, b.ownerId), taken = race.heroes?.[id] && hasHero(game, b.ownerId, id);
-      out[i++] = this._cmd(id, id, `Train ${def.name}`, def.desc, () => enqueueTrain(game, b, id), {
-        cost: def.cost, food: def.supplyCost ?? 1, poor: !canAfford(player, def.cost) || used + (def.supplyCost ?? 1) > cap,
+      const cost = trainCost(game, b.ownerId, def);
+      out[i++] = this._cmd(id, id, `Train ${def.name}`, cost === def.cost ? def.desc : 'Nobody is left to work here, so the first one comes free.', () => enqueueTrain(game, b, id), {
+        cost, food: def.supplyCost ?? 1, poor: !canAfford(player, cost) || used + (def.supplyCost ?? 1) > cap,
         locked: taken ? REASONS.oneHeroOfType : def.requiresTech && !player.researchedTech.has(def.requiresTech) ? REASONS.tech : '',
       });
     }

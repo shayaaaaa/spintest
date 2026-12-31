@@ -1,4 +1,4 @@
-import { Visibility, tileVisibility } from '../world/FogOfWar.js';
+import { Visibility, visibilityOf } from '../world/FogOfWar.js';
 import { teamOf } from '../game/teams.js';
 
 // Flat things drawn over the scene: health bars, the selection box and the
@@ -18,7 +18,17 @@ export function drawOverlay(c, game, view, renderer) {
     c.fillRect(b.startX, b.startY, b.curX - b.startX, b.curY - b.startY);
     c.strokeRect(b.startX, b.startY, b.curX - b.startX, b.curY - b.startY);
   }
+  if (view.press) press(c, view.press);
   c.restore();
+}
+
+// Fills up around a held finger; the order goes out when it closes.
+function press(c, { x, y, at, ms }) {
+  const t = Math.min(1, (performance.now() - at - 110) / (ms - 110));
+  if (t <= 0) return;
+  c.lineCap = 'round';
+  c.beginPath(); c.arc(x, y, 38, 0, Math.PI * 2); c.strokeStyle = 'rgba(0,0,0,.45)'; c.lineWidth = 7; c.stroke();
+  c.beginPath(); c.arc(x, y, 38, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * t); c.strokeStyle = '#5dff5d'; c.lineWidth = 4; c.stroke();
 }
 
 function bars(c, game, view, renderer) {
@@ -27,7 +37,7 @@ function bars(c, game, view, renderer) {
     if (e.hp === undefined || e.hp <= 0) continue;
     const picked = view.selection.has(e.id), building = e.kind === 'building';
     if (!picked && (e.hp >= e.maxHp || (building && e.underConstruction))) continue;
-    if (e.ownerId !== game.localPlayerId) { const v = tileVisibility(fog, e.x, e.y); if (building ? v === Visibility.HIDDEN : v !== Visibility.VISIBLE) continue; }
+    if (e.ownerId !== game.localPlayerId) { const v = visibilityOf(fog, e); if (building ? v === Visibility.HIDDEN : v !== Visibility.VISIBLE) continue; }
     const v = renderer.seen.get(e.id), x = v?.x ?? e.x, y = v?.y ?? e.y, def = renderer.library.get(renderer.modelOf(e));
     const top = Math.min(def.height, building ? 3.2 : 1.75) + 0.16, ground = renderer.ground.heightAt(x, y);
     const p = cam.project(x, y, ground + top);

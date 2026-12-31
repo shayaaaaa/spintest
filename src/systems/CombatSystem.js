@@ -52,7 +52,7 @@ export function updateCombat(ctx, dt) {
 export function attackMoveTo(ctx, unit, x, y) {
   unit.targetId = null;
   unit.targetOrdered = false;
-  unit.attackMove = { x, y };
+  unit.attackMove = unit.speed > 0 ? { x, y } : null;
   moveUnitTo(ctx, unit, x, y, endMarch);
 }
 
@@ -171,7 +171,7 @@ function dealDamage(ctx, attacker, target) {
   }
 }
 
-function grantHeroXp(ctx, attacker, slain) {
+export function grantHeroXp(ctx, attacker, slain) {
   const xpValue = (slain.maxHp || 100) * 0.5 + (slain.isHero ? 150 : 0);
   for (const u of ctx.store.unitsOf(attacker.ownerId)) {
     if (!u.isHero || u.hp <= 0) continue;

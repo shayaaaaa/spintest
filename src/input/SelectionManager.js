@@ -26,11 +26,12 @@ export class SelectionManager {
     return out;
   }
 
-  // Prune selection of entities that no longer exist (died, etc).
-  prune(store) {
+  // Drops whatever no longer exists, or can no longer be seen.
+  prune(store, lost = () => false) {
     let changed = false;
     for (const id of this.ids) {
-      if (!store.get(id)) { this.ids.delete(id); changed = true; }
+      const e = store.get(id);
+      if (!e || lost(e)) { this.ids.delete(id); changed = true; }
     }
     if (changed) this._notify();
   }

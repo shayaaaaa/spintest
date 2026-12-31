@@ -328,11 +328,15 @@ export function leaveGatherNode(ctx, unit) {
       reflowQueueLine(ctx, node); // whoever was behind this unit steps forward
     }
   }
+  unit.order = null;
   unit.gatherNodeId = null;
   unit.gatherSlot = undefined;
   unit.gatherSpot = null;
   unit.queueAheadId = null;
 }
+
+// The node a worker is on, or means to go to once it has handed in its load.
+export const assignedNode = (ctx, unit) => ctx.store.get(unit.gatherNodeId || (unit.order?.type === 'gather' ? unit.order.nodeId : null)) ?? null;
 
 function goToDropoff(ctx, unit) {
   const dropoff = nearestDropoff(ctx, unit);
@@ -352,6 +356,7 @@ function reachedDropoff(ctx, unit) {
 }
 
 function beginDeposit(ctx, unit, dropoff) {
+  if (!(dropoff.hp > 0)) return goToDropoff(ctx, unit); // it came down while this one was on the way
   unit.state = 'depositing';
   unit.dropoff = null;
   unit.path = null;
@@ -415,7 +420,7 @@ export function updateGathering(ctx, dt) {
         ctx.eventBus.emit('resourcesChanged', { ownerId: unit.ownerId });
         ctx.eventBus.emit('cargoDelivered', { unit, type: unit.cargoType, amount: unit.cargoAmount });
         unit.cargoAmount = 0;
-        const node = unit.gatherNodeId ? ctx.store.get(unit.gatherNodeId) : null;
+        const node = assignedNode(ctx, unit);
         if (node && node.amount > 0) routeToNode(ctx, unit, node);
         // Whatever it was working is gone — carry on at the next one of the
         // same kind rather than stopping here holding an empty order.

@@ -126,6 +126,7 @@ const QUEUE_FOLLOW_GAP = 0.7;
 // `settleWithin` (tiles) lets a unit that is being held up that close to the
 // destination call it arrived, for places where near enough is good enough.
 export function moveUnitTo(ctx, unit, tx, ty, onArrive = null, settleWithin = 0) {
+  if (!(unit.speed > 0)) return stopUnit(unit); // a ballista stays put and goes on shooting
   unit.state = 'moving';
   unit.moveTarget = { x: tx, y: ty };
   unit.path = null;
@@ -350,7 +351,7 @@ export function updateMovement(ctx, dt) {
     // oscillation instead of settling.
     const stepX = steerX / steerLen, stepY = steerY / steerLen;
     const step = Math.min(unit.speed * dt * convoyBrake(ctx, unit, stepX, stepY), dist);
-    const [mx, my] = clipToContact(ctx, unit, stepX * step, stepY * step);
+    const [mx, my] = keepOnOpenGround(ctx, unit, clipToContact(ctx, unit, stepX * step, stepY * step), dirX, dirY);
     if (mx * stepX + my * stepY < step * 0.5) unit.slideUntil = ctx.time + SLIDE_COMMIT_SECONDS;
     unit.x += mx;
     unit.y += my;
@@ -424,6 +425,20 @@ function clipToContact(ctx, unit, sx, sy) {
   // is no legal step then, so take none.
   for (const o of near) if (sx * o.nx + sy * o.ny > o.room + 1e-3) return [0, 0];
   return [sx, sy];
+}
+
+// Making way for someone mustn't put a unit into a wall, the lake or the edge
+// of the map. If the step would, it goes straight on instead, or failing that
+// along the obstacle. Whoever is somehow inside one already may walk out.
+function keepOnOpenGround(ctx, unit, [mx, my], dirX, dirY) {
+  const open = (x, y) => ctx.map.grid.isWalkable(Math.floor(x), Math.floor(y));
+  if (open(unit.x + mx, unit.y + my) || !open(unit.x, unit.y)) return [mx, my];
+  const len = Math.hypot(mx, my);
+  for (const [sx, sy] of [[dirX * len, dirY * len], [mx, 0], [0, my]]) {
+    const [ax, ay] = clipToContact(ctx, unit, sx, sy); // nor into anybody else
+    if (open(unit.x + ax, unit.y + ay)) return [ax, ay];
+  }
+  return [0, 0];
 }
 
 function resolveBodyOverlaps(ctx, dt) {
