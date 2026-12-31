@@ -14,6 +14,8 @@ function jobOf(ctx, u) {
   if (isOnJob(u)) return { work: place(ctx.store.get(u.workingOn)), gather: place(ctx.store.get(u.resumeNodeId)) };
   const node = assignedNode(ctx, u);
   if (node && u.state !== 'idle') return { gather: place(node) };
+  const foe = u.targetOrdered && ctx.store.get(u.targetId);
+  if (foe) return { strike: { ...place(foe), kind: foe.kind } };
   if (u.attackMove) return { march: place(u.attackMove) };
   if (u.state === 'moving' && u.moveTarget && u.moveTarget.id === undefined) return { go: place(u.moveTarget) };
   return undefined;
@@ -39,6 +41,7 @@ export function serialize(ctx) {
         abilities: e.abilities.map((a) => ({ id: a.id, level: a.level, cooldownLeft: a.cooldownLeft })),
         cargoType: e.cargoType, cargoAmount: e.cargoAmount, stance: e.stance,
         isSummon: e.isSummon, expiresAt: e.expiresAt, inWave: e.inWave, job: jobOf(ctx, e),
+        attackTimer: e.attackTimer, stunnedUntil: e.stunnedUntil, attackSpeedMultiplier: e.attackSpeedMultiplier, attackSpeedExpiresAt: e.attackSpeedExpiresAt,
       });
     } else if (e.kind === 'building') {
       buildings.push({

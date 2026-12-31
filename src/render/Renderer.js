@@ -412,7 +412,7 @@ export class Renderer {
     const c = def.clips, toward = (e) => Math.atan2(e.x - u.x, e.y - u.y);
     const load = u.cargoAmount > 0 ? (u.cargoType === 'lumber' ? 'Wood' : 'Gold') : '';
     const face = Math.PI / 2 - (u.facing || 0);
-    if (v.going > 0.5) {
+    if (v.going > 0.5 && c.walk) { // a ballista has no legs to walk on, even if it is shoved
       v.phase = (v.phase + dt * Math.min(1.35, Math.max(0.6, step / 1.9)) * (look.pace || 1.3)) % 1;
       const heading = step > 0.25 ? Math.atan2(v.nx - v.px, v.ny - v.py) : v.yaw;
       return [c[`walk${load}`] ? `walk${load}` : 'walk', v.phase, heading];

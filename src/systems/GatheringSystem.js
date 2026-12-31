@@ -15,6 +15,11 @@ const ELBOW_ROOM = 0.62;
 // it settles for waiting its turn.
 const NEXT_TREE_RANGE = 12;
 
+// When somebody is standing where a worker needs to be, a soldier parked at the
+// mine say, it makes do with this near instead of waiting for them to leave:
+// the place is reserved for it, so meanwhile nobody else could dig either.
+const WORK_AROUND = 1.5;
+
 const HARVEST_SECONDS_PER_LOAD = 4;
 const DEPOSIT_SECONDS = 0.35;
 // Cargo is handed in on reaching any wall of the Townhall, not at one door.
@@ -148,7 +153,7 @@ function grantHarvestSlot(ctx, unit, node) {
   moveUnitTo(ctx, unit, pt.x, pt.y, (ctx2, u) => {
     u.state = 'gathering';
     u.gatherTimer = HARVEST_SECONDS_PER_LOAD;
-  });
+  }, WORK_AROUND);
 }
 
 function freeSlotIndex(node) {
@@ -343,7 +348,7 @@ function goToDropoff(ctx, unit) {
   if (!dropoff) { unit.state = 'idle'; return; }
   unit.dropoff = null;
   const spot = spotBeside(ctx, unit, dropoff, (other) => (other.dropoff && other.dropoff.trip === other.moveTarget ? other.moveTarget : null));
-  moveUnitTo(ctx, unit, spot.x, spot.y, (ctx2, u) => beginDeposit(ctx2, u, dropoff));
+  moveUnitTo(ctx, unit, spot.x, spot.y, (ctx2, u) => beginDeposit(ctx2, u, dropoff), WORK_AROUND);
   // `trip` is this very walk: once the unit is sent anywhere else its
   // moveTarget is a different object, and passing the Townhall means nothing.
   unit.dropoff = { id: dropoff.id, trip: unit.moveTarget };

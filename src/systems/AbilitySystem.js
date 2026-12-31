@@ -36,6 +36,19 @@ export function castAbility(ctx, hero, abilityId, targetSpec) {
   return { ok: true };
 }
 
+// The nearest place to (x, y) that is on dry land and not on top of anybody.
+function roomToStand(ctx, x, y) {
+  const free = (px, py) => ctx.map.grid.isWalkable(Math.floor(px), Math.floor(py))
+    && !ctx.spatialGrid.queryRadius(px, py, 1).some((u) => u.kind === 'unit' && u.hp > 0 && Math.hypot(u.x - px, u.y - py) < u.bodyRadius + 0.3);
+  if (free(x, y)) return { x, y };
+  let best = null, bestDist = Infinity;
+  for (let ty = Math.floor(y) - 5; ty <= y + 5; ty++) for (let tx = Math.floor(x) - 5; tx <= x + 5; tx++) {
+    const d = Math.hypot(tx + 0.5 - x, ty + 0.5 - y);
+    if (d < bestDist && free(tx + 0.5, ty + 0.5)) { bestDist = d; best = { x: tx + 0.5, y: ty + 0.5 }; }
+  }
+  return best ?? { x, y };
+}
+
 const EFFECTS = {
   buffAttackSpeed(ctx, hero, def, level, targetSpec) {
     const unit = targetSpec?.id ? ctx.store.get(targetSpec.id) : hero;
@@ -45,8 +58,7 @@ const EFFECTS = {
     unit.attackSpeedExpiresAt = ctx.time + (def.params.duration || 6);
   },
   summonTurret(ctx, hero, def, level, targetSpec) {
-    const x = targetSpec?.x ?? hero.x;
-    const y = targetSpec?.y ?? hero.y;
+    const { x, y } = roomToStand(ctx, targetSpec?.x ?? hero.x, targetSpec?.y ?? hero.y);
     const hp = (def.params.hpPerLevel || 100) * level;
     const turret = createSummon(ctx.store, { ownerId: hero.ownerId, x, y, hp, expiresAt: ctx.time + (def.params.duration || 20) });
     ctx.eventBus.emit('unitSpawned', { unit: turret });

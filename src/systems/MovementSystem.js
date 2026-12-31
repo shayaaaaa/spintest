@@ -25,6 +25,7 @@ const JAMS_BEFORE_GIVING_WAY = 2;
 const SLIDE_COMMIT_SECONDS = 0.6;
 // Neighbours further off than this can't be reached in one tick at any speed.
 const CLIP_RANGE = 0.35;
+const STEP_ASIDE = 1.1;
 // How close two particular units can get before they are visibly touching: the
 // sum of the radii their sprites are actually drawn at (see bodyRadiusOf in
 // entities/Unit.js). It varies by more than a third across the roster — a
@@ -201,6 +202,25 @@ function openFloorBeside(ctx, unit) {
   return best;
 }
 
+// Comrades standing about in the way of someone who can't get past step off to
+// the side, or a few soldiers at a mine could wall a worker in for good. They
+// don't come back afterwards, so nobody is ever shuffled to and fro.
+function askAside(ctx, unit, dirX, dirY) {
+  for (const other of ctx.spatialGrid.queryRadius(unit.x, unit.y, MAX_UNIT_DIAMETER * 1.5)) {
+    if (other === unit || other.kind !== 'unit' || other.hp <= 0 || other.ownerId !== unit.ownerId) continue;
+    if (other.state !== 'idle' || other.stance === 'holdPosition' || !(other.speed > 0)) continue;
+    const vx = other.x - unit.x, vy = other.y - unit.y, ahead = vx * dirX + vy * dirY;
+    if (ahead <= 0 || Math.hypot(vx, vy) > contactDistance(unit, other) + CLIP_RANGE) continue;
+    const side = Math.sign(vx * -dirY + vy * dirX) || 1;
+    for (const [sx, sy] of [[-dirY * side, dirX * side], [dirY * side, -dirX * side], [dirX, dirY]]) {
+      const x = other.x + sx * STEP_ASIDE, y = other.y + sy * STEP_ASIDE;
+      if (!ctx.map.grid.isWalkable(Math.floor(x), Math.floor(y))) continue;
+      moveUnitTo(ctx, other, x, y, null, STEP_ASIDE);
+      break;
+    }
+  }
+}
+
 // True when the path's last waypoint is genuinely the requested tile — i.e.
 // (tx,ty) was walkable and findPath went straight there. False when the
 // requested tile was blocked (e.g. a building's center) and findPath
@@ -284,6 +304,7 @@ export function updateMovement(ctx, dt) {
       // tries a unit steps onto open floor nearby, then sets off again. Odd and
       // even ids wait different lengths of time so they don't all do it at once.
       unit.jams = (unit.jams || 0) + 1;
+      askAside(ctx, unit, dx / dist, dy / dist);
       if (unit.jams >= JAMS_BEFORE_GIVING_WAY + (unit.id % 2)) {
         unit.jams = 0;
         const spot = openFloorBeside(ctx, unit);
@@ -459,6 +480,7 @@ function resolveBodyOverlaps(ctx, dt) {
   for (const unit of ctx.store.all) {
     if (unit.kind !== 'unit') continue;
     if (unit.state !== 'idle' && unit.state !== 'moving' && unit.state !== 'attacking') continue;
+    if (!(unit.speed > 0)) continue; // a ballista is too heavy to shove; others go round
     let px = 0, py = 0, deepest = 0;
     for (const other of ctx.spatialGrid.queryRadius(unit.x, unit.y, MAX_UNIT_DIAMETER)) {
       if (other === unit || other.kind !== 'unit') continue;

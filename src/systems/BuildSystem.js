@@ -9,7 +9,8 @@ import { blockedRect, distanceToBuilding, spotBeside } from '../world/footprint.
 const HELPER_SPEED = 0.4;     // what each worker after the first adds
 const REPAIR_TIME_FACTOR = 1.5; // mending from nothing, against building anew
 const REPAIR_COST_SHARE = 0.35;
-const REACH = 1.1;
+const REACH = 2;              // over the heads of a crowd, if it has to
+const WORK_AROUND = 1.4;      // makes do with this near its place if someone is in it
 
 // Pays for a building, stakes out the ground and, given a worker, sends it.
 export function placeBuilding(ctx, ownerId, def, left, top, worker = null) {
@@ -34,7 +35,7 @@ export function orderWork(ctx, unit, building) {
   const spot = spotBeside(ctx, unit, building, taken);
   unit.workingOn = building.id;
   unit.resumeNodeId = back;
-  moveUnitTo(ctx, unit, spot.x, spot.y, (c, u) => begin(c, u, building));
+  moveUnitTo(ctx, unit, spot.x, spot.y, (c, u) => begin(c, u, building), WORK_AROUND);
   unit.workTrip = unit.moveTarget; // any later order replaces moveTarget, and with it this job
 }
 

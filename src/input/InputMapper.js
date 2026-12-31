@@ -4,6 +4,7 @@ import { castAbility } from '../systems/AbilitySystem.js';
 import { Visibility, visibilityOf } from '../world/FogOfWar.js';
 
 const FINGER = 24; // CSS pixels: nothing is harder to hit than this
+const NEAR_MISS = 40; // someone of yours this close to a tap on nothing in particular was meant
 const DOUBLE_TAP_SECONDS = 0.4;
 const DOUBLE_TAP_PX = 40;
 const NEARBY = 8; // tiles: how far a double tap reaches for more of the same
@@ -26,7 +27,7 @@ export class InputMapper {
     return {
       onTap: (p) => this.tap(p),
       onHold: (p) => this.hold(p),
-      onPress: (p) => { this.view.press = this.canOrder() ? { x: p.x, y: p.y, at: performance.now(), ms: p.ms } : null; },
+      onPress: (p) => { this.touched(p); this.view.press = this.canOrder() ? { x: p.x, y: p.y, at: performance.now(), ms: p.ms } : null; },
       onPressEnd: () => { this.view.press = null; },
       onOrder: (p) => this.command(p),
       onBoxSelectStart: (p) => this.boxStart(p),
@@ -82,15 +83,23 @@ export class InputMapper {
   }
 
   // ---- a tap ----
+  // Whoever is under a finger as it comes down is who it was aimed at. They may
+  // have walked on by the time it lifts, or has been held long enough.
+  touched(p) {
+    const hit = this.pick(p.x, p.y), own = (e) => e.kind === 'unit' && e.ownerId === this.game.localPlayerId;
+    const any = !hit || hit.kind === 'resourceNode' ? this.pick(p.x, p.y, own, NEAR_MISS) || hit : hit;
+    this.under = { any, aim: this.pick(p.x, p.y, this.worthAnOrder()) };
+  }
+
   mine() { return this.view.selection.entities(this.game.store).filter((e) => e.ownerId === this.game.localPlayerId && e.hp > 0); }
 
   tap(p) {
     const { view, game } = this;
     if (view.targeting) return this.aim(p);
     if (view.buildGhost) return this.placementTap(p);
-    const hit = this.pick(p.x, p.y), own = hit?.ownerId === game.localPlayerId, before = this.lastTap, now = p.at;
+    const hit = p.touch ? this.under?.any : this.pick(p.x, p.y), own = hit?.ownerId === game.localPlayerId, before = this.lastTap, now = p.at;
     this.lastTap = null;
-    if (before && now - before.at < DOUBLE_TAP_SECONDS && Math.hypot(p.x - before.x, p.y - before.y) < DOUBLE_TAP_PX) {
+    if (before && (p.from ?? now) - before.at < DOUBLE_TAP_SECONDS && Math.hypot(p.x - before.x, p.y - before.y) < DOUBLE_TAP_PX) {
       // Someone on the move has walked on, or a comrade has stepped into the
       // way: what counts is who the first tap was on.
       const first = game.store.get(before.id);
@@ -125,20 +134,26 @@ export class InputMapper {
   // A held finger. False leaves the press to become a selection box.
   hold(p) {
     if (!this.canOrder()) return false;
-    this.command(p);
+    this.command(p, this.under?.aim);
     try { navigator.vibrate?.(15); } catch { /* not allowed here */ }
     return true;
   }
 
+  // What the people selected could be sent to do something about. Friends
+  // standing about are looked past: the mine behind them, or the ground under
+  // them, is what was meant. So are enemies, for people with nothing to fight
+  // them with.
+  worthAnOrder() {
+    const units = this.mine().filter((e) => e.kind === 'unit'), build = units.some((u) => u.canBuild), fight = units.some((u) => u.dmgMax > 0);
+    return (e) => e.kind === 'resourceNode' || (fight && this.isFoe(e)) || (build && e.ownerId === this.game.localPlayerId && needsWork(e));
+  }
+
   // The obvious thing to do there with what is selected.
-  command(p) {
+  command(p, aimedAt) {
     if (this.view.targeting) { this.view.targeting = null; return this.onChange(); }
     if (this.view.buildGhost) return this.view.onCancelPlacement();
-    const mine = this.mine(), units = mine.filter((e) => e.kind === 'unit'), at = this.ground(p), build = units.some((u) => u.canBuild), fight = units.some((u) => u.dmgMax > 0);
-    // Friends standing about there are looked past: the mine behind them, or
-    // the ground under them, is what was meant. So are enemies, for people
-    // with nothing to fight them with.
-    const hit = this.pick(p.x, p.y, (e) => e.kind === 'resourceNode' || (units.length > 0 && ((fight && this.isFoe(e)) || (build && e.ownerId === this.game.localPlayerId && needsWork(e)))));
+    const mine = this.mine(), units = mine.filter((e) => e.kind === 'unit'), at = this.ground(p);
+    const hit = aimedAt && (aimedAt.hp ?? aimedAt.amount) > 0 ? aimedAt : this.pick(p.x, p.y, this.worthAnOrder());
     if (units.length) {
       if (hit?.kind === 'resourceNode') { orderGather(this.game, units, hit); return this.onOrder(hit, false); }
       if (this.isFoe(hit)) { orderAttack(this.game, units, hit); return this.onOrder(hit, true); }
@@ -210,7 +225,7 @@ export class InputMapper {
   }
 
   // ---- what is under the finger ----
-  pick(sx, sy, only = null) {
+  pick(sx, sy, only = null, finger = FINGER) {
     const { game } = this, cam = this.view.camera, fog = game.fogByOwner[game.localPlayerId], on = cam.screenToWorld(sx, sy);
     let best = null, bestScore = 1;
     for (const e of game.store.all) {
@@ -223,7 +238,7 @@ export class InputMapper {
       }
       const tree = e.kind === 'resourceNode' && e.resourceType === 'lumber';
       const high = e.kind === 'unit' ? 0.5 : tree ? 0.75 : 0.6, wide = e.kind === 'unit' ? 0.5 : tree ? 0.55 : e.kind === 'building' ? e.footprint.w * 0.62 : (e.radius ?? 1) * 1.05;
-      const q = cam.project(e.x, e.y, high), reach = Math.max(FINGER, wide * q.scale);
+      const q = cam.project(e.x, e.y, high), reach = Math.max(finger, wide * q.scale);
       // A unit in front of a building or a tree is what was meant.
       const score = Math.hypot(q.x - sx, q.y - sy) / reach - (e.kind === 'unit' ? 1 : tree ? 0 : 0.4);
       if (Math.hypot(q.x - sx, q.y - sy) <= reach && score < bestScore) { bestScore = score; best = e; }

@@ -157,7 +157,7 @@ export class Game {
 
     const jobs = [];
     for (const u of snapshot.units) {
-      if (u.isSummon) { createSummon(this.store, u); continue; }
+      if (u.isSummon) { createSummon(this.store, u).attackTimer = u.attackTimer ?? 0; continue; }
       const race = racesById[this.players[u.ownerId].raceId];
       const def = u.isHero ? race.heroes[u.typeId] : race.units[u.typeId];
       const unit = createUnit(this.store, { ownerId: u.ownerId, def, x: u.x, y: u.y, isHero: u.isHero });
@@ -165,6 +165,7 @@ export class Game {
         hp: u.hp, maxHp: u.maxHp ?? Math.max(unit.maxHp, u.hp), inWave: u.inWave, level: u.level, xp: u.xp, xpToNext: u.xpToNext, abilityPoints: u.abilityPoints,
         cargoType: u.cargoType, cargoAmount: u.cargoAmount, stance: u.stance,
       });
+      for (const k of ['attackTimer', 'stunnedUntil', 'attackSpeedMultiplier', 'attackSpeedExpiresAt']) if (u[k] != null) unit[k] = u[k];
       if (u.abilities) for (const a of u.abilities) {
         const entry = unit.abilities.find((e) => e.id === a.id);
         if (entry) { entry.level = a.level; entry.cooldownLeft = a.cooldownLeft ?? 0; }
@@ -185,10 +186,12 @@ export class Game {
     for (const e of this.store.all) if (e.kind !== 'unit') at.set(`${e.kind === 'building'}:${e.x},${e.y}`, e);
     const find = (building, p) => p && at.get(`${building}:${p.x},${p.y}`);
     for (const b of this.store.all) if (b.kind === 'building' && b.rallyPoint?.onNode) b.rallyPoint.nodeId = find(false, b.rallyPoint)?.id ?? null;
-    for (const [unit, { gather, work, march, go }] of jobs) {
+    for (const [unit, { gather, work, march, go, strike }] of jobs) {
       const node = find(false, gather), site = find(true, work);
       if (node) issueGatherOrder(this, unit, node);
       if (site) orderWork(this, unit, site);
+      const foe = strike && [...this.store.all].find((e) => e.kind === strike.kind && e.ownerId !== unit.ownerId && e.x === strike.x && e.y === strike.y);
+      if (foe) Object.assign(unit, { targetId: foe.id, targetOrdered: true, state: 'attacking' });
       if (march) attackMoveTo(this, unit, march.x, march.y);
       if (go) moveUnitTo(this, unit, go.x, go.y, null, CLOSE_ENOUGH);
     }

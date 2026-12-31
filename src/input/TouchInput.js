@@ -47,7 +47,7 @@ export class TouchInput {
 
     if (this.pointers.size === 1) {
       this.mode = 'pending';
-      this.down = { ...pos, time: performance.now() };
+      this.down = { ...pos, time: performance.now(), at: e.timeStamp / 1000 };
       // A real timer, not a move-driven check — a hold with zero
       // intervening pointermove events (e.g. a perfectly still finger)
       // must still arm box-select once HOLD_MS elapses.
@@ -157,7 +157,7 @@ export class TouchInput {
     if (this.mode === 'orderPending') {
       if (this.button === 2) this.cb.onOrder?.({ x: this.down.x, y: this.down.y });
     } else if (this.mode === 'pending') {
-      if (e.type !== 'pointercancel') this.cb.onTap?.({ x: this.down.x, y: this.down.y, touch: !this.mouse, at: e.timeStamp / 1000 });
+      if (e.type !== 'pointercancel') this.cb.onTap?.({ x: this.down.x, y: this.down.y, touch: !this.mouse, from: this.down.at, at: e.timeStamp / 1000 });
     } else if (this.mode === 'boxSelect') {
       const pos = this._localPos(e);
       this.cb.onBoxSelectEnd?.({ x: pos.x, y: pos.y });
