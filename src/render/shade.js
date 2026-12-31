@@ -22,8 +22,10 @@ float sightAt(vec2 g){ return texture(uFog, (g - uMap.xy) / uMap.zw).r; }
 vec3 fogged(vec3 c, vec2 g){
   float s = sightAt(g);
   vec3 dim = mix(vec3(dot(c, vec3(.3,.59,.11))), c, .6) * uFogTint;
-  c = mix(dim, c, smoothstep(.5, 1., s)) * smoothstep(0., .46, s);
-  return c;
+  // Land never visited still shows, very dark; past the map's edge there is nothing.
+  vec2 out_ = max(uMap.xy - g, g - uMap.xy - uMap.zw);
+  float beyond = 1. - smoothstep(.5, 7., max(out_.x, out_.y));
+  return mix(dim, c, smoothstep(.5, 1., s)) * mix(.4, 1., smoothstep(.04, .46, s)) * mix(beyond, 1., smoothstep(.5, 1., s) * beyond);
 }
 vec3 glowAt(vec2 g){ return texture(uGlow, (g - uGlowMap.xy) / uGlowMap.zw).rgb * uGlowGain; }
 `;

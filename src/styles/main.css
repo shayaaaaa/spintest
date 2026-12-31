@@ -40,7 +40,7 @@ button:focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; }
   background: linear-gradient(#3b5ea8, #1b3168 48%, #0c1a42 52%, #16295a); box-shadow: 0 0 0 1px #b98a3a, inset 0 1px 0 rgba(255, 255, 255, .35);
 }
 .bar-btn:active { filter: brightness(1.35); }
-.bar-btn::before { content: ''; position: absolute; left: 0; top: 0; width: 100px; height: calc(44px + env(safe-area-inset-top)); }
+.bar-btn::before { content: ''; position: absolute; left: 0; top: 0; width: 84px; height: calc(var(--bar) + 4px + env(safe-area-inset-top)); }
 #clock { position: absolute; left: 50%; top: env(safe-area-inset-top); width: 48px; height: 48px; margin-left: -24px; pointer-events: none; }
 #stores { display: flex; gap: 12px; font-size: 15px; text-shadow: 0 1px 2px #000, 0 0 2px #000; font-variant-numeric: tabular-nums; }
 #stores span { display: flex; align-items: center; gap: 4px; }
@@ -90,6 +90,18 @@ button:focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; }
 .cell i { display: block; height: 4px; margin-top: 1px; background: #000; pointer-events: none; }
 .cell i b { display: block; height: 100%; }
 .more { position: absolute; right: 0; bottom: 0; font-size: 12px; color: var(--gold); background: #000a; padding: 0 3px; }
+.roomy .group { grid-template-columns: repeat(6, minmax(0, 60px)); gap: 7px; }
+.roomy .cell { max-width: 60px; }
+.roomy #infoPanel { gap: 11px; }
+.roomy #infoPanel h3 { font-size: 24px; }
+.roomy .stat { font-size: 17px; }
+.roomy .stat img { width: 32px; height: 32px; }
+.roomy .queue .cell { width: 44px; }
+.roomy .bar { height: 21px; width: min(100%, 340px); }
+.roomy .bar span { font-size: 14px; line-height: 19px; }
+.roomy #portraitHp { font-size: 17px; }
+.roomy .cost { font-size: 13px; line-height: 16px; }
+.roomy .num { font-size: 14px; }
 .tight #infoPanel { padding: 4px 8px; gap: 4px; }
 .tight #infoPanel h3 { font-size: 16px; }
 .tight .stats { gap: 3px 14px; }
@@ -169,6 +181,7 @@ button:focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; }
 .credits p { margin: 0 0 10px; }
 
 @media (max-width: 520px) {
+  #clock { left: 30%; }
   #stores { gap: 8px; font-size: 14px; }
   .bar-btn { min-width: 56px; padding: 0 8px; }
   #raceGrid { gap: 8px; }

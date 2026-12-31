@@ -1,4 +1,5 @@
 import { cancelJob } from '../systems/ProductionSystem.js';
+import { hasWorker } from '../systems/BuildSystem.js';
 
 const MAX_SHOWN = 12;
 const esc = (s) => String(s).replace(/[&<>"]/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[m]));
@@ -63,7 +64,7 @@ export class InfoPanel {
 
   _building(b) {
     const theirs = b.ownerId !== this.game.localPlayerId, head = `<h3 class="${theirs ? 'foe' : ''}">${esc(b.name)}</h3>`;
-    if (b.underConstruction) return `${head}${theirs ? '' : bar(b.constructionProgress, 'Under Construction')}`;
+    if (b.underConstruction) return `${head}${theirs ? '' : bar(b.constructionProgress, hasWorker(this.game, b) ? 'Under Construction' : 'Waiting for a Worker')}`;
     if (theirs || !b.queue.length) return `${head}<div class="stats"><div class="stat">${pic(this.ui.icons.get('hold'))}<span><em>Armor:</em> ${b.armor}</span></div></div>`;
     const race = this.game.players[b.ownerId].race, job = b.queue[0], def = race.units[job.id] || race.heroes?.[job.id] || this.game.techtreesById[race.techtreeId][job.id];
     const items = b.queue.slice(0, 7).map((j, i) => `<button class="cell${i ? '' : ' first'}" data-act="job:${b.id}.${i}">${pic(this.ui.icons.get(j.id))}</button>`).join('');

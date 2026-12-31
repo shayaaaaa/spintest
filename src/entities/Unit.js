@@ -53,7 +53,7 @@ export function createUnit(store, { ownerId, def, x, y, isHero = false }) {
     supplyCost: def.supplyCost ?? 1,
 
     // Movement / order state
-    state: 'idle', // idle | moving | attacking | gathering | movingToDropoff | casting
+    state: 'idle', // idle | moving | attacking | gathering | gatherQueued | depositing | building
     path: null,
     pathIndex: 0,
     moveTarget: null, // {x,y} final destination

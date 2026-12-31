@@ -119,6 +119,7 @@ export class CommandCard {
       out[3] = this._cmd('attack', 'attack', 'Attack', 'Choose an enemy to attack, or a place to fight your way to.', this._aim({ kind: 'attack', hint: 'Choose a target to attack.' }));
     }
     if (units.some((u) => u.canBuild)) out[8] = this._cmd('build', 'build', 'Build', 'Choose a building to raise.', () => { this.menu = 'build'; });
+    if (units.some((u) => u.canBuild)) out[10] = this._cmd('repair', 'repair', 'Repair', 'Choose a damaged or unfinished building of yours to work on.', this._aim({ kind: 'repair', hint: 'Choose a building to work on.' }));
     if (units.some((u) => u.canGather)) out[9] = this._cmd('gather', 'mine', 'Gather', 'Choose a gold mine or a tree to work.', this._aim({ kind: 'gather', hint: 'Choose a gold mine or a tree.' }));
     if (hero) {
       hero.abilities.filter((a) => a.level > 0).forEach((entry, i) => { out[8 + i] = this._spell(hero, entry); });

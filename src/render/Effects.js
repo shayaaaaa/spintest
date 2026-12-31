@@ -140,8 +140,10 @@ export class Effects {
   }
   // Fire on something standing at x,z, `y` up. Called every frame; k is how fierce.
   burn(x, y, z, k, dt, col = C.fire) {
-    if (Math.random() < dt * 16 * k) this.spawn({ x: x + rand(-0.12, 0.12), y, z: z + rand(-0.1, 0.1), vy: rand(0.6, 1.1), life: rand(0.4, 0.75), size: rand(0.16, 0.3) * (0.6 + k * 0.6), grow: -0.2, col: Math.random() < 0.35 ? C.ember : col, add: 0.85, alpha: 0.85, cell: S.flame, angle: rand(-0.25, 0.25) });
-    if (Math.random() < dt * 4 * k) this.spawn({ x, y: y + 0.4, z, vx: 0.25, vy: rand(0.6, 0.95), life: rand(1.6, 2.6), size: 0.2, grow: 0.32, col: C.smoke, alpha: 0.42, cell: S.smoke, spin: rand(-0.6, 0.6), angle: Math.random() * 6 });
+    const some = (rate) => Math.floor(rate * dt + Math.random());
+    for (let i = some(20 * k); i > 0; i--) this.spawn({ x: x + rand(-0.16, 0.16) * (0.7 + k), y: y + rand(-0.05, 0.1), z: z + rand(-0.08, 0.12), vy: rand(0.55, 1.15) * (0.8 + k * 0.4), life: rand(0.45, 0.85), size: rand(0.24, 0.44) * (0.55 + k * 0.75), grow: -0.28, col: Math.random() < 0.35 ? C.ember : col, add: 0.85, alpha: 0.9, cell: S.flame, angle: rand(-0.25, 0.25) });
+    for (let i = some(5 * k); i > 0; i--) this.spawn({ x, y: y + 0.45, z, vx: 0.28, vy: rand(0.65, 1.05), life: rand(1.8, 3), size: 0.24, grow: 0.42, col: C.smoke, alpha: 0.5, cell: S.smoke, spin: rand(-0.6, 0.6), angle: Math.random() * 6 });
+    if (Math.random() < dt * 3 * k) this.spawn({ x, y: y + 0.2, z, vx: rand(-0.3, 0.5), vy: rand(1, 2), life: rand(0.7, 1.3), size: 0.035, col: C.ember, add: 1, cell: S.glow });
   }
   smokeWisp(x, y, z, dt) { if (Math.random() < dt * 2) this.spawn({ x, y, z, vx: 0.18, vy: rand(0.35, 0.55), life: 2.6, size: 0.08, grow: 0.15, col: [0.72, 0.7, 0.68], alpha: 0.24, cell: S.smoke, spin: 0.3 }); }
 

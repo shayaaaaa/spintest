@@ -60,7 +60,7 @@ export class Minimap {
     this._drawFog(c, fog, n);
 
     const dot = (x, y, r, col) => { c.fillStyle = '#000'; c.fillRect((x * k) - r - px * 0.7, (y * k) - r - px * 0.7, r * 2 + px * 1.4, r * 2 + px * 1.4); c.fillStyle = col; c.fillRect(x * k - r, y * k - r, r * 2, r * 2); };
-    for (const e of game.store.resourceNodes) if (e.resourceType !== 'lumber' && e.amount > 0 && seen(e) !== Visibility.HIDDEN) dot(e.x, e.y, 2 * px, '#ffd42a');
+    for (const e of game.store.resourceNodes) if (e.resourceType !== 'lumber' && e.amount > 0) dot(e.x, e.y, 2 * px, '#ffd42a');
     for (const kind of ['building', 'unit']) for (const e of game.store.all) {
       if (e.kind !== kind || e.hp <= 0) continue;
       if (e.ownerId !== game.localPlayerId) { const v = seen(e); if (kind === 'building' ? v === Visibility.HIDDEN : v !== Visibility.VISIBLE) continue; }
@@ -75,7 +75,7 @@ export class Minimap {
 
   _drawFog(c, fog, n) {
     const s = this.shade.getContext('2d'), im = this.fogPixels ||= s.createImageData(this.shade.width, this.shade.height);
-    for (let i = 0; i < fog.grid.length; i++) im.data[i * 4 + 3] = [255, 118, 0][fog.grid[i]];
+    for (let i = 0; i < fog.grid.length; i++) im.data[i * 4 + 3] = [178, 98, 0][fog.grid[i]];
     s.putImageData(im, 0, 0);
     c.imageSmoothingEnabled = true; c.drawImage(this.shade, 0, 0, n, n);
   }

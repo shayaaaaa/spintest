@@ -1,17 +1,15 @@
-import { createBuilding } from '../entities/Building.js';
+import { placeBuilding, nearestWorker } from '../systems/BuildSystem.js';
 import { canAfford } from '../systems/ProductionSystem.js';
 
-// Touch-friendly build placement: tap "Build: X" -> ghost footprint appears
-// (drag repositions it, handled in InputMapper), confirm/cancel via UI
-// buttons or tapping the ghost. Construction then progresses automatically
-// over time (ProductionSystem) — no separate "worker walks to site" step,
-// which keeps the touch flow to a single confirm tap.
+// Placing a building by touch: choosing one puts a see-through copy on the
+// ground, which can be dragged about; tapping it (or the button) commits, and
+// the worker sets off.
 export function startPlacement(ctx, view, ownerId, buildingTypeId) {
   const race = ctx.racesById[ctx.players[ownerId].raceId];
   const def = race.buildings[buildingTypeId];
   if (!def) return;
   const footprint = def.footprint || { w: 2, h: 2 };
-  const spot = findNearestOpenSpot(ctx, footprint, view.camera.x, view.camera.y);
+  const spot = findNearestOpenSpot(ctx, ownerId, footprint, view.camera.x, view.camera.y);
   view.buildGhost = {
     ownerId, typeId: buildingTypeId, def,
     footprint,
@@ -25,13 +23,17 @@ export function startPlacement(ctx, view, ownerId, buildingTypeId) {
 // but that's exactly where the player's town hall (or now, trees) tend to
 // sit, so a blind default there is usually invalid on the very first frame.
 // Search outward in rings for the nearest fully-walkable footprint instead.
-function findNearestOpenSpot(ctx, footprint, cx, cy) {
+function findNearestOpenSpot(ctx, ownerId, footprint, cx, cy) {
   const isOpen = (topLeftX, topLeftY) => {
     for (let y = topLeftY; y < topLeftY + footprint.h; y++) {
       for (let x = topLeftX; x < topLeftX + footprint.w; x++) {
         if (!ctx.map.grid.isWalkable(x, y)) return false;
       }
     }
+    // Not across the path between the mine and the hall.
+    const mx = topLeftX + footprint.w / 2, my = topLeftY + footprint.h / 2;
+    for (const n of ctx.store.resourceNodes) if (n.resourceType !== 'lumber' && Math.hypot(n.x - mx, n.y - my) < 3.6) return false;
+    for (const b of ctx.store.buildingsOf(ownerId)) if (Math.max(Math.abs(b.x - mx) - b.footprint.w / 2, Math.abs(b.y - my) - b.footprint.h / 2) < footprint.w / 2 + 1) return false;
     return true;
   };
 
@@ -78,17 +80,10 @@ export function refreshValidity(ctx, ghost) {
 export function confirmPlacement(ctx, view) {
   const ghost = view.buildGhost;
   if (!ghost || !refreshValidity(ctx, ghost)) return { ok: false };
-  const player = ctx.players[ghost.ownerId];
-  for (const [res, amt] of Object.entries(ghost.def.cost || {})) player.resources[res] -= amt;
-
-  const topLeftX = Math.round(ghost.x - ghost.footprint.w / 2);
-  const topLeftY = Math.round(ghost.y - ghost.footprint.h / 2);
-  const building = createBuilding(ctx.store, {
-    ownerId: ghost.ownerId, def: ghost.def, x: ghost.x, y: ghost.y, underConstruction: true,
-  });
-  ctx.map.grid.setRectBlocked(topLeftX, topLeftY, ghost.footprint.w, ghost.footprint.h, true);
-  ctx.eventBus.emit('resourcesChanged', { ownerId: ghost.ownerId });
-  ctx.eventBus.emit('buildingPlaced', { building });
+  const left = Math.round(ghost.x - ghost.footprint.w / 2), top = Math.round(ghost.y - ghost.footprint.h / 2);
+  const chosen = view.selection.entities(ctx.store).filter((u) => u.canBuild && u.ownerId === ghost.ownerId);
+  const worker = nearestWorker(ctx, ghost.ownerId, ghost, chosen) || nearestWorker(ctx, ghost.ownerId, ghost);
+  const building = placeBuilding(ctx, ghost.ownerId, ghost.def, left, top, worker);
   view.buildGhost = null;
   return { ok: true, building };
 }

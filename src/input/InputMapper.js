@@ -1,4 +1,5 @@
-import { orderMove, orderAttackMove, orderAttack, orderGather, setRally } from './orders.js';
+import { orderMove, orderAttackMove, orderAttack, orderGather, orderRepair, setRally } from './orders.js';
+import { needsWork } from '../systems/BuildSystem.js';
 import { castAbility } from '../systems/AbilitySystem.js';
 import { Visibility, tileVisibility } from '../world/FogOfWar.js';
 
@@ -68,7 +69,12 @@ export class InputMapper {
     if (view.targeting) return this.aim(p);
     if (view.buildGhost) return this.placementTap(p);
     const hit = this.pick(p.x, p.y);
-    if (hit && hit.ownerId === game.localPlayerId) return this.select(hit);
+    if (hit && hit.ownerId === game.localPlayerId) {
+      const builders = needsWork(hit) ? this.mine().filter((u) => u.canBuild) : [];
+      if (!builders.length) return this.select(hit);
+      orderRepair(game, builders, hit);
+      return this.onOrder(hit, false);
+    }
     if (this.mine().some((e) => e.kind === 'unit')) return this.command(p, hit);
     if (hit) view.selection.set([hit.id]); else view.selection.clear();
   }
@@ -90,6 +96,7 @@ export class InputMapper {
     if (units.length) {
       if (hit?.kind === 'resourceNode') { orderGather(this.game, units, hit); return this.onOrder(hit, false); }
       if (this.isFoe(hit)) { orderAttack(this.game, units, hit); return this.onOrder(hit, true); }
+      if (needsWork(hit) && units.some((u) => u.canBuild)) { orderRepair(this.game, units.filter((u) => u.canBuild), hit); return this.onOrder(hit, false); }
       orderMove(this.game, units, at.x, at.y);
       return this.onOrder(at, false);
     }
@@ -111,7 +118,7 @@ export class InputMapper {
 
   // ---- after Move, Attack, Gather, Rally or a spell was pressed ----
   aim(p) {
-    const { view, game } = this, t = view.targeting, hit = this.pick(p.x, p.y, t.kind === 'ability' && t.unit ? (e) => e.kind === 'unit' && this.isFoe(e) === !!t.foe : null), at = this.ground(p);
+    const { view, game } = this, t = view.targeting, hit = this.pick(p.x, p.y, this.suits(t)), at = this.ground(p);
     const units = this.mine().filter((e) => e.kind === 'unit');
     if (t.kind === 'move') { orderMove(game, units, at.x, at.y); this.onOrder(at, false); }
     if (t.kind === 'attack') {
@@ -121,6 +128,10 @@ export class InputMapper {
       if (hit?.kind !== 'resourceNode') return this.say(t.hint);
       orderGather(game, units.filter((u) => u.canGather), hit); this.onOrder(hit, false);
     }
+    if (t.kind === 'repair') {
+      if (hit?.ownerId !== game.localPlayerId || !needsWork(hit)) return this.say('That doesn’t need any work.');
+      orderRepair(game, units.filter((u) => u.canBuild), hit); this.onOrder(hit, false);
+    }
     if (t.kind === 'rally') { const b = game.store.get(t.buildingId); if (b) this.rally(b, hit, at); }
     if (t.kind === 'ability') {
       const hero = game.store.get(t.heroId);
@@ -129,6 +140,18 @@ export class InputMapper {
     }
     view.targeting = null;
     this.onChange();
+  }
+
+  // Only what the command could be meant for: a villager standing by a tree
+  // must not get in the way of choosing the tree.
+  suits(t) {
+    const node = (e) => e.kind === 'resourceNode';
+    return {
+      gather: node, rally: node,
+      attack: (e) => this.isFoe(e),
+      repair: (e) => e.ownerId === this.game.localPlayerId && needsWork(e),
+      ability: (e) => e.kind === 'unit' && this.isFoe(e) === !!t.foe,
+    }[t.kind] || null;
   }
 
   // On the ghost builds there; anywhere else brings the ghost over.
@@ -148,7 +171,7 @@ export class InputMapper {
       if (only && !only(e)) continue;
       if (e.kind === 'resourceNode' ? e.amount <= 0 : !(e.hp > 0)) continue;
       if (Math.abs(e.x - on.x) > 5 || e.y - on.y > 5 || on.y - e.y > 5) continue;
-      if (e.ownerId !== game.localPlayerId) {
+      if (e.kind !== 'resourceNode' && e.ownerId !== game.localPlayerId) {
         const v = tileVisibility(fog, e.x, e.y);
         if (e.kind === 'unit' ? v !== Visibility.VISIBLE : v === Visibility.HIDDEN) continue;
       }

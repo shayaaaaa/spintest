@@ -1,6 +1,6 @@
 import { openTreeSide } from '../entities/ResourceNode.js';
 import { enqueueTrain, enqueueResearch, canAfford, currentSupply } from '../systems/ProductionSystem.js';
-import { createBuilding } from '../entities/Building.js';
+import { placeBuilding, orderWork, nearestWorker, hasWorker, needsWork } from '../systems/BuildSystem.js';
 import { issueGatherOrder } from '../systems/GatheringSystem.js';
 
 // Generic, data-driven build-order logic: derives what to do next purely
@@ -41,6 +41,7 @@ export function runEconomyAndBuildOrder(ctx, ownerId, aiState) {
     enqueueTrain(ctx, townHall, race.workerTypeId);
   }
 
+  keepBuilding(ctx, ownerId);
   assignIdleWorkers(ctx, ownerId, townHall);
 
   const prodDefs = productionBuildingDefs(race);
@@ -104,6 +105,16 @@ export function runEconomyAndBuildOrder(ctx, ownerId, aiState) {
   }
 }
 
+// Unfinished or battered buildings with nobody on them, because the worker was
+// killed or never got there, get someone new.
+function keepBuilding(ctx, ownerId) {
+  for (const b of ctx.store.buildingsOf(ownerId)) {
+    if (!needsWork(b) || (!b.underConstruction && b.hp > b.maxHp * 0.8) || hasWorker(ctx, b)) continue;
+    const worker = nearestWorker(ctx, ownerId, b);
+    if (worker) orderWork(ctx, worker, b);
+  }
+}
+
 // Puts anyone standing around to work. Workers keep themselves going from there
 // (GatheringSystem moves them on when a node runs out), so this only ever has
 // to deal with new ones and any whose order was lost.
@@ -149,7 +160,6 @@ function nearTownHall(ctx, townHall, aiState) {
 }
 
 function buildAt(ctx, ownerId, def, spot) {
-  const player = ctx.players[ownerId];
   const footprint = def.footprint || { w: 2, h: 2 };
   const topLeftX = Math.round(spot.x - footprint.w / 2);
   const topLeftY = Math.round(spot.y - footprint.h / 2);
@@ -158,8 +168,6 @@ function buildAt(ctx, ownerId, def, spot) {
       if (!ctx.map.grid.isWalkable(x, y)) return false;
     }
   }
-  for (const [res, amt] of Object.entries(def.cost || {})) player.resources[res] -= amt;
-  createBuilding(ctx.store, { ownerId, def, x: topLeftX + footprint.w / 2, y: topLeftY + footprint.h / 2, underConstruction: true });
-  ctx.map.grid.setRectBlocked(topLeftX, topLeftY, footprint.w, footprint.h, true);
+  placeBuilding(ctx, ownerId, def, topLeftX, topLeftY, nearestWorker(ctx, ownerId, spot));
   return true;
 }

@@ -428,6 +428,12 @@ export class Renderer {
       }
       if (c[clip]) return [clip, v.work, node ? toward(node) : v.yaw];
     }
+    if (u.state === 'building') {
+      const site = game.store.get(u.workingOn), was = v.work || 0;
+      v.work = (was + dt / 1.1) % 1;
+      if (site && was < 0.5 && v.work >= 0.5 && !v.hidden && this._in(u.x, u.y)) { const a = Math.atan2(site.y - u.y, site.x - u.x); this.effects.sparks(u.x + Math.cos(a) * 0.45, this.ground.heightAt(u.x, u.y) + 0.45, u.y + Math.sin(a) * 0.45, 3, COLORS.gold); }
+      if (c.build) return ['build', v.work, site ? toward(site) : v.yaw];
+    }
     if (v.cast > 0) { v.cast -= dt; return ['attack', 1 - Math.max(0, v.cast) / 0.9, face]; }
     if (u.state === 'attacking' && u.dmgMax > 0 && c.attack) {
       const gap = u.cooldown * (u.attackSpeedMultiplier || 1), span = Math.min(gap, 1.05);
@@ -531,12 +537,12 @@ export class Renderer {
   _portrait({ entity, x, y, w, h }, time) {
     const def = this.library.get(this.modelFor(entity));
     if (!def) return;
-    const b = this.stageBatch, v = this.seen.get(entity.id), building = entity.kind !== 'unit';
+    const b = this.stageBatch, v = this.seen.get(entity.id), building = entity.kind === 'building';
     b.begin();
     const team = entity.ownerId === undefined ? undefined : teamOf(this.game, entity.ownerId).rgb;
-    b.add(def.clips.idle, 0, 0, 0, { t: (time / 3.4 + (v?.seed || 0)) % 1, yaw: building ? -0.45 : 0.32, team });
+    b.add(def.clips.idle, 0, 0, 0, { t: (time / 3.4 + (v?.seed || 0)) % 1, yaw: building || entity.kind === 'resourceNode' ? -0.45 : 0.32, team });
     b.end();
-    frame(this.stageLens, def, building, w / h);
+    frame(this.stageLens, this.modelFor(entity), def, building, w / h);
     this._port(x, y, w, h);
     this.gl.setClearColor(0x14100c, 1); this.gl.clear();
     this.gl.render(this.stage, this.stageLens);
@@ -547,7 +553,7 @@ export class Renderer {
   snapshot(name, team, size = 96) {
     const def = this.library.get(name), t = new THREE.WebGLRenderTarget(size, size, { samples: 4 }), b = this.stageBatch;
     b.begin(); b.add(def.clips.idle, 0, 0, 0, { yaw: name.includes(':') ? -0.45 : 0.32, team }); b.end();
-    frame(this.stageLens, def, name.includes(':'), 1);
+    frame(this.stageLens, name, def, name.includes(':'), 1);
     this.gl.setScissorTest(false);
     this.gl.setRenderTarget(t); this.gl.setClearColor(0x2a2118, 1); this.gl.clear(); this.gl.render(this.stage, this.stageLens);
     const px = new Uint8Array(size * size * 4);
@@ -568,19 +574,24 @@ export class Renderer {
   }
 }
 
-function frame(lens, def, building, aspect) {
-  const c = def.clips.idle, h = c.height;
-  lens.aspect = aspect;
-  if (building) { const r = Math.max(h * 0.62, c.width * 0.62) + 0.1; lens.fov = 30; lens.position.set(0, h * 0.5 + r * 1.5, r * 3.4 / Math.min(1, aspect)); lens.lookAt(0, h * 0.46, 0); }
-  else if (c.width > h * 1.25) { const r = Math.max(h, c.width) * 0.5; lens.fov = 28; lens.position.set(0, h * 0.6 + r * 0.7, r * 3.9 / Math.min(1, aspect)); lens.lookAt(0, h * 0.5, 0); }
-  else { const top = Math.min(h, 1.9), d = 0.78 + top * 0.5; lens.fov = 27; lens.position.set(0.04, top * 0.88, d * 1.1); lens.lookAt(0, top * 0.8, 0); } // head and shoulders
+// Portraits of things without a face to fill the frame: how high to look, and
+// how much height to take in.
+const SITTERS = { clanktread: [0.62, 1.5], summonedTurret: [0.62, 1.45], ironclad: [1.2, 1.15], direwolf: [1.0, 1.35], carapaceTitan: [0.78, 0.95], treeD: [1.3, 3], mine: [0.62, 2.1] };
+
+function frame(lens, name, def, building, aspect) {
+  const c = def.clips.idle, h = c.height, sitter = SITTERS[name];
+  lens.aspect = aspect; lens.fov = 28;
+  const back = (span) => span / 2 / Math.tan(14 * Math.PI / 180);
+  if (building) { const r = back(Math.max(h * 1.12, c.width * 1.05 / Math.min(1.1, aspect)) + 0.2); lens.position.set(0, h * 0.5 + r * 0.42, r); lens.lookAt(0, h * 0.47, 0); }
+  else if (sitter) { const r = back(sitter[1] / Math.min(1, aspect)); lens.position.set(0, sitter[0] + r * 0.2, r); lens.lookAt(0, sitter[0], 0); }
+  else { const top = Math.min(h, 1.9), r = back(0.42 + top * 0.26); lens.position.set(0.04, top * 0.87, r); lens.lookAt(0, top * 0.8, 0); } // head and shoulders
   lens.updateProjectionMatrix();
 }
 
 // Where fire takes hold: more places the worse it gets.
 function firesOn(b, height, f) {
-  const n = f < 0.33 ? 4 : f < 0.5 ? 2 : 1, out = [];
-  for (let i = 0; i < n; i++) out.push([(hash(b.id, i, 1) - 0.5) * b.footprint.w * 0.7, height * (0.3 + 0.35 * hash(b.id, i, 2)), (0.1 + hash(b.id, i, 3) * 0.35) * b.footprint.h, 0.5 + (0.66 - f) * 1.1]);
+  const n = (f < 0.33 ? 5 : f < 0.5 ? 3 : 2) - (b.footprint.w < 3 ? 1 : 0), out = [];
+  for (let i = 0; i < n; i++) out.push([(hash(b.id, i, 1) - 0.5) * b.footprint.w * 0.7, height * (0.3 + 0.4 * hash(b.id, i, 2)), (0.24 + hash(b.id, i, 3) * 0.26) * b.footprint.h, 0.5 + (0.66 - f) * 1.1]);
   return out;
 }
 

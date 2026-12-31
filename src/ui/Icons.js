@@ -11,6 +11,9 @@ const PICTURES = {
   learn: ['fire', 45], rally: ['move', 45],
 };
 
+// Drawn from the model because the painted picture shows someone else.
+const SELF_PORTRAIT = new Set(['ironwright']);
+
 export class Icons {
   constructor(pack, renderer) {
     this.pack = pack; this.renderer = renderer;
@@ -20,7 +23,7 @@ export class Icons {
   // { url, hue } for a unit, building, spell or command id.
   get(id, race = null) {
     const [name, hue = 0] = PICTURES[`${id}_${race}`] || PICTURES[id] || [id];
-    const url = this.pack.icons[name];
+    const url = !SELF_PORTRAIT.has(id) && this.pack.icons[name];
     if (url) return { url, hue };
     return { url: this.shot(race ? `${race}:${id}` : id), hue: 0 };
   }

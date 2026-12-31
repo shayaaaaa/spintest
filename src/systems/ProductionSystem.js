@@ -103,21 +103,7 @@ export function updateProduction(ctx, dt) {
   for (const building of ctx.store.all) {
     if (building.kind !== 'building') continue;
 
-    if (building.underConstruction) {
-      if (building.hp <= 0) continue; // destroyed this tick — don't build it back
-      building.constructionProgress += dt / building.constructionTime;
-      building.maxHp = building.constructionMaxHp;
-      // Health is *added* as the work goes on rather than set from progress, so
-      // damage taken while it goes up counts instead of being erased each tick.
-      building.hp = Math.min(building.maxHp, building.hp + building.maxHp * dt / building.constructionTime);
-      if (building.constructionProgress >= 1) {
-        building.underConstruction = false;
-        building.hp = Math.min(building.maxHp, Math.ceil(building.hp));
-        ctx.eventBus.emit('buildingCompleted', { building });
-      }
-      continue;
-    }
-
+    if (building.underConstruction) continue; // see BuildSystem
     if (building.queue.length === 0) continue;
     const job = building.queue[0];
     job.timeLeft -= dt;

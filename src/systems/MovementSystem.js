@@ -144,8 +144,10 @@ export function moveUnitTo(ctx, unit, tx, ty, onArrive = null, settleWithin = 0)
 // following its current path until the new one is ready. For chasing something
 // that moves, where starting over from moveUnitTo would stop it dead for a tick
 // every time its quarry took a step.
-export function redirectUnit(ctx, unit, tx, ty) {
-  unit.moveTarget = { x: tx, y: ty };
+// `sameTrip` keeps the destination object itself, for systems that recognise a
+// journey by it.
+export function redirectUnit(ctx, unit, tx, ty, sameTrip = false) {
+  if (!sameTrip) unit.moveTarget = { x: tx, y: ty };
   requestPathFor(ctx, unit, tx, ty);
 }
 

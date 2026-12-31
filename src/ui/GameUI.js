@@ -33,6 +33,7 @@ export class GameUI {
     paintConsole(el('consoleArt'), L, w, h, dpr, this.race.id, this.pack.rock);
     box('portraitCover', L.portrait); box('portraitHp', L.hp); box('infoPanel', L.info);
     el('gameUI').classList.toggle('tight', L.info.h < 135);
+    el('gameUI').classList.toggle('roomy', L.info.h >= 170);
     this.card.place(L.card);
     this.minimap.place(L.map);
     this.tooltip.place(w - (L.card.x + L.card.b * 4 + 14), h - L.y + 14);

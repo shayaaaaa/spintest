@@ -117,6 +117,7 @@ export class TouchInput {
 
   _onHoldTimeout(pointerId) {
     if (this.mode !== 'pending' || !this.pointers.has(pointerId)) return;
+    if (this.cb.dragSelects?.() === false) return; // placing or aiming: a held finger is still just a finger
     this.mode = 'boxSelect';
     this.cb.onBoxSelectStart?.({ x: this.down.x, y: this.down.y, held: true });
   }

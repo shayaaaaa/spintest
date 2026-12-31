@@ -1,5 +1,6 @@
 import { moveUnitTo, stopUnit } from '../systems/MovementSystem.js';
 import { issueGatherOrder, leaveGatherNode } from '../systems/GatheringSystem.js';
+import { orderWork } from '../systems/BuildSystem.js';
 import { attackMoveTo, clearCombatOrders, setStance } from '../systems/CombatSystem.js';
 
 // Everything the player can tell a group of units to do, whether by tapping
@@ -54,6 +55,15 @@ export function orderGather(ctx, units, node) {
     release(ctx, u);
     if (u.canGather) issueGatherOrder(ctx, u, node);
     else moveUnitTo(ctx, u, node.x, node.y);
+  }
+}
+
+// Workers finish or mend it; soldiers walk over.
+export function orderRepair(ctx, units, building) {
+  for (const u of units) {
+    if (u.canBuild) { orderWork(ctx, u, building); continue; }
+    release(ctx, u);
+    moveUnitTo(ctx, u, building.x, building.y);
   }
 }
 

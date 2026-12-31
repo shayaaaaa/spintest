@@ -16,6 +16,7 @@ import { updateMovement } from '../systems/MovementSystem.js';
 import { updateGathering } from '../systems/GatheringSystem.js';
 import { updateResourceNodes } from '../systems/ResourceNodeSystem.js';
 import { updateProduction } from '../systems/ProductionSystem.js';
+import { orderWork, nearestWorker, updateBuilders } from '../systems/BuildSystem.js';
 import { updateCombat } from '../systems/CombatSystem.js';
 import { updateAbilities } from '../systems/AbilitySystem.js';
 import { updateVisibility } from '../systems/VisibilitySystem.js';
@@ -163,6 +164,11 @@ export class Game {
 
     for (const n of snapshot.resourceNodes) createResourceNode(this.store, n);
     this._pruneFelledTrees();
+    // Who was building what isn't in the save, so the nearest hand takes over.
+    for (const b of this.store.all) {
+      const worker = b.kind === 'building' && b.underConstruction && nearestWorker(this, b.ownerId, b);
+      if (worker) orderWork(this, worker, b);
+    }
 
     this.spatialGrid.rebuild(this.store.all);
   }
@@ -185,6 +191,7 @@ export class Game {
     updateMovement(this, dt);
     updateGathering(this, dt);
     updateResourceNodes(this);
+    updateBuilders(this, dt);
     updateProduction(this, dt);
     updateCombat(this, dt);
     updateAbilities(this, dt);
