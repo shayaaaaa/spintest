@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from '../../vendor/three.min.js';
 import { ModelLibrary, Batch } from './Models.js';
 import { Ground, BORDER, noiseTexture, hash } from './Ground.js';
 import { Sky } from './Sky.js';

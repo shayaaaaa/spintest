@@ -7,7 +7,6 @@
   <meta name="claude:search" content="A 3D real-time strategy game for phones and computers, in the style of Warcraft III. Pick one of three medieval fantasy factions, gather gold and lumber, build a base, train an army, level up a hero with spells, and destroy the computer opponent's base. Seen from above, with forests, day and night, and a stone and gold command console.">
   <link rel="stylesheet" href="src/styles/main.css">
   <link rel="modulepreload" href="vendor/three.min.js">
-  <script type="importmap">{"imports":{"three":"./vendor/three.min.js"}}</script>
 </head>
 <body>
   <div id="app">
@@ -51,6 +50,7 @@
         <button class="war-btn" id="startBtn">Start Battle</button>
         <button class="war-btn hidden" id="resumeBtn">Resume Saved Game</button>
         <button class="war-btn small" id="creditsBtn">Credits</button>
+        <claude-share hidden><button class="war-btn small">Share</button></claude-share>
       </div>
     </div>
 

@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from '../../vendor/three.min.js';
 
 // A day lasts five minutes of game time and is only for show: nothing in the
 // rules reads it. Matches open mid-morning.

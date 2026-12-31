@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from '../../vendor/three.min.js';
 import { WORLD_PARS, world } from './shade.js';
 
 // Every spark, puff, ring and scorch mark is a quad cut from one small sheet

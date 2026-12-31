@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from '../../vendor/three.min.js';
 import { Terrain } from '../world/Map.js';
 import { WORLD_PARS, useWorld, world } from './shade.js';
 

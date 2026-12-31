@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from '../../vendor/three.min.js';
 
 // Everything standing in the world is lit the same way: sun and sky from the
 // renderer, plus two maps laid flat over the ground. One is the fog of war,

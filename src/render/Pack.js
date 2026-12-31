@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from '../../vendor/three.min.js';
 
 // Reads what tools/build_assets.py wrote: world.json says what there is,
 // models.bin holds every model's vertices, img/ the textures and icons.

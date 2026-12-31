@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from '../../vendor/three.min.js';
 import { WORLD_PARS, useWorld } from './shade.js';
 
 // Characters carry their animation as whole meshes, one per keyframe, the way
