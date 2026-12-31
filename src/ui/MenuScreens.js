@@ -1,61 +1,41 @@
 import { hasSavedGame } from '../game/GameState.js';
 
-const RACES = ['cogforge', 'thornback', 'vharn'];
+const show = (id, on) => document.getElementById(id).classList.toggle('hidden', !on);
 
 export class MenuScreens {
-  constructor({ racesById, onStart, onResume, onSave, onQuit, onResumeFromPause }) {
-    this.racesById = racesById;
-    this.selectedRaceId = 'cogforge';
-    this.onStart = onStart;
-    this.onResume = onResume;
-    this.onSave = onSave;
-    this.onQuit = onQuit;
-    this.onResumeFromPause = onResumeFromPause;
-
-    this.mainMenu = document.getElementById('mainMenu');
-    this.pauseMenu = document.getElementById('pauseMenu');
-    this.gameOverScreen = document.getElementById('gameOverScreen');
-    this.raceGrid = document.getElementById('raceGrid');
-    this.resumeBtn = document.getElementById('resumeBtn');
-
-    this._buildRaceGrid();
-    document.getElementById('startBtn').onclick = () => this.onStart(this.selectedRaceId);
-    this.resumeBtn.onclick = () => this.onResume();
-    document.getElementById('pauseBtn').onclick = () => this.showPause();
-    document.getElementById('resumeFromPauseBtn').onclick = () => { this.hidePause(); this.onResumeFromPause(); };
-    document.getElementById('saveBtn').onclick = () => this.onSave();
-    document.getElementById('quitBtn').onclick = () => { this.hidePause(); this.onQuit(); };
-    document.getElementById('playAgainBtn').onclick = () => { this.hideGameOver(); this.onQuit(); };
+  constructor({ racesById, portraitOf, onStart, onResume, onSave, onQuit, onPause, onUnpause }) {
+    this.raceId = 'cogforge';
+    const click = (id, fn) => { document.getElementById(id).onclick = fn; };
+    click('startBtn', () => onStart(this.raceId));
+    click('resumeBtn', onResume);
+    click('creditsBtn', () => { show('mainMenu', false); show('creditsScreen', true); });
+    click('creditsBackBtn', () => { show('creditsScreen', false); show('mainMenu', true); });
+    click('pauseBtn', () => { onPause(); show('pauseMenu', true); });
+    click('resumeFromPauseBtn', () => { show('pauseMenu', false); onUnpause(); });
+    click('saveBtn', (e) => { const b = e.currentTarget; b.textContent = onSave() ? 'Game Saved' : 'Could Not Save'; setTimeout(() => { b.textContent = 'Save Game'; }, 1500); });
+    click('quitBtn', () => { show('pauseMenu', false); onQuit(); });
+    click('playAgainBtn', () => { show('gameOverScreen', false); onQuit(); });
+    this._raceCards(racesById, portraitOf);
   }
 
-  _buildRaceGrid() {
-    this.raceGrid.innerHTML = '';
-    for (const id of RACES) {
-      const race = this.racesById[id];
-      const card = document.createElement('div');
-      card.className = 'race-card' + (id === this.selectedRaceId ? ' selected' : '');
-      card.innerHTML = `<div class="swatch" style="background:${race.color}"></div>${race.name}`;
-      card.onclick = () => {
-        this.selectedRaceId = id;
-        [...this.raceGrid.children].forEach((c) => c.classList.remove('selected'));
-        card.classList.add('selected');
-      };
-      this.raceGrid.appendChild(card);
-    }
+  _raceCards(racesById, portraitOf) {
+    const grid = document.getElementById('raceGrid');
+    grid.replaceChildren(...Object.values(racesById).map((race) => {
+      const card = document.createElement('button');
+      card.className = `race-card${race.id === this.raceId ? ' selected' : ''}`;
+      card.innerHTML = '<img alt=""><h4></h4><p></p>';
+      card.children[0].src = portraitOf(race);
+      card.children[1].textContent = race.name;
+      card.children[2].textContent = race.desc;
+      card.onclick = () => { this.raceId = race.id; for (const c of grid.children) c.classList.toggle('selected', c === card); };
+      return card;
+    }));
   }
 
-  showMainMenu() {
-    this.resumeBtn.classList.toggle('hidden', !hasSavedGame());
-    this.mainMenu.classList.remove('hidden');
+  mainMenu(on) { show('mainMenu', on); if (on) show('resumeBtn', hasSavedGame()); }
+  gameOver(won, text) {
+    document.getElementById('gameOverTitle').textContent = won ? 'Victory!' : 'Defeat!';
+    document.getElementById('gameOverText').textContent = text;
+    show('gameOverScreen', true);
   }
-  hideMainMenu() { this.mainMenu.classList.add('hidden'); }
-
-  showPause() { this.pauseMenu.classList.remove('hidden'); }
-  hidePause() { this.pauseMenu.classList.add('hidden'); }
-
-  showGameOver(won) {
-    document.getElementById('gameOverTitle').textContent = won ? 'Victory!' : 'Defeat';
-    this.gameOverScreen.classList.remove('hidden');
-  }
-  hideGameOver() { this.gameOverScreen.classList.add('hidden'); }
 }

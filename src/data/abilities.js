@@ -2,54 +2,54 @@
 // reference these ids in their `abilities` list; engine code in
 // AbilitySystem.js only knows `effect` names, never a specific ability.
 export const abilities = {
-  // --- Cogforge: Ironwright ---
+  // --- Kingdom: Lord Marshal ---
   overclock: {
-    id: 'overclock', name: 'Overclock', targeting: 'unit', cooldown: 14, cost: { lumber: 25 },
+    id: 'overclock', name: 'Battle Cry', targeting: 'unit', cooldown: 14, cost: { lumber: 25 },
     effect: 'buffAttackSpeed', params: { duration: 8, magnitudePerLevel: 0.12 }, maxLevel: 3,
-    description: 'Boosts a friendly unit’s attack speed for a short time.',
+    description: 'A friendly unit strikes faster for a short time.',
   },
   turretDrop: {
-    id: 'turretDrop', name: 'Turret Drop', targeting: 'point', cooldown: 22, cost: { lumber: 45 },
+    id: 'turretDrop', name: 'Deploy Ballista', targeting: 'point', cooldown: 22, cost: { lumber: 45 },
     effect: 'summonTurret', params: { hpPerLevel: 110, duration: 25 }, maxLevel: 3,
-    description: 'Deploys a temporary autonomous turret at the target point.',
+    description: 'Sets up a ballista at the target point for a short time.',
   },
   forgeRepair: {
-    id: 'forgeRepair', name: 'Forge Repair', targeting: 'unit', cooldown: 10, cost: { lumber: 20 },
+    id: 'forgeRepair', name: 'Blessing', targeting: 'unit', cooldown: 10, cost: { lumber: 20 },
     effect: 'heal', params: { amountPerLevel: 60 }, maxLevel: 3,
-    description: 'Repairs/heals a friendly unit.',
+    description: 'Heals a friendly unit.',
   },
 
-  // --- Thornback: Beastcaller ---
+  // --- Clans: Storm Chieftain ---
   rendingPounce: {
-    id: 'rendingPounce', name: 'Rending Pounce', targeting: 'point', cooldown: 12, cost: { lumber: 30 },
+    id: 'rendingPounce', name: 'Rending Storm', targeting: 'point', cooldown: 12, cost: { lumber: 30 },
     effect: 'damageArea', params: { radius: 2.2, dmgPerLevel: 28 }, maxLevel: 3,
-    description: 'A tamed beast lunges at the target area, clawing all enemies nearby.',
+    description: 'Savages every enemy in the target area.',
   },
   primalHowl: {
-    id: 'primalHowl', name: 'Primal Howl', targeting: 'unit', cooldown: 14, cost: { lumber: 25 },
+    id: 'primalHowl', name: 'War Cry', targeting: 'unit', cooldown: 14, cost: { lumber: 25 },
     effect: 'buffAttackSpeed', params: { duration: 8, magnitudePerLevel: 0.12 }, maxLevel: 3,
-    description: 'Rallies a unit into a faster-striking frenzy.',
+    description: 'A friendly unit strikes faster for a short time.',
   },
   mendFlesh: {
-    id: 'mendFlesh', name: 'Mend Flesh', targeting: 'unit', cooldown: 10, cost: { lumber: 20 },
+    id: 'mendFlesh', name: 'Spirit Mend', targeting: 'unit', cooldown: 10, cost: { lumber: 20 },
     effect: 'heal', params: { amountPerLevel: 65 }, maxLevel: 3,
-    description: 'Channels nature’s vigor to heal a friendly unit.',
+    description: 'Heals a friendly unit.',
   },
 
-  // --- Vharn: Genestitcher ---
+  // --- Coven: Archmagus ---
   causticSpray: {
-    id: 'causticSpray', name: 'Caustic Spray', targeting: 'point', cooldown: 12, cost: { lumber: 30 },
+    id: 'causticSpray', name: 'Blight', targeting: 'point', cooldown: 12, cost: { lumber: 30 },
     effect: 'damageArea', params: { radius: 2.4, dmgPerLevel: 26 }, maxLevel: 3,
-    description: 'Sprays corrosive bile over an area, damaging all enemies caught in it.',
+    description: 'Corrodes every enemy in the target area.',
   },
   neuralLock: {
-    id: 'neuralLock', name: 'Neural Lock', targeting: 'unit', cooldown: 16, cost: { lumber: 35 },
+    id: 'neuralLock', name: 'Bind Soul', targeting: 'unit', cooldown: 16, cost: { lumber: 35 },
     effect: 'stun', params: { durationPerLevel: 1.2 }, maxLevel: 3,
-    description: 'Overloads an enemy’s nervous system, freezing it in place.',
+    description: 'Freezes an enemy where it stands.',
   },
   chitinFrenzy: {
-    id: 'chitinFrenzy', name: 'Chitin Frenzy', targeting: 'unit', cooldown: 14, cost: { lumber: 25 },
+    id: 'chitinFrenzy', name: 'Dark Frenzy', targeting: 'unit', cooldown: 14, cost: { lumber: 25 },
     effect: 'buffAttackSpeed', params: { duration: 8, magnitudePerLevel: 0.12 }, maxLevel: 3,
-    description: 'Induces a mutation-fueled frenzy, quickening a unit’s attacks.',
+    description: 'A friendly unit strikes faster for a short time.',
   },
 };

@@ -1,6 +1,5 @@
 // Tile grid: walkability mask + world<->tile coordinate conversion.
 // One tile = 1 world unit for simplicity.
-export const TILE_SIZE = 32; // pixels at zoom = 1
 
 export class Grid {
   constructor(width, height) {

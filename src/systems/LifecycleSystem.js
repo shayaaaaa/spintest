@@ -1,8 +1,8 @@
 import { leaveGatherNode } from './GatheringSystem.js';
 import { stopUnit } from './MovementSystem.js';
 
-// Handles death/destruction: a short fade-out grace period (for the death
-// animation in EffectsLayer), then actual removal + index cleanup.
+// Handles death/destruction: a short grace period in which
+// the renderer can take over the body, then actual removal + index cleanup.
 const DEATH_FADE_SECONDS = 0.6;
 
 export function updateLifecycle(ctx, dt) {

@@ -1,4 +1,5 @@
 import { moveUnitTo, redirectUnit, stopUnit } from './MovementSystem.js';
+import { distanceToBuilding, spotBeside } from '../world/footprint.js';
 
 // Small, original damage-type vs armor-class multiplier table (a genre
 // mechanic, not protected content) — encourages composing different unit
@@ -67,24 +68,12 @@ export function clearCombatOrders(unit) {
   unit.attackMove = null;
 }
 
-// The tiles a building blocks. Not simply its centre plus or minus half its
-// size: an odd-sized building placed on a whole-number centre sits half a tile
-// off the grid, and what a unit can stand next to is the blocked tiles.
-function blockedRect(building) {
-  const { w, h } = building.footprint;
-  const left = Math.round(building.x - w / 2), top = Math.round(building.y - h / 2);
-  return { left, top, right: left + w, bottom: top + h };
-}
-
 // Distance that has to be covered to hit something. Buildings are measured to
 // the nearest edge of their footprint: their centre is inside blocked ground,
 // so measuring to that puts every building permanently out of melee reach.
 export function reachTo(unit, target) {
   if (target.kind !== 'building') return Math.hypot(target.x - unit.x, target.y - unit.y);
-  const r = blockedRect(target);
-  const dx = Math.max(r.left - unit.x, 0, unit.x - r.right);
-  const dy = Math.max(r.top - unit.y, 0, unit.y - r.bottom);
-  return Math.hypot(dx, dy);
+  return distanceToBuilding(unit.x, unit.y, target);
 }
 
 const isChasing = (unit) => unit.state === 'moving' && unit.moveTarget?.id !== undefined;
@@ -144,31 +133,10 @@ function chase(ctx, unit, target) {
   unit.nextChaseAt = ctx.time + CHASE_INTERVAL;
 }
 
-// Where to stand to hit something. For a building, a tile of its own on the
-// ring around the footprint: sending everyone at the centre resolves to one
-// shared substitute tile, and the whole army jams up against a single wall.
+// Where to stand to hit something: for a building, a tile of its own beside it.
 function approachPoint(ctx, unit, target) {
   if (target.kind !== 'building') return { x: target.x, y: target.y };
-  const { left, top, right, bottom } = blockedRect(target);
-
-  const claimed = new Map();
-  for (const other of ctx.store.unitsOf(unit.ownerId)) {
-    if (other === unit || other.targetId !== target.id) continue;
-    const at = isChasing(other) ? other.moveTarget : other;
-    const key = `${Math.floor(at.x)},${Math.floor(at.y)}`;
-    claimed.set(key, (claimed.get(key) || 0) + 1);
-  }
-
-  let best = null, bestCost = Infinity;
-  for (let ty = top - 1; ty <= bottom; ty++) {
-    for (let tx = left - 1; tx <= right; tx++) {
-      const onRing = tx < left || tx >= right || ty < top || ty >= bottom;
-      if (!onRing || !ctx.map.grid.isWalkable(tx, ty)) continue;
-      const cost = Math.hypot(tx + 0.5 - unit.x, ty + 0.5 - unit.y) + 4 * (claimed.get(`${tx},${ty}`) || 0);
-      if (cost < bestCost) { bestCost = cost; best = { x: tx + 0.5, y: ty + 0.5 }; }
-    }
-  }
-  return best || { x: target.x, y: target.y };
+  return spotBeside(ctx, unit, target, (other) => (other.targetId !== target.id ? null : isChasing(other) ? other.moveTarget : other));
 }
 
 // Nearest enemy worth fighting: anything that moves before any building.

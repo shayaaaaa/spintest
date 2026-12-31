@@ -46,7 +46,7 @@ const EFFECTS = {
     const y = targetSpec?.y ?? hero.y;
     const hp = (def.params.hpPerLevel || 100) * level;
     const turret = ctx.store.add({
-      kind: 'unit', typeId: 'summonedTurret', name: 'Turret', role: 'summon',
+      kind: 'unit', typeId: 'summonedTurret', name: 'Ballista', role: 'summon',
       x, y, renderX: x, renderY: y, facing: 0,
       ownerId: hero.ownerId, hp, maxHp: hp, armor: 2, armorClass: 'fortified',
       dmgMin: 8, dmgMax: 14, dmgType: 'piercing', range: 5, cooldown: 1, sight: 6,

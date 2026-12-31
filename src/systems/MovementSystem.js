@@ -20,6 +20,7 @@ const CROWD_AVOIDANCE_MIN_TRIP = 3;
 // around the obstruction.
 const STUCK_REPATH_SECONDS = 1.2;
 const STUCK_PROGRESS_EPS = 0.08;
+const JAMS_BEFORE_GIVING_WAY = 2;
 // How long a unit sticks with the side it chose to pass an obstacle on.
 const SLIDE_COMMIT_SECONDS = 0.6;
 // Neighbours further off than this can't be reached in one tick at any speed.
@@ -134,6 +135,8 @@ export function moveUnitTo(ctx, unit, tx, ty, onArrive = null, settleWithin = 0)
   unit.slideUntil = 0;
   unit.stuckBest = undefined;
   unit.stuckSince = ctx.time;
+  unit.jams = 0;
+  unit.givingWay = false;
   requestPathFor(ctx, unit, tx, ty);
 }
 
@@ -159,6 +162,7 @@ function requestPathFor(ctx, unit, tx, ty) {
     // Unit may have been given a new order while the request was queued.
     if (unit.state !== 'moving' || !unit.moveTarget || unit.moveTarget.x !== tx || unit.moveTarget.y !== ty) return;
     unit.path = path || [];
+    unit.givingWay = false;
     // A path starts with the tile the unit is already standing on. Walking to
     // that tile's centre achieves nothing and, when neighbours are crowding the
     // unit, may not even be reachable — so start from the first waypoint that
@@ -168,6 +172,25 @@ function requestPathFor(ctx, unit, tx, ty) {
       && unit.path[0].ty === Math.floor(unit.y)) ? 1 : 0;
     unit.finalTargetPrecise = isPreciseFinalTarget(unit.path, tx, ty);
   }, avoidCrowds);
+}
+
+// The least crowded tile next to `unit` that it could step onto.
+function openFloorBeside(ctx, unit) {
+  const tx = Math.floor(unit.x), ty = Math.floor(unit.y);
+  let best = null, bestCost = Infinity;
+  for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+    if (!dx && !dy) continue;
+    const nx = tx + dx, ny = ty + dy;
+    if (!ctx.map.grid.isWalkable(nx, ny)) continue;
+    if (dx && dy && !(ctx.map.grid.isWalkable(nx, ty) && ctx.map.grid.isWalkable(tx, ny))) continue;
+    let cost = 0;
+    for (const other of ctx.spatialGrid.queryRadius(nx + 0.5, ny + 0.5, 1)) {
+      if (other === unit || other.kind !== 'unit' || other.hp <= 0) continue;
+      cost += Math.max(0, 1 - Math.hypot(other.x - nx - 0.5, other.y - ny - 0.5));
+    }
+    if (cost < bestCost) { bestCost = cost; best = { tx: nx, ty: ny }; }
+  }
+  return best;
 }
 
 // True when the path's last waypoint is genuinely the requested tile — i.e.
@@ -239,6 +262,16 @@ export function updateMovement(ctx, dt) {
         continue;
       }
       unit.slideSide = -(unit.slideSide ?? 1); // that way round didn't work; try the other
+      // Several units can each be waiting on the next in a ring, in a gap with
+      // no way round. Someone has to give ground: after a couple of failed
+      // tries a unit steps onto open floor nearby, then sets off again. Odd and
+      // even ids wait different lengths of time so they don't all do it at once.
+      unit.jams = (unit.jams || 0) + 1;
+      if (unit.jams >= JAMS_BEFORE_GIVING_WAY + (unit.id % 2)) {
+        unit.jams = 0;
+        const spot = openFloorBeside(ctx, unit);
+        if (spot) { unit.path = [spot]; unit.pathIndex = 0; unit.finalTargetPrecise = false; unit.givingWay = true; continue; }
+      }
       requestPathFor(ctx, unit, unit.moveTarget.x, unit.moveTarget.y);
       continue;
     }
@@ -247,10 +280,14 @@ export function updateMovement(ctx, dt) {
       unit.pathIndex++;
       unit.stuckBest = undefined;
       unit.stuckSince = ctx.time;
-      if (unit.pathIndex >= unit.path.length) {
-        arrive(ctx, unit);
+      if (unit.pathIndex < unit.path.length) { unit.jams = 0; continue; }
+      if (unit.givingWay) {
+        unit.givingWay = false;
+        unit.path = null; // stand here until the new route comes back
+        requestPathFor(ctx, unit, unit.moveTarget.x, unit.moveTarget.y);
         continue;
       }
+      arrive(ctx, unit);
       continue;
     }
 

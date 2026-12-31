@@ -24,7 +24,7 @@ export function serialize(ctx) {
       buildings.push({
         ownerId: e.ownerId, typeId: e.typeId, x: e.x, y: e.y, hp: e.hp,
         underConstruction: e.underConstruction, constructionProgress: e.constructionProgress,
-        queue: e.queue.map((q) => ({ ...q })),
+        queue: e.queue.map((q) => ({ ...q })), rally: e.rallyPoint && { x: e.rallyPoint.x, y: e.rallyPoint.y },
       });
     } else if (e.kind === 'resourceNode') {
       resourceNodes.push({ resourceType: e.resourceType, amount: e.amount, x: e.x, y: e.y, maxHarvesters: e.maxHarvesters });

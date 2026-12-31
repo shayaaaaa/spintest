@@ -7,7 +7,7 @@ const MOVE_TOLERANCE_PX = 8;
 export class TouchInput {
   constructor(element, callbacks) {
     this.element = element;
-    this.cb = callbacks; // { onTap, onBoxSelectStart, onBoxSelectMove, onBoxSelectEnd, onPan, onPanEnd, onPinch, onPinchEnd }
+    this.cb = callbacks; // { onTap, onOrder, onBoxSelectStart, onBoxSelectMove, onBoxSelectEnd, onPan, onPanEnd, onPinch, onPinchEnd }
     this.pointers = new Map(); // pointerId -> {x,y}
     this.mode = 'idle'; // idle | pending | boxSelect | pan | pinch
     this.down = null; // {x,y,time}
@@ -23,6 +23,8 @@ export class TouchInput {
     element.addEventListener('pointermove', this._onMove);
     element.addEventListener('pointerup', this._onUp);
     element.addEventListener('pointercancel', this._onUp);
+    element.addEventListener('contextmenu', (e) => e.preventDefault());
+    element.addEventListener('wheel', (e) => { e.preventDefault(); const p = this._localPos(e); this.cb.onPinch?.({ scale: Math.exp(-e.deltaY * 0.0015), centerX: p.x, centerY: p.y }); }, { passive: false });
   }
 
   _localPos(e) {
@@ -34,6 +36,12 @@ export class TouchInput {
     this.element.setPointerCapture?.(e.pointerId);
     const pos = this._localPos(e);
     this.pointers.set(e.pointerId, pos);
+    this.mouse = e.pointerType === 'mouse';
+    if (this.mouse && e.button !== 0) { // right or middle: drag to look around, click to give an order
+      this.mode = 'orderPending'; this.button = e.button;
+      this.down = { ...pos, time: performance.now() }; this.lastSingle = pos;
+      return;
+    }
 
     if (this.pointers.size === 1) {
       this.mode = 'pending';
@@ -71,7 +79,7 @@ export class TouchInput {
       // Two-finger drag also pans (midpoint movement), per spec.
       if (this.pinchLastMid) {
         const dx = mid.x - this.pinchLastMid.x, dy = mid.y - this.pinchLastMid.y;
-        if (dx || dy) this.cb.onPan?.({ dx, dy });
+        if (dx || dy) this.cb.onPan?.({ dx, dy, x: mid.x, y: mid.y, fingers: 2 });
       }
       this.pinchLastDist = d;
       this.pinchLastMid = mid;
@@ -83,18 +91,25 @@ export class TouchInput {
     if (this.mode === 'pending') {
       const moved = dist(pos, this.down);
       if (moved > MOVE_TOLERANCE_PX) {
-        // Moved before the hold timer fired — a plain drag, i.e. pan.
+        // Moved before the hold timer fired: a finger pans, a mouse draws a box.
         clearTimeout(this.holdTimer);
+        if (this.mouse && this.cb.dragSelects?.() !== false) {
+          this.mode = 'boxSelect';
+          this.cb.onBoxSelectStart?.({ x: this.down.x, y: this.down.y, held: false });
+          this.cb.onBoxSelectMove?.(pos);
+          return;
+        }
         this.mode = 'pan';
         this.lastSingle = pos;
       }
       return;
     }
 
+    if (this.mode === 'orderPending' && dist(pos, this.down) > MOVE_TOLERANCE_PX) this.mode = 'pan';
     if (this.mode === 'pan') {
       const dx = pos.x - this.lastSingle.x, dy = pos.y - this.lastSingle.y;
       this.lastSingle = pos;
-      this.cb.onPan?.({ dx, dy });
+      this.cb.onPan?.({ dx, dy, x: pos.x, y: pos.y, fingers: 1 });
     } else if (this.mode === 'boxSelect') {
       this.cb.onBoxSelectMove?.({ x: pos.x, y: pos.y });
     }
@@ -103,7 +118,7 @@ export class TouchInput {
   _onHoldTimeout(pointerId) {
     if (this.mode !== 'pending' || !this.pointers.has(pointerId)) return;
     this.mode = 'boxSelect';
-    this.cb.onBoxSelectStart?.({ x: this.down.x, y: this.down.y });
+    this.cb.onBoxSelectStart?.({ x: this.down.x, y: this.down.y, held: true });
   }
 
   _onUp(e) {
@@ -126,8 +141,10 @@ export class TouchInput {
       return;
     }
 
-    if (this.mode === 'pending') {
-      this.cb.onTap?.({ x: this.down.x, y: this.down.y });
+    if (this.mode === 'orderPending') {
+      if (this.button === 2) this.cb.onOrder?.({ x: this.down.x, y: this.down.y });
+    } else if (this.mode === 'pending') {
+      if (e.type !== 'pointercancel') this.cb.onTap?.({ x: this.down.x, y: this.down.y });
     } else if (this.mode === 'boxSelect') {
       const pos = this._localPos(e);
       this.cb.onBoxSelectEnd?.({ x: pos.x, y: pos.y });

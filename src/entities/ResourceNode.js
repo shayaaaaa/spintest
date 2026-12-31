@@ -20,14 +20,6 @@ export function nodeRadiusOf(resourceType) {
   return NODE_RADIUS[resourceType] ?? DEFAULT_NODE_RADIUS;
 }
 
-// ShapeSprites fills a circle covering this fraction of the sprite box, so the
-// box needed to draw a given radius is that radius divided by it.
-const NODE_SPRITE_FILL = 0.46;
-
-export function nodeSpriteBox(node) {
-  return (node.radius ?? DEFAULT_NODE_RADIUS) / NODE_SPRITE_FILL;
-}
-
 // How much a worker brings back per trip, by resource. Gold comes in bigger
 // loads than wood, so a mine pays out faster per round trip than a tree does
 // — a worker's own cargoCapacity still caps it, so a unit that can carry less
@@ -94,6 +86,26 @@ export function harvestSlotPoint(node, slotIndex) {
   const angle = (slotIndex / node.maxHarvesters) * Math.PI * 2;
   const r = (node.radius ?? DEFAULT_NODE_RADIUS) + HARVEST_CONTACT_GAP;
   return { x: node.x + Math.cos(angle) * r, y: node.y + Math.sin(angle) * r };
+}
+
+// Trees grow in dense stands, so which side of one can be worked depends on
+// what has been cut down around it. Nearest open side to (x,y) first; sides
+// `taken` by another worker are passed over. Null when the tree is walled in
+// by its neighbours.
+const TREE_SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+const DIAGONAL_REACH = 0.86; // far enough out to be standing on the next tile
+
+export function openTreeSide(node, grid, x, y, taken = null) {
+  let best = null, bestCost = Infinity;
+  const tx = Math.floor(node.x), ty = Math.floor(node.y), straight = node.radius + HARVEST_CONTACT_GAP;
+  for (const [dx, dy] of TREE_SIDES) {
+    if (!grid.isWalkable(tx + dx, ty + dy)) continue;
+    const diagonal = dx !== 0 && dy !== 0, reach = diagonal ? DIAGONAL_REACH * Math.SQRT1_2 : straight;
+    const p = { x: node.x + dx * reach, y: node.y + dy * reach };
+    const cost = Math.hypot(p.x - x, p.y - y) + (diagonal ? 0.6 : 0);
+    if (cost < bestCost && !taken?.(p)) { bestCost = cost; best = p; }
+  }
+  return best;
 }
 
 // How many workers stand in one row before the queue folds back alongside

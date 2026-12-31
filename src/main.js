@@ -3,172 +3,165 @@ import * as GameState from './game/GameState.js';
 import { GameLoop } from './core/GameLoop.js';
 import { Camera } from './render/Camera.js';
 import { Renderer } from './render/Renderer.js';
-import { createEffectsState, addHitFlash, updateEffects } from './render/layers/EffectsLayer.js';
+import { loadPack } from './render/Pack.js';
 import { TouchInput } from './input/TouchInput.js';
 import { InputMapper } from './input/InputMapper.js';
 import { SelectionManager } from './input/SelectionManager.js';
 import { confirmPlacement, cancelPlacement, refreshValidity } from './input/BuildPlacementController.js';
-import { castAbility } from './systems/AbilitySystem.js';
-import { HUD } from './ui/HUD.js';
-import { ActionBar } from './ui/ActionBar.js';
-import { Minimap } from './ui/Minimap.js';
-import { TooltipCard } from './ui/TooltipCard.js';
+import { GameUI } from './ui/GameUI.js';
+import { Icons } from './ui/Icons.js';
 import { MenuScreens } from './ui/MenuScreens.js';
 
-const canvas = document.getElementById('gameCanvas');
-const renderer = new Renderer(canvas);
-
-let game = null;
-let view = null;
-let hud = null, actionBar = null, minimap = null, tooltip = null, touchInput = null;
-let loop = null;
-let uiRefreshAccumulator = 0;
-const UI_REFRESH_INTERVAL = 0.15;
+const el = (id) => document.getElementById(id);
+const canvas = el('gameCanvas');
+let pack, renderer, icons, menus, loop;
+let game = null, view = null, ui = null;
+let gestures = null; // what a touch means right now; null while a menu is up
+let demoTime = 0;
 
 function resize() {
-  const w = window.innerWidth, h = window.innerHeight;
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = window.innerWidth, h = window.innerHeight, dpr = Math.min(window.devicePixelRatio || 1, 2);
   renderer.resize(w, h, dpr);
-  if (view) {
-    view.camera.resize(w, h);
-    view.camera.clamp();
-  }
-}
-window.addEventListener('resize', resize);
-window.addEventListener('orientationchange', resize);
-resize();
-
-function otherRaceId(excludeId) {
-  const ids = Object.keys(racesById).filter((id) => id !== excludeId);
-  return ids[Math.floor(Math.random() * ids.length)];
+  if (ui) ui.resize(w, h, dpr);
+  else if (view) { view.camera.setView(0, 0, w, h); view.camera.clamp(); }
 }
 
-function buildView(gameInstance) {
+function makeView() {
   const camera = new Camera(window.innerWidth, window.innerHeight);
-  camera.setBounds(gameInstance.map.width, gameInstance.map.height);
-  const townHall = [...gameInstance.store.buildingsOf(gameInstance.localPlayerId)][0];
-  if (townHall) { camera.x = townHall.x; camera.y = townHall.y; }
-
-  const v = {
-    camera,
-    selection: new SelectionManager(gameInstance.eventBus),
-    dragBox: null,
-    buildGhost: null,
-    abilityTargeting: null,
-    effectsState: createEffectsState(),
-  };
-
-  v.onConfirmPlacement = () => { confirmPlacement(gameInstance, v); actionBar.refresh(); };
-  v.onCancelPlacement = () => { cancelPlacement(v); actionBar.refresh(); };
-  v.onBuildGhostMoved = () => refreshValidity(gameInstance, v.buildGhost);
-  v.onAbilityTarget = (targetSpec) => {
-    const targeting = v.abilityTargeting;
-    if (!targeting) return;
-    const hero = gameInstance.store.get(targeting.heroId);
-    if (hero) castAbility(gameInstance, hero, targeting.abilityId, targetSpec);
-    v.abilityTargeting = null;
-    actionBar.refresh();
-  };
-  v.onLongPressEntity = (entity, screenPos) => tooltip.show(entity, screenPos);
-  v.onLongPressEnd = () => tooltip.hide();
-
-  return v;
+  camera.setBounds(game.map.width, game.map.height);
+  const hall = [...game.store.buildingsOf(game.localPlayerId)].find((b) => b.isTownHall) || game.map.spawnPoints[0];
+  camera.x = hall.x + 1; camera.y = hall.y + 1.5;
+  return { camera, selection: new SelectionManager(game.eventBus), dragBox: null, buildGhost: null, targeting: null, portrait: null, portraitOf: null };
 }
 
-function startGame(localRaceId) {
-  game = new Game({
-    levelId: 'skirmish_1v1',
-    localPlayerId: 0,
-    participants: [
-      { ownerId: 0, raceId: localRaceId, isAI: false },
-      { ownerId: 1, raceId: otherRaceId(localRaceId), isAI: true },
-    ],
-  });
-  afterGameReady();
+const otherRace = (id) => { const rest = Object.keys(racesById).filter((r) => r !== id); return rest[Math.floor(Math.random() * rest.length)]; };
+
+function open(next) {
+  ui?.dispose(); ui = null;
+  game = next;
+  renderer.bind(game);
+  view = makeView();
+  renderer.tick();
 }
 
-function resumeGame() {
-  const snapshot = GameState.loadFromLocalStorage();
-  if (!snapshot) return startGame('cogforge');
-  game = new Game({ levelId: snapshot.levelId, localPlayerId: 0, participants: [] });
-  game.applySnapshot(snapshot);
-  afterGameReady();
-}
-
-function afterGameReady() {
-  window.__game = game; // dev/debug hook, see plan's verification section
-  view = buildView(game);
-  window.__view = view;
+// Behind the main menu two computer players fight it out in a real match.
+function showDemo() {
+  gestures = null;
+  const demo = new Game({ participants: [{ ownerId: 0, raceId: menus?.raceId || 'cogforge', isAI: true }, { ownerId: 1, raceId: 'thornback', isAI: true }] });
+  demo.time = 128; // late afternoon, with the lamps coming on
+  for (let i = 0; i < 20 * 45; i++) demo.tick(0.05);
+  open(demo);
+  renderer.quiet = true;
+  demoTime = 0;
+  el('gameUI').classList.add('hidden');
   resize();
-
-  hud = new HUD(game, view.selection);
-  actionBar = new ActionBar(game, view);
-  minimap = new Minimap(game, view);
-  tooltip = new TooltipCard();
-
-  if (touchInput) {
-    canvas.removeEventListener('pointerdown', touchInput._onDown);
-    canvas.removeEventListener('pointermove', touchInput._onMove);
-    canvas.removeEventListener('pointerup', touchInput._onUp);
-    canvas.removeEventListener('pointercancel', touchInput._onUp);
-  }
-  const inputMapper = new InputMapper(game, view);
-  touchInput = new TouchInput(canvas, inputMapper.callbacks());
-
-  game.eventBus.on('unitDamaged', ({ target }) => addHitFlash(view.effectsState, target.x, target.y));
-  game.eventBus.on('selectionChanged', () => actionBar.refresh());
-  game.eventBus.on('resourcesChanged', () => actionBar.refresh());
-  game.eventBus.on('techResearched', () => actionBar.refresh());
-  game.eventBus.on('gameOver', (result) => {
-    loop.stop();
-    menus.showGameOver(result.winnerId === game.localPlayerId);
-  });
-
-  menus.hideMainMenu();
-  menus.hidePause();
-  hud.refresh();
-  actionBar.refresh();
   loop.start();
 }
 
-function quitToMenu() {
-  if (loop) loop.stop();
-  game = null;
-  view = null;
-  menus.showMainMenu();
+function play(next) {
+  open(next);
+  renderer.quiet = false;
+  window.__game = game; window.__view = view; window.__renderer = renderer; // for the browser tests
+  Object.assign(view, {
+    onConfirmPlacement: () => { if (!confirmPlacement(game, view).ok) ui.message('You can’t build there.'); ui.refresh(); },
+    onCancelPlacement: () => { cancelPlacement(view); ui.refresh(); },
+    onBuildGhostMoved: () => refreshValidity(game, view.buildGhost),
+  });
+  ui = new GameUI(game, view, { pack, icons });
+  gestures = new InputMapper(game, view, {
+    onExplain: (entity, at) => ui.tooltip.entity(entity, at),
+    onExplainEnd: () => ui.tooltip.hide(),
+    onOrder: (at, hostile) => renderer.orderMark(at.x, at.y, hostile),
+    onMessage: (text) => ui.message(text),
+    onChange: () => ui.refresh(),
+  }).callbacks();
+  const over = game;
+  game.eventBus.on('gameOver', ({ winnerId }) => {
+    setTimeout(() => { // long enough to watch the last wall come down
+      if (game !== over) return;
+      loop.stop();
+      const won = winnerId === game.localPlayerId;
+      menus.gameOver(won, won ? 'The enemy’s halls lie in ruins.' : 'Your settlement has fallen.');
+    }, 2500);
+  });
+  menus.mainMenu(false);
+  el('gameUI').classList.remove('hidden');
+  resize();
+  view.camera.zoom = Math.min(1.15, Math.max(0.7, Math.sqrt(view.camera.viewportWidth * view.camera.viewportHeight) / 560));
+  view.camera.clamp();
+  loop.start();
 }
 
-const menus = new MenuScreens({
-  racesById,
-  onStart: (raceId) => startGame(raceId),
-  onResume: () => resumeGame(),
-  onSave: () => { GameState.saveToLocalStorage(game); },
-  onQuit: () => quitToMenu(),
-  onResumeFromPause: () => loop.start(),
-});
+const newMatch = (raceId) => play(new Game({ participants: [{ ownerId: 0, raceId, isAI: false }, { ownerId: 1, raceId: otherRace(raceId), isAI: true }] }));
 
-document.getElementById('pauseBtn').addEventListener('click', () => {
-  if (loop) loop.stop();
-});
+function resumeMatch() {
+  const saved = GameState.loadFromLocalStorage();
+  if (!saved) return newMatch(menus.raceId);
+  const next = new Game({ levelId: saved.levelId, participants: [] });
+  next.applySnapshot(saved);
+  play(next);
+}
 
-loop = new GameLoop({
-  onTick: (dt) => {
-    if (!game) return;
-    game.tick(dt);
-    view.selection.prune(game.store);
-    updateEffects(view.effectsState);
-  },
-  onRender: (alpha) => {
-    if (!game) return;
-    renderer.render(game, view);
-    uiRefreshAccumulator += 1 / 60;
-    if (uiRefreshAccumulator >= UI_REFRESH_INTERVAL) {
-      uiRefreshAccumulator = 0;
-      hud.refresh();
-      actionBar.refresh();
-      minimap.refresh();
-    }
-  },
+function steerWithKeys(dt) {
+  const k = 14 * dt / view.camera.zoom, dx = (keys.has('ArrowRight') - keys.has('ArrowLeft')) * k, dy = (keys.has('ArrowDown') - keys.has('ArrowUp')) * k;
+  if (dx || dy) view.camera.pan(dx, dy);
+}
+const keys = new Set();
+window.addEventListener('keydown', (e) => {
+  keys.add(e.key);
+  if (e.key === 'Escape' && ui) { if (view.buildGhost) view.onCancelPlacement(); else if (view.targeting) view.targeting = null; else ui.card.menu = null; ui.refresh(); }
 });
+window.addEventListener('keyup', (e) => keys.delete(e.key));
+window.addEventListener('blur', () => keys.clear());
 
-menus.showMainMenu();
+async function start() {
+  const fill = el('loadFill');
+  try {
+    pack = await loadPack((f) => { fill.style.width = `${f * 90}%`; });
+    renderer = new Renderer(canvas, el('overlayCanvas'), pack);
+  } catch (err) {
+    console.error(err);
+    el('loadText').textContent = pack ? 'This game needs 3D graphics (WebGL 2), which this browser has turned off or doesn’t support.' : err.message;
+    return;
+  }
+  icons = new Icons(pack, renderer);
+  await document.fonts?.load('16px Marcellus').catch(() => {});
+  fill.style.width = '96%';
+  await new Promise((r) => setTimeout(r, 30));
+
+  let last = performance.now();
+  loop = new GameLoop({
+    onTick: (dt) => {
+      game.tick(dt);
+      renderer.tick();
+      view.selection.prune(game.store);
+    },
+    onRender: (alpha) => {
+      const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000);
+      last = now;
+      if (ui) { steerWithKeys(dt); ui.frame(dt); } else {
+        demoTime += dt; // drift slowly around the settlement
+        view.camera.x = 9 + Math.sin(demoTime * 0.05) * 2.5; view.camera.y = 9.5 + Math.cos(demoTime * 0.05) * 1.5;
+        view.camera.clamp();
+      }
+      renderer.render(view, alpha);
+    },
+  });
+  menus = new MenuScreens({
+    racesById,
+    portraitOf: (race) => icons.shot(Object.keys(race.heroes)[0], 256),
+    onStart: newMatch, onResume: resumeMatch,
+    onSave: () => GameState.saveToLocalStorage(game),
+    onQuit: () => { showDemo(); menus.mainMenu(true); },
+    onPause: () => loop.stop(), onUnpause: () => loop.start(),
+  });
+  new TouchInput(canvas, new Proxy({}, { get: (_, name) => (...args) => gestures?.[name]?.(...args) }));
+  window.addEventListener('resize', resize);
+  window.addEventListener('orientationchange', resize);
+  document.addEventListener('visibilitychange', () => { if (document.hidden && ui && loop.running && !game.gameOver) el('pauseBtn').click(); });
+
+  showDemo();
+  el('loadingScreen').classList.add('hidden');
+  menus.mainMenu(true);
+}
+start();

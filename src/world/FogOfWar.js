@@ -53,3 +53,8 @@ export class FogOfWar {
     this.dirty = true;
   }
 }
+
+export function tileVisibility(fog, wx, wy) {
+  if (!fog) return Visibility.VISIBLE;
+  return fog.at(Math.floor(wx), Math.floor(wy));
+}

@@ -1,5 +1,6 @@
 import { moveUnitTo } from './MovementSystem.js';
-import { canHarvest, carryPerLoad, harvestSlotPoint, queueLinePoint, queueLanePoint, queueLineCoords, queueLineWithRoom, resetQueuePlaces, QUEUE_LANE_TOLERANCE } from '../entities/ResourceNode.js';
+import { distanceToBuilding, spotBeside } from '../world/footprint.js';
+import { canHarvest, carryPerLoad, harvestSlotPoint, openTreeSide, queueLinePoint, queueLanePoint, queueLineCoords, queueLineWithRoom, resetQueuePlaces, QUEUE_LANE_TOLERANCE } from '../entities/ResourceNode.js';
 
 // Halfway to the next row: above this a place belongs to a folded-back row.
 const QUEUE_OUTER_ROW_LATERAL = 0.45;
@@ -8,8 +9,16 @@ const QUEUE_OUTER_ROW_LATERAL = 0.45;
 // next time the line moves it is sent on again anyway.
 const QUEUE_SETTLE = 1.0;
 
+// Two workers cutting neighbouring trees need this much room between them.
+const ELBOW_ROOM = 0.62;
+// How far from the tree it was sent to a worker will go for a free one before
+// it settles for waiting its turn.
+const NEXT_TREE_RANGE = 12;
+
 const HARVEST_SECONDS_PER_LOAD = 4;
-const DEPOSIT_SECONDS = 0.5;
+const DEPOSIT_SECONDS = 0.35;
+// Cargo is handed in on reaching any wall of the Townhall, not at one door.
+const DEPOSIT_REACH = 0.45;
 
 export function issueGatherOrder(ctx, unit, node) {
   if (!unit.canGather) return;
@@ -37,6 +46,15 @@ function routeToNode(ctx, unit, node) {
     return goToDropoff(ctx, unit);
   }
   if (node.amount <= 0) return sendToAnotherNode(ctx, unit, node.resourceType, node.id);
+  if (node.resourceType === 'lumber' && !(canHarvest(node) && standingRoom(ctx, unit, node))) {
+    // Taken, or deep in the forest: the woods are full of other trees.
+    const near = nearestFreeTree(ctx, unit, node);
+    if (near) {
+      unit.order = { type: 'gather', nodeId: near.id };
+      return grantHarvestSlot(ctx, unit, near);
+    }
+    if (!openTreeSide(node, ctx.map.grid, unit.x, unit.y)) return sendToAnotherNode(ctx, unit, 'lumber', node.id);
+  }
   if (canHarvest(node)) {
     grantHarvestSlot(ctx, unit, node);
   } else {
@@ -44,11 +62,35 @@ function routeToNode(ctx, unit, node) {
   }
 }
 
-// Nearest node of the same resource that still has something left in it.
+// Somewhere to stand and cut `node` that no other worker has claimed.
+function standingRoom(ctx, unit, node) {
+  return openTreeSide(node, ctx.map.grid, unit.x, unit.y, (p) => {
+    for (const other of ctx.store.unitsOf(unit.ownerId)) {
+      const spot = other !== unit && other.gatherSpot;
+      if (spot && Math.abs(spot.x - p.x) < ELBOW_ROOM && Math.hypot(spot.x - p.x, spot.y - p.y) < ELBOW_ROOM) return true;
+    }
+    return false;
+  });
+}
+
+function nearestFreeTree(ctx, unit, around) {
+  const near = [];
+  for (const n of ctx.store.resourceNodes) {
+    if (n === around || n.resourceType !== 'lumber' || !canHarvest(n)) continue;
+    const d = Math.hypot(n.x - around.x, n.y - around.y);
+    if (d <= NEXT_TREE_RANGE) near.push({ n, cost: d + 0.35 * Math.hypot(n.x - unit.x, n.y - unit.y) });
+  }
+  near.sort((a, b) => a.cost - b.cost);
+  return near.find(({ n }) => standingRoom(ctx, unit, n))?.n ?? null;
+}
+
+// Nearest node of the same resource that still has something left in it and
+// can be got at.
 function nearestAvailableNode(ctx, unit, resourceType, excludeId) {
   let best = null, bestDist = Infinity;
   for (const n of ctx.store.resourceNodes) {
     if (n.id === excludeId || n.resourceType !== resourceType || n.amount <= 0) continue;
+    if (resourceType === 'lumber' && !openTreeSide(n, ctx.map.grid, unit.x, unit.y)) continue;
     const d = Math.hypot(n.x - unit.x, n.y - unit.y);
     if (d < bestDist) { bestDist = d; best = n; }
   }
@@ -67,6 +109,7 @@ function sendToAnotherNode(ctx, unit, resourceType, excludeId = null) {
   unit.order = null;
   unit.gatherNodeId = null;
   unit.gatherSlot = undefined;
+  unit.gatherSpot = null;
   unit.queueAheadId = null;
 }
 
@@ -81,6 +124,7 @@ function releaseExhaustedQueue(ctx, node) {
     if (!u || u.gatherNodeId !== node.id) continue;
     u.gatherNodeId = null;
     u.gatherSlot = undefined;
+    u.gatherSpot = null;
     u.queueAheadId = null;
     sendToAnotherNode(ctx, u, node.resourceType, node.id);
   }
@@ -98,7 +142,9 @@ function grantHarvestSlot(ctx, unit, node) {
   unit.gatherSlot = slot;
   unit.queueAheadId = null; // heading for the node itself now, not queued behind anyone
   unit.cargoType = node.resourceType;
-  const pt = harvestSlotPoint(node, slot);
+  const pt = (node.resourceType === 'lumber' && (standingRoom(ctx, unit, node) || openTreeSide(node, ctx.map.grid, unit.x, unit.y)))
+    || harvestSlotPoint(node, slot);
+  unit.gatherSpot = pt;
   moveUnitTo(ctx, unit, pt.x, pt.y, (ctx2, u) => {
     u.state = 'gathering';
     u.gatherTimer = HARVEST_SECONDS_PER_LOAD;
@@ -284,18 +330,33 @@ export function leaveGatherNode(ctx, unit) {
   }
   unit.gatherNodeId = null;
   unit.gatherSlot = undefined;
+  unit.gatherSpot = null;
   unit.queueAheadId = null;
 }
 
 function goToDropoff(ctx, unit) {
   const dropoff = nearestDropoff(ctx, unit);
   if (!dropoff) { unit.state = 'idle'; return; }
-  unit.state = 'movingToDropoff';
-  moveUnitTo(ctx, unit, dropoff.x, dropoff.y, (ctx2, u) => beginDeposit(ctx2, u, dropoff));
+  unit.dropoff = null;
+  const spot = spotBeside(ctx, unit, dropoff, (other) => (other.dropoff && other.dropoff.trip === other.moveTarget ? other.moveTarget : null));
+  moveUnitTo(ctx, unit, spot.x, spot.y, (ctx2, u) => beginDeposit(ctx2, u, dropoff));
+  // `trip` is this very walk: once the unit is sent anywhere else its
+  // moveTarget is a different object, and passing the Townhall means nothing.
+  unit.dropoff = { id: dropoff.id, trip: unit.moveTarget };
+}
+
+function reachedDropoff(ctx, unit) {
+  if (!unit.dropoff || unit.state !== 'moving' || unit.moveTarget !== unit.dropoff.trip) return null;
+  const hall = ctx.store.get(unit.dropoff.id);
+  return hall && hall.hp > 0 && distanceToBuilding(unit.x, unit.y, hall) <= DEPOSIT_REACH ? hall : null;
 }
 
 function beginDeposit(ctx, unit, dropoff) {
   unit.state = 'depositing';
+  unit.dropoff = null;
+  unit.path = null;
+  unit.moveTarget = null;
+  unit.onArrive = null;
   unit.depositTimer = DEPOSIT_SECONDS;
   unit.depositBuildingId = dropoff.id;
 }
@@ -317,6 +378,9 @@ export function updateGathering(ctx, dt) {
   for (const unit of ctx.store.all) {
     if (unit.kind !== 'unit') continue;
 
+    const hall = reachedDropoff(ctx, unit);
+    if (hall) beginDeposit(ctx, unit, hall);
+
     if (unit.state === 'gathering') {
       unit.gatherTimer -= dt;
       if (unit.gatherTimer <= 0) {
@@ -335,6 +399,7 @@ export function updateGathering(ctx, dt) {
             node.harvesterIds.delete(unit.id);
             if (unit.gatherSlot !== undefined) node.harvestSlots[unit.gatherSlot] = null;
             unit.gatherSlot = undefined;
+            unit.gatherSpot = null;
             promoteFromQueue(ctx, node);
           }
           goToDropoff(ctx, unit);
@@ -348,6 +413,7 @@ export function updateGathering(ctx, dt) {
         const player = ctx.players[unit.ownerId];
         if (player) player.resources[unit.cargoType] = (player.resources[unit.cargoType] || 0) + unit.cargoAmount;
         ctx.eventBus.emit('resourcesChanged', { ownerId: unit.ownerId });
+        ctx.eventBus.emit('cargoDelivered', { unit, type: unit.cargoType, amount: unit.cargoAmount });
         unit.cargoAmount = 0;
         const node = unit.gatherNodeId ? ctx.store.get(unit.gatherNodeId) : null;
         if (node && node.amount > 0) routeToNode(ctx, unit, node);

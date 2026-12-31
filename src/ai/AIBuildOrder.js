@@ -1,3 +1,4 @@
+import { openTreeSide } from '../entities/ResourceNode.js';
 import { enqueueTrain, enqueueResearch, canAfford, currentSupply } from '../systems/ProductionSystem.js';
 import { createBuilding } from '../entities/Building.js';
 import { issueGatherOrder } from '../systems/GatheringSystem.js';
@@ -133,6 +134,7 @@ function bestNodeFor(ctx, townHall, resourceType, atNode) {
   let best = null, bestCost = Infinity;
   for (const n of ctx.store.resourceNodes) {
     if (n.resourceType !== resourceType || n.amount <= 0) continue;
+    if (resourceType === 'lumber' && !openTreeSide(n, ctx.map.grid, townHall.x, townHall.y)) continue;
     const cost = Math.hypot(n.x - townHall.x, n.y - townHall.y) + CROWDING_COST * (atNode.get(n.id) || 0);
     if (cost < bestCost) { bestCost = cost; best = n; }
   }

@@ -16,10 +16,12 @@ export class GameMap {
     this.terrain = new Uint8Array(this.width * this.height).fill(Terrain.GRASS);
     this.spawnPoints = levelData.spawnPoints || [];
     this.resourceNodeSpecs = levelData.resourceNodes || [];
-    this.trees = levelData.trees || [];
+    this.trees = [...(levelData.trees || [])]; // a copy: felling one must not touch the level itself
 
     this._applyTerrainPatches(levelData.terrainPatches || []);
-    this._applyObstacles(levelData.obstacles || []);
+    this.obstacles = levelData.obstacles || [];
+    this.roads = levelData.roads || [];
+    this._applyObstacles(this.obstacles);
     this._applyTrees(this.trees);
   }
 
@@ -65,6 +67,8 @@ export class GameMap {
     this.grid.setBlocked(tx, ty, false);
     return true;
   }
+
+  isWater(tx, ty) { return this.terrainAt(tx, ty) === Terrain.WATER; }
 
   terrainAt(tx, ty) {
     if (!this.grid.inBounds(tx, ty)) return Terrain.CLIFF;

@@ -3,49 +3,83 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-  <title>Ironmarch Frontier — RTS Prototype</title>
+  <title>Ironmarch Frontier</title>
   <link rel="stylesheet" href="src/styles/main.css">
+  <script type="importmap">{"imports":{"three":"./vendor/three.min.js"}}</script>
 </head>
 <body>
   <div id="app">
     <canvas id="gameCanvas"></canvas>
+    <canvas id="overlayCanvas"></canvas>
+    <div id="safeArea"></div>
 
-    <div id="hud">
-      <div class="resource materials"><span class="dot"></span><span id="hudMaterials">0</span></div>
-      <div class="resource lumber"><span class="dot"></span><span id="hudLumber">0</span></div>
-      <div class="resource population"><span class="icon">👥</span><span id="hudSupply">0 / 0</span></div>
-      <div class="hero-badge" id="heroBadge">
-        <span id="heroLevel">Lv.1</span>
-        <div class="hero-xp-bar"><div class="hero-xp-fill" id="heroXpFill"></div></div>
+    <div id="gameUI" class="hidden">
+      <div id="topBar">
+        <button class="bar-btn" id="pauseBtn">Menu</button>
+        <canvas id="clock"></canvas>
+        <div id="stores">
+          <span title="Gold"><img id="iconGold" alt="Gold"><b id="hudMaterials">0</b></span>
+          <span title="Lumber"><img id="iconLumber" alt="Lumber"><b id="hudLumber">0</b></span>
+          <span title="Army size"><img id="iconFood" alt="Army size"><b id="hudSupply">0/0</b></span>
+        </div>
       </div>
-      <button class="menu-btn" id="pauseBtn">⏸</button>
+      <button id="heroBtn" class="shortcut hidden" aria-label="Select hero"><img alt=""><i><b></b></i><span></span></button>
+      <button id="idleBtn" class="shortcut hidden" aria-label="Next idle worker"><img alt=""><span></span></button>
+      <div id="message" role="status"></div>
+
+      <canvas id="consoleArt"></canvas>
+      <div id="portraitCover"></div>
+      <div id="portraitHp"></div>
+      <canvas id="minimap"></canvas>
+      <div id="infoPanel"></div>
+      <div id="commandCard"></div>
+      <div id="tooltipCard"></div>
     </div>
 
-    <div id="minimap"></div>
-
-    <div id="selectionInfo"></div>
-    <div id="actionBar"></div>
-
-    <div id="tooltipCard"></div>
-
-    <div class="overlay-screen" id="mainMenu">
-      <h1>Ironmarch Frontier</h1>
-      <p>An original real-time strategy prototype — resource gathering, base building, hero units, and skirmish AI. Built for touch.</p>
-      <div class="race-grid" id="raceGrid"></div>
-      <button class="btn" id="startBtn">Start Skirmish</button>
-      <button class="btn secondary hidden" id="resumeBtn">Resume Saved Game</button>
+    <div class="screen" id="loadingScreen">
+      <h1 class="logo">Ironmarch <br>Frontier</h1>
+      <div class="loadbar"><b id="loadFill"></b></div>
+      <p id="loadText">Mustering the troops…</p>
     </div>
 
-    <div class="overlay-screen hidden" id="pauseMenu">
-      <h1>Paused</h1>
-      <button class="btn" id="resumeFromPauseBtn">Resume</button>
-      <button class="btn secondary" id="saveBtn">Save Game</button>
-      <button class="btn danger" id="quitBtn">Quit to Menu</button>
+    <div class="screen hidden" id="mainMenu">
+      <h1 class="logo">Ironmarch <br>Frontier</h1>
+      <div id="raceGrid"></div>
+      <div class="menu-buttons">
+        <button class="war-btn" id="startBtn">Start Battle</button>
+        <button class="war-btn hidden" id="resumeBtn">Resume Saved Game</button>
+        <button class="war-btn small" id="creditsBtn">Credits</button>
+      </div>
     </div>
 
-    <div class="overlay-screen hidden" id="gameOverScreen">
-      <h1 id="gameOverTitle">Victory!</h1>
-      <button class="btn" id="playAgainBtn">Back to Menu</button>
+    <div class="screen dim hidden" id="pauseMenu">
+      <div class="plaque">
+        <h2>Game Paused</h2>
+        <button class="war-btn" id="resumeFromPauseBtn">Return to Game</button>
+        <button class="war-btn" id="saveBtn">Save Game</button>
+        <button class="war-btn" id="quitBtn">Quit to Menu</button>
+      </div>
+    </div>
+
+    <div class="screen dim hidden" id="gameOverScreen">
+      <div class="plaque">
+        <h2 id="gameOverTitle">Victory!</h2>
+        <p id="gameOverText"></p>
+        <button class="war-btn" id="playAgainBtn">Continue</button>
+      </div>
+    </div>
+
+    <div class="screen dim hidden" id="creditsScreen">
+      <div class="plaque">
+        <h2>Credits</h2>
+        <div class="credits">
+          <p>Units, most buildings, command icons and unit portraits come from <b>MegaGlest</b>, by The Glest Team and The MegaGlest Team (Titus Tscharntke, Philipp Tscharntke, Raphael Schröder, Jacob Vejvoda and others).</p>
+          <p>The town hall, barracks, trees, rocks and ground come from <b>0 A.D.</b>, by Wildfire Games.</p>
+          <p>Both are used under the <b>Creative Commons Attribution-ShareAlike 3.0</b> licence, recoloured and resized for this game. The game’s art is shared under the same licence.</p>
+          <p>Drawn with three.js. Lettering is Marcellus and Cinzel, under the SIL Open Font License.</p>
+        </div>
+        <button class="war-btn" id="creditsBackBtn">Back</button>
+      </div>
     </div>
   </div>
 

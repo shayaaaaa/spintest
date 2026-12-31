@@ -79,8 +79,7 @@ export class Game {
     }
 
     // Every tree is also a harvestable lumber node, positioned at the tile
-    // center to match where the tree sprite is actually drawn — the
-    // visual is TerrainLayer.js's tree, this is just the gather mechanic.
+    // center, where it is drawn.
     for (const tree of level.trees || []) {
       createResourceNode(this.store, {
         resourceType: 'lumber', amount: LUMBER_PER_TREE,
@@ -141,6 +140,7 @@ export class Game {
       building.hp = b.hp;
       building.constructionProgress = b.constructionProgress;
       building.queue = b.queue;
+      building.rallyPoint = b.rally || null;
       this.map.grid.setRectBlocked(
         Math.round(b.x - def.footprint.w / 2), Math.round(b.y - def.footprint.h / 2),
         def.footprint.w, def.footprint.h, true,
