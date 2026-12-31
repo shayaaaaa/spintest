@@ -100,10 +100,11 @@ export class InputMapper {
     const hit = p.touch ? this.under?.any : this.pick(p.x, p.y), own = hit?.ownerId === game.localPlayerId, before = this.lastTap, now = p.at;
     this.lastTap = null;
     if (before && (p.from ?? now) - before.at < DOUBLE_TAP_SECONDS && Math.hypot(p.x - before.x, p.y - before.y) < DOUBLE_TAP_PX) {
-      // Someone on the move has walked on, or a comrade has stepped into the
-      // way: what counts is who the first tap was on.
+      // Someone on the move has walked on, a comrade has stepped into the way or
+      // it's the town hall they were passing: with a finger, what counts is who
+      // the first tap was on. A mouse can well mean the one next to them.
       const first = game.store.get(before.id);
-      if (first?.hp > 0 && (!own || hit.typeId === first.typeId)) return this.selectKind(first, p.touch);
+      if (first?.hp > 0 && (p.touch || !own || hit.typeId === first.typeId)) return this.selectKind(first, p.touch);
     }
     if (own) {
       const builders = !p.touch && needsWork(hit) ? this.mine().filter((u) => u.canBuild) : [];
