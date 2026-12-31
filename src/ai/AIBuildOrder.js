@@ -1,7 +1,7 @@
 import { openTreeSide } from '../entities/ResourceNode.js';
 import { enqueueTrain, enqueueResearch, canAfford, currentSupply } from '../systems/ProductionSystem.js';
 import { placeBuilding, orderWork, nearestWorker, hasWorker, needsWork } from '../systems/BuildSystem.js';
-import { issueGatherOrder } from '../systems/GatheringSystem.js';
+import { assignedNode, issueGatherOrder } from '../systems/GatheringSystem.js';
 import { siteProblem } from '../world/footprint.js';
 
 // Generic, data-driven build-order logic: derives what to do next purely
@@ -132,6 +132,11 @@ function assignIdleWorkers(ctx, ownerId, townHall) {
     atNode.set(node.id, (atNode.get(node.id) || 0) + 1);
     if (node.resourceType === 'lumber') onLumber++;
   }
+  // After a raid only woodcutters may be left, and without gold there is no
+  // replacing anybody: one of them goes down the mine.
+  const jobs = workers.map((w) => assignedNode(ctx, w)?.resourceType), cutter = !jobs.includes('materials') && workers[jobs.indexOf('lumber')];
+  const mine = cutter && bestNodeFor(ctx, townHall, 'materials', atNode);
+  if (mine) issueGatherOrder(ctx, cutter, mine);
   for (const w of workers) {
     if (w.state !== 'idle') continue;
     // Someone mines first, so there is an income at all; then the lumber quota.

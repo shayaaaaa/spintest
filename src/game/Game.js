@@ -175,13 +175,13 @@ export class Game {
 
     for (const n of snapshot.resourceNodes) createResourceNode(this.store, n);
     this._pruneFelledTrees();
-    this._resumeJobs(jobs);
+    this._resumeJobs(jobs, !(snapshot.version >= 2));
 
     this.spatialGrid.rebuild(this.store.all);
   }
 
   // Sends everyone back to what they were doing when the game was saved.
-  _resumeJobs(jobs) {
+  _resumeJobs(jobs, olderSave) {
     const at = new Map();
     for (const e of this.store.all) if (e.kind !== 'unit') at.set(`${e.kind === 'building'}:${e.x},${e.y}`, e);
     const find = (building, p) => p && at.get(`${building}:${p.x},${p.y}`);
@@ -196,6 +196,7 @@ export class Game {
       if (go) moveUnitTo(this, unit, go.x, go.y, null, CLOSE_ENOUGH);
     }
     // Older saves don't say who was building what, so the nearest hand takes over.
+    if (!olderSave) return;
     for (const b of this.store.all) {
       const worker = b.kind === 'building' && b.underConstruction && !hasWorker(this, b) && nearestWorker(this, b.ownerId, b);
       if (worker) orderWork(this, worker, b);

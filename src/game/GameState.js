@@ -55,7 +55,7 @@ export function serialize(ctx) {
     }
   }
 
-  return { version: 1, levelId: ctx.levelId, time: ctx.time, players, units, buildings, resourceNodes };
+  return { version: 2, levelId: ctx.levelId, time: ctx.time, players, units, buildings, resourceNodes };
 }
 
 export function saveToLocalStorage(ctx) {

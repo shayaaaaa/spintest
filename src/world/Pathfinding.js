@@ -80,6 +80,7 @@ export function findPath(grid, sx, sy, gx, gy, maxNodes = 2000, occupied = null)
   // steer-and-arrive logic in updateMovement cover that last stretch, the
   // same as it would for any other final waypoint.
   if (sx === gx && sy === gy) return [{ tx: gx, ty: gy }];
+  if (!grid.isWalkable(sx, sy)) return wayOut(grid, sx, sy, gx, gy, maxNodes, occupied);
 
   const open = new MinHeap();
   const key = (x, y) => y * grid.width + x;
@@ -119,6 +120,24 @@ export function findPath(grid, sx, sy, gx, gy, maxNodes = 2000, occupied = null)
     }
   }
   return null; // no path found within budget
+}
+
+// For someone standing where a building has just been staked out: straight to
+// the nearest open ground that isn't a dead end, and on from there. A search
+// from tile to tile can't start in the middle of a site, with no open tile
+// beside it.
+const WAY_OUT_RADIUS = 4;
+function wayOut(grid, sx, sy, gx, gy, maxNodes, occupied) {
+  const exits = [];
+  for (let y = sy - WAY_OUT_RADIUS; y <= sy + WAY_OUT_RADIUS; y++) for (let x = sx - WAY_OUT_RADIUS; x <= sx + WAY_OUT_RADIUS; x++) {
+    if (grid.isWalkable(x, y)) exits.push({ tx: x, ty: y, cost: Math.hypot(x - sx, y - sy) + 0.2 * Math.hypot(x - gx, y - gy) });
+  }
+  exits.sort((a, b) => a.cost - b.cost);
+  for (const { tx, ty } of exits.slice(0, 8)) {
+    const on = findPath(grid, tx, ty, gx, gy, maxNodes, occupied);
+    if (on) return [{ tx: sx, ty: sy }, ...on];
+  }
+  return exits.length ? [{ tx: sx, ty: sy }, { tx: exits[0].tx, ty: exits[0].ty }] : null;
 }
 
 function reconstruct(cameFrom, endNode, key) {

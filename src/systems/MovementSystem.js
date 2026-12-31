@@ -171,6 +171,7 @@ function requestPathFor(ctx, unit, tx, ty) {
     // Unit may have been given a new order while the request was queued.
     if (unit.state !== 'moving' || !unit.moveTarget || unit.moveTarget.x !== tx || unit.moveTarget.y !== ty) return;
     unit.path = path || [];
+    unit.turnedAt = undefined;
     unit.givingWay = false;
     // A path starts with the tile the unit is already standing on. Walking to
     // that tile's centre achieves nothing and, when neighbours are crowding the
@@ -202,22 +203,38 @@ function openFloorBeside(ctx, unit) {
   return best;
 }
 
-// Comrades standing about in the way of someone who can't get past step off to
-// the side, or a few soldiers at a mine could wall a worker in for good. They
-// don't come back afterwards, so nobody is ever shuffled to and fro.
-function askAside(ctx, unit, dirX, dirY) {
-  for (const other of ctx.spatialGrid.queryRadius(unit.x, unit.y, MAX_UNIT_DIAMETER * 1.5)) {
+// Whoever comes to rest inside something solid, a site staked out round them as
+// they ran through it say, walks on to the nearest open ground.
+function stepOut(ctx, unit) {
+  const tx = Math.floor(unit.x), ty = Math.floor(unit.y);
+  let best = null, bestDist = Infinity;
+  for (let y = ty - 4; y <= ty + 4; y++) for (let x = tx - 4; x <= tx + 4; x++) {
+    const d = Math.hypot(x + 0.5 - unit.x, y + 0.5 - unit.y);
+    if (d < bestDist && ctx.map.grid.isWalkable(x, y)) { bestDist = d; best = { x: x + 0.5, y: y + 0.5 }; }
+  }
+  if (best) moveUnitTo(ctx, unit, best.x, best.y);
+}
+
+// Comrades standing about in the way of someone who can't get past step off the
+// route, or a few soldiers at a mine could wall a worker in for good. They don't
+// come back afterwards, so nobody is ever shuffled to and fro.
+function askAside(ctx, unit) {
+  const route = unit.path.slice(unit.pathIndex, unit.pathIndex + 3).map((p) => ({ x: p.tx + 0.5, y: p.ty + 0.5 }));
+  const toRoute = (x, y) => Math.min(...route.map((p) => Math.hypot(p.x - x, p.y - y)));
+  for (const other of ctx.spatialGrid.queryRadius(unit.x, unit.y, 2)) {
     if (other === unit || other.kind !== 'unit' || other.hp <= 0 || other.ownerId !== unit.ownerId) continue;
     if (other.state !== 'idle' || other.stance === 'holdPosition' || !(other.speed > 0)) continue;
-    const vx = other.x - unit.x, vy = other.y - unit.y, ahead = vx * dirX + vy * dirY;
-    if (ahead <= 0 || Math.hypot(vx, vy) > contactDistance(unit, other) + CLIP_RANGE) continue;
-    const side = Math.sign(vx * -dirY + vy * dirX) || 1;
-    for (const [sx, sy] of [[-dirY * side, dirX * side], [dirY * side, -dirX * side], [dirX, dirY]]) {
-      const x = other.x + sx * STEP_ASIDE, y = other.y + sy * STEP_ASIDE;
+    const need = contactDistance(unit, other), gap = Math.hypot(other.x - unit.x, other.y - unit.y);
+    const touching = gap < need + CLIP_RANGE && (other.x - unit.x) * (route[0].x - unit.x) + (other.y - unit.y) * (route[0].y - unit.y) > 0;
+    if (!touching && toRoute(other.x, other.y) > need) continue;
+    let best = null, bestRoom = -Infinity;
+    for (let k = 0; k < 8; k++) {
+      const x = other.x + Math.cos(k * Math.PI / 4) * STEP_ASIDE, y = other.y + Math.sin(k * Math.PI / 4) * STEP_ASIDE;
       if (!ctx.map.grid.isWalkable(Math.floor(x), Math.floor(y))) continue;
-      moveUnitTo(ctx, other, x, y, null, STEP_ASIDE);
-      break;
+      const room = toRoute(x, y) + 0.5 * Math.min(2, Math.hypot(x - unit.x, y - unit.y));
+      if (room > bestRoom) { bestRoom = room; best = { x, y }; }
     }
+    if (best) moveUnitTo(ctx, other, best.x, best.y, null, STEP_ASIDE);
   }
 }
 
@@ -253,7 +270,9 @@ export function updateMovement(ctx, dt) {
   ctx.pathQueue.drain(stationaryOccupancy(ctx));
 
   for (const unit of ctx.store.all) {
-    if (unit.kind !== 'unit' || unit.state !== 'moving') continue;
+    if (unit.kind !== 'unit') continue;
+    if (unit.state === 'idle' && unit.speed > 0 && unit.hp > 0 && !ctx.map.grid.isWalkable(Math.floor(unit.x), Math.floor(unit.y))) stepOut(ctx, unit);
+    if (unit.state !== 'moving') continue;
     if (unit.stunnedUntil && unit.stunnedUntil > ctx.time) continue;
     if (!unit.path) continue; // path still pending
 
@@ -304,7 +323,7 @@ export function updateMovement(ctx, dt) {
       // tries a unit steps onto open floor nearby, then sets off again. Odd and
       // even ids wait different lengths of time so they don't all do it at once.
       unit.jams = (unit.jams || 0) + 1;
-      askAside(ctx, unit, dx / dist, dy / dist);
+      askAside(ctx, unit);
       if (unit.jams >= JAMS_BEFORE_GIVING_WAY + (unit.id % 2)) {
         unit.jams = 0;
         const spot = openFloorBeside(ctx, unit);
@@ -464,14 +483,23 @@ function clipToContact(ctx, unit, sx, sy) {
 
 // Making way for someone mustn't put a unit into a wall, the lake or the edge
 // of the map. If the step would, it goes straight on instead, or failing that
-// along the obstacle. Whoever is somehow inside one already may walk out.
+// along the obstacle. When along the obstacle would mean back the way it came,
+// it was rounding its neighbour on the wrong side: it turns to the other one,
+// once per waypoint. Whoever is somehow inside something already may walk out.
 function keepOnOpenGround(ctx, unit, [mx, my], dirX, dirY) {
   const open = (x, y) => ctx.map.grid.isWalkable(Math.floor(x), Math.floor(y));
   if (open(unit.x + mx, unit.y + my) || !open(unit.x, unit.y)) return [mx, my];
   const len = Math.hypot(mx, my);
   for (const [sx, sy] of [[dirX * len, dirY * len], [mx, 0], [0, my]]) {
     const [ax, ay] = clipToContact(ctx, unit, sx, sy); // nor into anybody else
-    if (open(unit.x + ax, unit.y + ay)) return [ax, ay];
+    if (!open(unit.x + ax, unit.y + ay)) continue;
+    if (ax * dirX + ay * dirY < 0 && unit.turnedAt !== unit.pathIndex) {
+      unit.turnedAt = unit.pathIndex;
+      unit.slideSide = -unit.slideSide;
+      unit.slideUntil = ctx.time + SLIDE_COMMIT_SECONDS;
+      return [0, 0];
+    }
+    return [ax, ay];
   }
   return [0, 0];
 }
