@@ -203,11 +203,11 @@ export class HordeBot extends Bot {
     this.learn(0, p.x, r);
   }
 
-  // One zombie for each of the crates that open the match, once it is down; it takes a moment to notice, as a player does.
+  // One zombie for each crate of the two big drops, once it is down; it takes a moment to notice, as a player does.
   fetch() {
     const D = this.D;
     for (const C of D.boxes) {
-      if (D.t > 45 || C.y > 0 || C.asked) continue;
+      if (D.t > 95 || C.y > 0 || C.asked) continue;
       C.see ??= D.t + rand(0.5, 3.5);
       if (D.t < C.see || D.brains < duelUnit('walker').cost) continue;
       C.asked = true;

@@ -12,7 +12,7 @@ const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 const lerp = (a, b, t) => a + (b - a) * t;
 const V = new THREE.Vector3(), V2 = new THREE.Vector3(), COL = new THREE.Color();
 
-export const PVP_VERSION = 3;   // both phones must agree on the rules and the messages: raise it when either changes
+export const PVP_VERSION = 4;   // both phones must agree on the rules and the messages: raise it when either changes
 
 export const DUEL = {
   wall: 3000, wallStep: 1000,
@@ -23,7 +23,8 @@ export const DUEL = {
   maxUnits: 90,                      // of the horde on the field at once
   ready: 3.5,                        // seconds to get ready
   moonEvery: 180, moonFor: 30,       // blood moon: both earn double
-  crateFirst: 1.5, crateOpen: 7, crateGap: 2, crateEvery: 55,    // supply crates: seven to open the match (they land 7 to 19 seconds in), later one at a time
+  crateDrops: [[1.5, 7], [56, 5]],   // supply crates, [second, how many]: seven to open the match (they land at 0:07 to 0:19) and five at 1:02 to 1:10
+  crateGap: 2, crateEvery: 55,       // seconds between the crates of a drop; later they come one at a time
   alarm: 0.15,                       // of the wall left: the sniper's screen flashes red
   // As the match goes on the horde gets tougher and hungrier by itself, so no wall holds for ever (per minute, and its square).
   tough: [0.04, 0.13], hungry: [0.1, 0.08],
@@ -167,7 +168,7 @@ export const DuelMixin = {
       cash: DUEL.cash, brains: DUEL.brains, income: DUEL.brainRate,
       lv: { sniper: Object.fromEntries(SHOP.sniper.map(i => [i.key, 0])), horde: Object.fromEntries(SHOP.horde.map(i => [i.key, 0])) },
       bag: { flare: 1, strike: 0 }, wait: { fog: 0, decoy: 0, roar: 0 }, cardCD: {},
-      moon: false, moonK: 0, fogK: 0, flareT: 0, boxes: [], drops: [], boxIds: 0, opened: new Set(), crateT: DUEL.crateFirst, crates: { sniper: 0, horde: 0 },
+      moon: false, moonK: 0, fogK: 0, flareT: 0, boxes: [], drops: [], boxIds: 0, opened: new Set(), dropN: 0, crateT: DUEL.crateEvery, crates: { sniper: 0, horde: 0 },
       sel: 'walker', pack: 1, sent: 0, count: 0, tick: 4, shopping: false, flags: 0,
       puppets: new Map(), gone: new Set(),
     };
@@ -396,7 +397,8 @@ export const DuelMixin = {
     for (const z of this.zombies) if (z.alive && z.decoy && z.state === 'attack') { z.hp = 0; z.die(new THREE.Vector3(0, 0, -1), {}, 0); }
     // supplies
     if (D.drops.length) { if (D.t >= D.drops[0].t) { const { x, z } = D.drops.shift(), hp = 260 * (1 + 0.3 * min); this.duelCrate({ x, z, y: 34, hp, max: hp }); } }
-    else if (!D.boxes.length && (D.crateT -= dt) <= 0) { D.crateT = DUEL.crateEvery; this.duelDrop(D.boxIds ? 1 : DUEL.crateOpen); }
+    else if (D.dropN < DUEL.crateDrops.length) { const [t, n] = DUEL.crateDrops[D.dropN]; if (D.t >= t) { D.dropN++; this.duelDrop(n); } }
+    else if (!D.boxes.length && (D.crateT -= dt) <= 0) { D.crateT = DUEL.crateEvery; this.duelDrop(1); }
     if (D.boxes.length) {
       for (const C of D.boxes) C.y = Math.max(0, C.y - dt * 6);
       for (const z of this.zombies) {
@@ -408,13 +410,12 @@ export const DuelMixin = {
     }
     if (this.wallHp <= 0) this.duelOver();
   },
-  // Several crates come down one after the other in two rows, too far apart (11 m) for one zombie to go from crate to crate.
+  // Crates of one drop come down one after the other, in two rows with room for seven: too far apart (11 m) for one zombie to go
+  // from crate to crate. A place with a crate still near it comes last.
   duelDrop(n) {
-    const D = this.duel, wide = Math.ceil(n / 2), swap = Math.random() < 0.5, spots = [];
-    for (let i = 0; i < n; i++) {
-      const back = i >= wide, x = 16 * (back ? i - wide - (n - wide - 1) / 2 : i - (wide - 1) / 2), z = back !== swap ? -54 : -37;
-      spots.push(this.duelSpot(n > 1 ? () => ({ x: x + rand(-2.4, 2.4), z: z + rand(-2.5, 2.5) }) : () => ({ x: rand(-24, 24), z: rand(-58, -32) })));
-    }
+    const D = this.duel, swap = Math.random() < 0.5, taken = o => D.boxes.some(C => Math.hypot(C.x - o.x, C.z - o.z) < 13);
+    const cells = [-24, -8, 8, 24, -16, 0, 16].map((x, i) => ({ x, z: i > 3 !== swap ? -54 : -37 })).sort(() => Math.random() - 0.5).sort((a, b) => taken(a) - taken(b));
+    const spots = n > 1 ? cells.slice(0, n).map(c => this.duelSpot(() => ({ x: c.x + rand(-2.4, 2.4), z: c.z + rand(-2.5, 2.5) }))) : [this.duelSpot(() => ({ x: rand(-24, 24), z: rand(-58, -32) }))];
     spots.sort(() => Math.random() - 0.5).forEach((o, i) => D.drops.push({ ...o, t: D.t + i * DUEL.crateGap }));
     this.duelNews(n);
   },
@@ -424,7 +425,7 @@ export const DuelMixin = {
     let o;
     for (let i = 0; i < 14; i++) {
       o = pick();
-      if (!blocked(new THREE.Vector3(EYE.x, EYE.y, EYE.z), new THREE.Vector3(o.x, 0.9, o.z), 1.3) && ![[0, 0], [-1, -1], [1, -1], [-1, 1], [1, 1]].some(([a, c]) => blocked(new THREE.Vector3(o.x + a, 40, o.z + c), new THREE.Vector3(o.x + a, 0, o.z + c), 0.4))) break;
+      if (!this.duel.boxes.some(C => Math.hypot(C.x - o.x, C.z - o.z) < 4) && !blocked(new THREE.Vector3(EYE.x, EYE.y, EYE.z), new THREE.Vector3(o.x, 0.9, o.z), 1.3) && ![[0, 0], [-1, -1], [1, -1], [-1, 1], [1, 1]].some(([a, c]) => blocked(new THREE.Vector3(o.x + a, 40, o.z + c), new THREE.Vector3(o.x + a, 0, o.z + c), 0.4))) break;
     }
     return o;
   },
@@ -524,7 +525,7 @@ export const DuelMixin = {
     for (let i = 0; i < b.getUint8(32); i++) {
       const o = HEAD + n * ROW + i * BOX_ROW, id = b.getUint8(o);
       let C = D.boxes.find(c => c.id === id);
-      if (!C && !D.opened.has(id)) { C = { id, max: 100, y: 34 }; this.duelCrate(C); if (id === 1) this.duelNews(DUEL.crateOpen); else if (id > DUEL.crateOpen) this.duelNews(1); }
+      if (!C && !D.opened.has(id)) { C = { id, max: 100, y: 34 }; this.duelCrate(C); let first = 1, n = 1; for (const [, k] of DUEL.crateDrops) { if (id < first + k) { n = id === first ? k : 0; break; } first += k; } if (n) this.duelNews(n); }   // the first of a drop speaks for all
       if (C) { Object.assign(C, { hp: b.getUint8(o + 1), x: b.getInt16(o + 2) / 100, z: b.getInt16(o + 4) / 100, y: b.getUint16(o + 6) / 100 }); there.push(C); }
     }
     for (const C of [...D.boxes]) if (!there.includes(C)) this.duelUncrate(C);
