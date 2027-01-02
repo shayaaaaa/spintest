@@ -1,6 +1,6 @@
 // Turns a baked tile into GPU-ready arrays. Runs off the main thread.
 import earcut from './lib/earcut.js';
-import { load, starts } from './decode.js';
+import { load, starts, usePacks } from './decode.js';
 
 const HOUSE = 1, APT = 2, RETAIL = 3, OFFICE = 4, INDUSTRIAL = 5, CIVIC = 6, SHED = 7, FARM = 8, CANOPY = 9;
 const ROAD_W = [0, 15, 14, 12.5, 11, 9.5, 8, 5, 5, 2, 3.2, 7];
@@ -260,7 +260,8 @@ function signals(t, Q, B, ls) {     // outlines, air space and pins for flagged 
   return { seg: new Int16Array(seg), air: ao, airSeg: new Int16Array(airSeg), pins: new Float32Array(pins), ctr };
 }
 
-onmessage = async ({ data: { id, url, level, detail, budget } }) => {
+onmessage = async ({ data: { id, url, level, detail, budget, packs, base } }) => {
+  if (packs) return usePacks(packs, base);
   try {
     const t = await load(url), Q = level ? 8 : 16, size = level ? 4096 : 1024, bs = starts(t.bn, 2), B = [];
     for (let i = 0; i < t.bn.length; i++) {

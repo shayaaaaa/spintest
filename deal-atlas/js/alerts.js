@@ -27,6 +27,7 @@ export async function checkLocal(match) {
 }
 
 // live city feeds: everything recent is fetched, then compared on this device
+export const live = {};           // which feeds answered this time
 export async function checkLive() {
   let n = 0; const saved = Object.entries(db.saved), now = today();
   const get = async u => { const c = new AbortController(), t = setTimeout(() => c.abort(), 15000); try { const r = await fetch(u, { signal: c.signal }); if (!r.ok) throw new Error(r.status); return await r.json(); } finally { clearTimeout(t); } };
@@ -34,11 +35,11 @@ export async function checkLive() {
     const since = db.seen.permits || META.data, all = []; for (let o = 0; o < 500; o += 100) { const q = new URLSearchParams({ select: 'permitnumber,issuedate,typeofwork,address,projectvalue,geo_point_2d', where: `issuedate >= date'${since}' and (typeofwork like "New" or typeofwork like "Demolition" or typeofwork like "Salvage")`, order_by: 'issuedate desc', limit: 100, offset: o }); const j = await get(`https://opendata.vancouver.ca/api/explore/v2.1/catalog/datasets/issued-building-permits/records?${q}`); all.push(...j.results); if (j.results.length < 100) break; }
     for (const p of all) { const g = p.geo_point_2d; if (!g) continue; const [x, y] = G.toScene(g.lat, g.lon); for (const [id, s] of saved) { if (!s.c) continue; const d = Math.hypot(s.c[0] - x, s.c[1] - y); if (d > 90) continue; n += push(`p:${id}:${p.permitnumber}`, { c: 1, ref: id, title: `${p.typeofwork} permit ${d < 22 ? 'at' : 'near'} ${s.name}`, text: `${String(p.address).replace(/, Vancouver.*/, '')}, issued ${p.issuedate}${p.projectvalue ? `, $${G.int(p.projectvalue)}` : ''}. ${p.permitnumber}` }); } }
     const demo = all.filter(p => /Demol|Salvage/.test(p.typeofwork)).length; if (demo && db.seen.permits && db.seen.permits !== now) n += push(`v:${now}`, { c: 1, title: `${demo} new demolition or salvage ${demo === 1 ? 'permit' : 'permits'} in Vancouver`, text: `Issued since ${since}. They join the radar at the next data refresh.` });
-    db.seen.permits = now;
+    db.seen.permits = now; live.van = true;
   } catch (e) { console.info('Vancouver permit feed not reachable', e.message); }
   const sur = saved.filter(([, s]) => s.muni === 'Surrey'); if (sur.length) try {
-    const j = await get(`https://gisservices.surrey.ca/arcgis/rest/services/OpenData/MapServer/167/query?${new URLSearchParams({ where: "STATUS NOT IN ('Concluded','Closed','Cancelled')", outFields: 'PROJECT_NO,STATUS', returnGeometry: 'false', f: 'json' })}`), live = new Map((j.features || []).map(f => [f.attributes.PROJECT_NO, (f.attributes.STATUS || '').trim()])), rec = await records();
-    if (live.size) for (const [id, s] of sur) for (const e of rec[id] || []) if (e.k === 'app') { const st = live.get(e.n) || 'closed or concluded', old = (s.apps ||= {})[e.n] || e.s; if (st !== old) { n += push(`s:${id}:${e.n}:${st}`, { c: 1, ref: id, title: `Application moved: ${s.name}`, text: `${e.n} is now ${st} (was ${old}).` }); } s.apps[e.n] = st; }
+    const j = await get(`https://gisservices.surrey.ca/arcgis/rest/services/OpenData/MapServer/167/query?${new URLSearchParams({ where: "STATUS NOT IN ('Concluded','Closed','Cancelled')", outFields: 'PROJECT_NO,STATUS', returnGeometry: 'false', f: 'json' })}`), map = new Map((j.features || []).map(f => [f.attributes.PROJECT_NO, (f.attributes.STATUS || '').trim()])), rec = await records();
+    live.sur = true; if (map.size) for (const [id, s] of sur) for (const e of rec[id] || []) if (e.k === 'app') { const st = map.get(e.n) || 'closed or concluded', old = (s.apps ||= {})[e.n] || e.s; if (st !== old) { n += push(`s:${id}:${e.n}:${st}`, { c: 1, ref: id, title: `Application moved: ${s.name}`, text: `${e.n} is now ${st} (was ${old}).` }); } s.apps[e.n] = st; }
   } catch (e) { console.info('Surrey feed not reachable', e.message); }
   db.seen.checked = Date.now(); save(); return n;
 }
