@@ -1,17 +1,15 @@
-"""Join the thousands of small data files into a few hundred packs, for hosts that limit file counts.
+"""Join the thousands of small data files into about a hundred JSON packs, for hosts that limit file counts or types.
 Usage: python pack.py DATA_DIR OUT_DIR. Then add <meta name="data-packs" content="data/packs.json"> to index.html."""
-import sys, os, json
+import sys, os, json, base64
 DATA, OUT = sys.argv[1:3]
 MAX = 700_000
 os.makedirs(f'{OUT}/p', exist_ok=True)
 index, n = {}, 0
-def write(names):
+def write(names):                       # one JSON array, one record a line
     global n
-    off = 0
-    with open(f'{OUT}/p/{n}.bin', 'wb') as f:
-        f.write(b'DATLAS01'); off = 8
-        for k in names:
-            b = open(f'{DATA}/{k}.bin', 'rb').read(); f.write(b); index[k] = [n, off, len(b)]; off += len(b)
+    with open(f'{OUT}/p/{n}.json', 'w') as f:
+        f.write('[\n' + ',\n'.join(json.dumps({'k': k, 'gz': base64.b64encode(open(f'{DATA}/{k}.bin', 'rb').read()).decode()}) for k in names) + '\n]\n')
+    for k in names: index[k] = n
     n += 1
 held, total = [], 0
 def hold(names, size):                 # small neighbours travel together
@@ -24,6 +22,7 @@ def split(items, x, y, size):          # quadtree: neighbours share a pack, no p
     h = size // 2
     for a in (0, 1):
         for b in (0, 1): split([i for i in items if (i[1] >= x + h) == bool(a) and (i[2] >= y + h) == bool(b)], x + a * h, y + b * h, h)
+for f in ('region', 'records', 'public'): write([f])
 for d, block in (('t', 16), ('o', 16)):
     g = {}
     for f in sorted(os.listdir(f'{DATA}/{d}')):

@@ -268,9 +268,9 @@ export class City {
 
   // ---- frame ----
   frame(now) {
-    const dt = Math.min(60, now - (this.prev || now)); this.prev = now; this.time = now; this.u.uTime.value = now / 1000 % 1000; const v = this.view;
+    const dt = Math.min(500, now - (this.prev || now)); /* real time, so slow devices do not get slow-motion moves */ this.prev = now; this.time = now; this.u.uTime.value = now / 1000 % 1000; const v = this.view;
     if (this.goal) { const g = this.goal; g.t = Math.min(1, g.t + dt / g.ms); const e = g.ease(g.t), m = Math.sin(Math.PI * e); v.x = lerp(g.a.x, g.b.x, e); v.z = lerp(g.a.z, g.b.z, e); v.az = lerp(g.a.az, g.b.az, e); v.tilt = lerp(g.a.tilt, g.b.tilt, e) - (g.hop > 500 ? m * .25 : 0); v.lift = lerp(g.a.lift || 0, g.b.lift || 0, e); v.dist = Math.exp(lerp(Math.log(g.a.dist), Math.log(g.b.dist), e)) + g.hop * m; if (g.t >= 1) { this.goal = null; g.res(true); } }
-    else if (Math.abs(this.vel.x) + Math.abs(this.vel.z) > .002) { v.x += this.vel.x * dt; v.z += this.vel.z * dt; const k = Math.exp(-dt / 190); this.vel.x *= k; this.vel.z *= k; this.limit(); }
+    else if (Math.abs(this.vel.x) + Math.abs(this.vel.z) > .002) { const k = Math.exp(-dt / 190), d = 190 * (1 - k); v.x += this.vel.x * d; v.z += this.vel.z * d; this.vel.x *= k; this.vel.z *= k; this.limit(); }
     this.place(); const u = this.u; u.uRef.value.set(Math.round(v.x / 1000) * 1000, Math.round(v.z / 1000) * 1000); if (this.focus) u.uFocus.value.set(this.focus.x - u.uRef.value.x, this.focus.z - u.uRef.value.y);
     u.uFog.value = lerp(.30, .22, clamp(v.tilt, 0, 1)) / clamp(v.dist, 420, 26000) * lerp(1, 1.4, u.uMood.value * 0); if (v.tilt > 1.2) u.uFog.value *= lerp(1, .32, (v.tilt - 1.2) / .16);
     u.uPx.value = clamp(1.15 * this.dpr * Math.pow(900 / Math.max(v.dist, 250), .22), .8 * this.dpr, 1.9 * this.dpr); u.uLift.value = clamp(v.dist * .018, 6, 60); u.uPt.value = this.dpr * clamp(14000 / v.dist, 1.9, 3.6);
@@ -288,7 +288,7 @@ export class City {
     P.final.uniforms.t.value = R.main.texture; P.final.uniforms.b0.value = R.a.texture; P.final.uniforms.b1.value = R.d.texture; this.pass(P.final, null);
     this.adapt(dt);
   }
-  adapt(dt) { if (this.lockDpr) return; this.avg = lerp(this.avg || 16, dt, .04); this.cool = (this.cool || 0) + dt; if (this.cool < 3500 || this.pending) return; if (this.avg > 30 && this.dpr > 1) { this.dpr = Math.max(1, this.dpr - .25); this.cool = 0; this.resize(); } else if (this.avg < 17.5 && this.dpr < this.maxDpr && !this.capped) { this.dpr = Math.min(this.maxDpr, this.dpr + .25); this.cool = -4000; if ((this.ups = (this.ups || 0) + 1) > 3) this.capped = true; this.resize(); } }
+  adapt(dt) { if (this.lockDpr) return; this.avg = lerp(this.avg || 16, Math.min(60, dt), .04); this.cool = (this.cool || 0) + dt; if (this.cool < 3500 || this.pending) return; if (this.avg > 30 && this.dpr > 1) { this.dpr = Math.max(1, this.dpr - .25); this.cool = 0; this.resize(); } else if (this.avg < 17.5 && this.dpr < this.maxDpr && !this.capped) { this.dpr = Math.min(this.maxDpr, this.dpr + .25); this.cool = -4000; if ((this.ups = (this.ups || 0) + 1) > 3) this.capped = true; this.resize(); } }
 }
 
 function pip(xy, a, n, x, y) { let c = false; for (let i = 0, j = n - 1; i < n; j = i++) { const yi = xy[a + i * 2 + 1], yj = xy[a + j * 2 + 1]; if ((yi > y) !== (yj > y) && x < (xy[a + j * 2] - xy[a + i * 2]) * (y - yi) / (yj - yi) + xy[a + i * 2]) c = !c; } return c; }

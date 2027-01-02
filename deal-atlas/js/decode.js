@@ -1,15 +1,17 @@
 // Reads the columnar tile container written by tools/geo.py.
 const T = { u1: Uint8Array, i1: Int8Array, u2: Uint16Array, i2: Int16Array, u4: Uint32Array, f4: Float32Array };
-// Hosts that limit the number of files get the tiles joined into packs by tools/pack.py:
-// index.i maps a name such as "t/12_29" to [pack, offset, length].
+// Hosts that limit the number or type of files get the data joined into JSON packs by tools/pack.py:
+// packs.json maps a name such as "t/12_29" to a pack number, and a pack lists {k: name, gz: base64 bytes}.
 let packs = null; const recent = new Map();
 export const usePacks = (index, base) => { packs = index && { ...index, base }; };
-async function raw(url) {
-  const e = packs && url.startsWith(packs.base) && packs.i[url.slice(packs.base.length + 1).replace(/\.bin$/, '')];
-  if (!e) { const r = await fetch(url); if (!r.ok) throw new Error(`${url}: ${r.status}`); return new Uint8Array(await r.arrayBuffer()); }
-  let p = recent.get(e[0]); if (p) recent.delete(e[0]); else p = fetch(`${packs.base}/p/${e[0]}.bin`).then(r => { if (!r.ok) throw new Error(`pack ${e[0]}: ${r.status}`); return r.arrayBuffer(); });
-  recent.set(e[0], p); if (recent.size > 8) recent.delete(recent.keys().next().value);
-  try { return new Uint8Array(await p).slice(e[1], e[1] + e[2]); } catch (x) { recent.delete(e[0]); throw x; }
+const bytes = s => { const b = atob(s), a = new Uint8Array(b.length); for (let i = 0; i < a.length; i++) a[i] = b.charCodeAt(i); return a; };
+async function pack(n) { const r = await fetch(`${packs.base}/p/${n}.json`); if (!r.ok) throw new Error(`pack ${n}: ${r.status}`); return new Map((await r.json()).map(e => [e.k, e.gz])); }
+export async function raw(url) {
+  const k = packs && url.startsWith(packs.base) && url.slice(packs.base.length + 1).replace(/\.bin$/, ''), n = k && packs.i[k];
+  if (n == null || n === false) { const r = await fetch(url); if (!r.ok) throw new Error(`${url}: ${r.status}`); return new Uint8Array(await r.arrayBuffer()); }
+  let p = recent.get(n); if (p) recent.delete(n); else p = pack(n);
+  recent.set(n, p); if (recent.size > 8) recent.delete(recent.keys().next().value);
+  try { return bytes((await p).get(k)); } catch (x) { recent.delete(n); throw x; }
 }
 export async function load(url) {
   const head = await raw(url);
