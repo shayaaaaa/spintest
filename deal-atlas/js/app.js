@@ -140,7 +140,6 @@ export function toggleSave(l, on) { const id = l.id; if (db.saved[id] && on !== 
 function panel(html) { const p = $('#panel'); p.hidden = html == null; if (html != null) p.innerHTML = html; $('#dock').style.zIndex = ''; offset(); return p; }
 
 // Filter
-let hist = [];
 function enterFilter() { deselect(true); S.sel = null; look({ lens: 4 }); panelFilter(); repaint(); if (city.view.tilt < .6) city.fly({ tilt: .9 }, 900); }
 function scopeIds() { return S.f.scope === 'view' ? S.inview || [] : S.f.scope === 'all' ? [...Array(R.n).keys()] : [...Array(R.n).keys()].filter(i => META.munis[R.muni[i]] === S.f.scope); }
 function panelFilter() {
@@ -150,14 +149,14 @@ function panelFilter() {
     <div class="sel3"><select aria-label="Area"><option value="view">In view</option><option value="all">Whole region</option>${cities.map(c => `<option ${f.scope === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select><select aria-label="Property type">${M.types.map((t, i) => `<option value="${i}" ${f.type === i ? 'selected' : ''}>${t[0]}</option>`).join('')}</select><select aria-label="Site size">${[[0, 'Any size'], [.15, '0.15+ ac'], [.25, '0.25+ ac'], [.5, '0.5+ ac'], [1, '1+ ac'], [2, '2+ ac'], [5, '5+ ac']].map(a => `<option value="${a[0]}" ${f.acre === a[0] ? 'selected' : ''}>${a[1]}</option>`).join('')}</select></div><div class="acts"><button style="background:var(--wine)" data-a="list">${icon('list')}Ranked list</button><button data-a="watch">${icon('bell')}Alert me</button></div>`);
   const [sc, ty, ac] = p.querySelectorAll('select'); sc.value = f.scope; sc.onchange = () => { f.scope = sc.value; changed(); if (f.scope !== 'view' && f.scope !== 'all') fitTo(scopeIds()); }; ty.onchange = () => { f.type = +ty.value; changed(); }; ac.onchange = () => { f.acre = +ac.value; changed(); };
   const h = $('.hist', p), at = e => { const r = h.getBoundingClientRect(); setCap(Math.round(clamp((e.clientX - r.left) / r.width, 0, 1) * CAPS)); }; h.onpointerdown = e => { h.setPointerCapture(e.pointerId); at(e); h.onpointermove = at; }; h.onpointerup = h.onpointercancel = () => { h.onpointermove = null; prices(); }; h.onkeydown = e => { const d = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[e.key]; if (d) { e.preventDefault(); e.stopPropagation(); setCap(clamp(f.cap + d, 0, CAPS)); prices(); } };
-  p.onclick = e => { const a = e.target.closest('[data-a]')?.dataset.a; if (a === 'list') sh.results(ranked(), f); if (a === 'watch') sh.watch(f); }; drawCap(); filterCounts(true);
+  p.onclick = e => { const a = e.target.closest('[data-a]')?.dataset.a; if (a === 'list') sh.results(ranked(), f); if (a === 'watch') sh.watch(f); }; drawCap(); filterCounts();
 }
-function changed() { repaint(400); filterCounts(true); prices(); hud(); }
+function changed() { repaint(400); filterCounts(); prices(); hud(); }
 let capT; function setCap(c) { if (c === S.f.cap) return; S.f.cap = c; drawCap(); city.repaint(); U.uPop.value = 1; filterCounts(); clearTimeout(capT); capT = setTimeout(() => { classes(); $('#legend .keys').innerHTML = LEG(); }, 90); for (const t of tags.sets.get('price') || []) t.el.classList.toggle('off', c < CAPS && t.v > nice(capK(c))); }
 function drawCap() { const p = $('#panel'), c = S.f.cap, k = c / CAPS * 100, h = $('.hist', p); if (!h) return; $('.cap', p).textContent = capText(c); $('.track i', p).style.width = k + '%'; $('.knob', p).style.left = k + '%'; h.setAttribute('aria-valuenow', c); h.setAttribute('aria-valuetext', capText(c)); [...$('.bars', p).children].forEach((b, i) => b.classList.toggle('o', i >= c)); }
-function filterCounts(rebar) {
+function filterCounts() {
   const ids = scopeIds(), f = S.f, H = new Array(CAPS).fill(0); let n = 0, all = 0; for (const i of ids) { const lens = lensOf(R.lens[i], R.pid[i]), mid = (R.lo[i] + R.hi[i]) / 2; if (!fits({ ...f, cap: CAPS }, lens, R.use[i], R.sig[i], mid, R.area[i])) continue; all++; if (mid > 0) H[clamp(Math.round(Math.log(mid / 400) / Math.log(125) * (CAPS - 1)), 0, CAPS - 1)]++; if (f.cap >= CAPS || (mid > 0 && mid <= nice(capK(f.cap)))) n++; }
-  const p = $('#panel'), e = $('.n', p); if (!e) return; countTo(e, n, v => G.int(v), 250); $('.of', p).textContent = `of ${G.int(all)} match`; count(n, n === 1 ? 'match' : 'matches', LC[4]); const mx = Math.max(1, ...H); void rebar; [...$('.bars', p).children].forEach((b, i) => b.style.height = (H[i] ? 8 + H[i] / mx * 92 : 3) + '%'); hist = H;
+  const p = $('#panel'), e = $('.n', p); if (!e) return; countTo(e, n, v => G.int(v), +e.dataset.of === all ? 250 : 0); e.dataset.of = all; $('.of', p).textContent = `of ${G.int(all)} match`; count(n, n === 1 ? 'match' : 'matches', LC[4]); const mx = Math.max(1, ...H); [...$('.bars', p).children].forEach((b, i) => b.style.height = (H[i] ? 8 + H[i] / mx * 92 : 3) + '%');
 }
 function ranked() { const ids = scopeIds().filter(i => matchRow({ ...S.f, scope: 'all' }, i)); return ids.sort((a, b) => R.sc[b] - R.sc[a]); }
 function fitTo(ids) { if (!ids.length) return; let x = ids.map(i => R.x[i] * 2.5).sort((a, b) => a - b), y = ids.map(i => R.y[i] * 2.5).sort((a, b) => a - b); const q = (v, p) => v[Math.floor((v.length - 1) * p)], w = Math.max(q(x, .9) - q(x, .1), (q(y, .9) - q(y, .1)) * 1.1, 800); frameOn([q(x, .5), q(y, .5)], clamp(w * (wide() ? 1.3 : 2.2), 900, 24000), { tilt: .7 }); }
