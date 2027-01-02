@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<title>VAN / Deal Atlas</title>
+<meta name="description" content="A 3D off-market property radar for Metro Vancouver and the Fraser Valley, built on public records.">
+<meta name="theme-color" content="#0b0d11">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="preload" href="fonts/montserrat.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<canvas id="city" aria-label="3D map of Metro Vancouver and the Fraser Valley. Drag to move, pinch or scroll to zoom, tap a property to open it."></canvas>
+<svg id="leader" aria-hidden="true"><path/><circle r="4"/></svg>
+<div id="tags"></div>
+
+<header id="top">
+  <div class="brandrow"><h1>VAN <i>/</i> DEAL ATLAS</h1><button id="badge" type="button">PUBLIC RECORDS · VERIFY FIRST</button></div>
+  <div class="lensrow"><div id="lens" role="group" aria-label="Signal type"></div><div id="count" aria-live="polite"><b>0</b> <span>signal matches</span></div></div>
+</header>
+<nav id="rail" aria-label="Tools"></nav>
+<div id="side">
+  <button id="compass" type="button" aria-label="Turn north up"><svg viewBox="0 0 48 48"><g><path d="M24 7 29 24H19Z" fill="#e0525a"/><path d="M24 41 19 24h10Z" fill="#8d929c"/><text x="24" y="6" text-anchor="middle">N</text></g></svg></button>
+</div>
+<section id="card" hidden></section>
+<div id="dock">
+  <section id="panel" hidden></section>
+  <div id="legend"><div class="keys"></div><div class="scale"><span class="n"></span><span class="bar"><i></i></span><span class="u"></span></div></div>
+  <button id="pill" type="button"></button>
+</div>
+<div id="sheet" hidden><div class="scrim"></div><div class="body" role="dialog" aria-modal="true"></div></div>
+<div id="toast" role="status"></div>
+<div id="boot"><div><h2>VAN <i>/</i> DEAL ATLAS</h2><p>Loading the region</p><span><i></i></span></div></div>
+<noscript>This app needs JavaScript.</noscript>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
